@@ -40,7 +40,10 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         ninja-build pkg-config python3 unzip wget vim && \
     rm -rf /var/lib/apt/lists/*
 
-# uv installs and owns the Python environment; no conda layer.
+# uv installs and owns the Python environment; no conda layer. The managed
+# interpreter lives in a shared directory so the non-root runtime user can
+# execute the venv.
+ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python
 RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh && \
     uv python install ${PYTHON_VERSION}
 
@@ -66,8 +69,11 @@ RUN uv venv /opt/venv --python ${PYTHON_VERSION} && \
 RUN groupadd -g ${USER_GID} nntile 2>/dev/null || true && \
     useradd -m -u ${USER_UID} -g ${USER_GID} -s /bin/bash nntile 2>/dev/null || true && \
     mkdir -p /workspace /ccache && \
+    chmod -R a+rX /opt/uv-python /opt/venv && \
     chown -R ${USER_UID}:${USER_GID} /workspace /ccache /opt/venv
 
+# Least privilege: CI runs as this user with a read-only root filesystem.
+USER ${USER_UID}:${USER_GID}
 WORKDIR /workspace
 ENTRYPOINT ["/bin/bash", "-lc"]
 CMD ["bash"]
