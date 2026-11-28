@@ -17,8 +17,8 @@ from transformers import RobertaConfig as HfRobertaConfig
 from transformers import RobertaForMaskedLM
 
 from torch_nntile.nn.model.roberta import RobertaMlm
-from torch_nntile.nn.model.roberta_hf_loader import (
-    load_hf_into_roberta_mlm, roberta_config_from_hf)
+from torch_nntile.nn.model.roberta_hf_loader import (load_hf_into_roberta_mlm,
+                                                     roberta_config_from_hf)
 
 
 def _tiny_hf_config() -> HfRobertaConfig:

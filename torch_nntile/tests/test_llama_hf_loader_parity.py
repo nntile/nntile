@@ -18,7 +18,7 @@ from transformers import LlamaForCausalLM
 
 from torch_nntile.nn.model.llama import LlamaCausal
 from torch_nntile.nn.model.llama_hf_loader import (llama_config_from_hf,
-                                                    load_hf_into_llama_causal)
+                                                   load_hf_into_llama_causal)
 
 
 def _tiny_hf_config() -> HfLlamaConfig:

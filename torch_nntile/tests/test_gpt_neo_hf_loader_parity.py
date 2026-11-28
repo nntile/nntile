@@ -17,8 +17,8 @@ from transformers import GPTNeoConfig as HfGPTNeoConfig
 from transformers import GPTNeoForCausalLM
 
 from torch_nntile.nn.model.gpt_neo import GPTNeoCausal
-from torch_nntile.nn.model.gpt_neo_hf_loader import (gpt_neo_config_from_hf,
-                                                      load_hf_into_gpt_neo_causal)
+from torch_nntile.nn.model.gpt_neo_hf_loader import (
+    gpt_neo_config_from_hf, load_hf_into_gpt_neo_causal)
 
 
 def _tiny_hf_config() -> HfGPTNeoConfig:

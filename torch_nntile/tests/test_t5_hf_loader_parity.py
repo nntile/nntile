@@ -17,9 +17,8 @@ from transformers import T5Config as HfT5Config
 from transformers import T5ForConditionalGeneration
 
 from torch_nntile.nn.model.t5 import T5ForConditionalGeneration as LocalT5
-from torch_nntile.nn.model.t5_hf_loader import (disable_t5_relative_attention_bias,
-                                                load_hf_into_t5,
-                                                t5_config_from_hf)
+from torch_nntile.nn.model.t5_hf_loader import (
+    disable_t5_relative_attention_bias, load_hf_into_t5, t5_config_from_hf)
 
 
 def _tiny_hf_config() -> HfT5Config:
