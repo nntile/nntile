@@ -7,24 +7,34 @@
 # distributed-memory heterogeneous systems with GPU acceleration.
 #
 # @file Dockerfile
-# NNTile 2.0 sandbox: CUDA toolkit + uv-managed Python environment
+# NNTile 2.0 sandbox: thin CUDA compiler kit + uv-managed Python environment
 # with PyTorch. Published as ghcr.io/nntile/nntile-sandbox and reused by CI
 # so every job does not reinstall the toolchain.
+#
+# There is exactly one set of CUDA math/runtime libraries in the image: the
+# ones torch ships (pip nvidia-*-cu12). The toolkit layer provides only nvcc
+# and the driver stubs, so the image does not carry a second multi-GB
+# libcublas/libcudart tree under /usr/local/cuda. NNTILE_CUDA_FROM_PIP makes
+# CMake link CUDA::cublas / CUDA::cudart from the pip trees (see
+# cmake/NNTilePreferPipCuda.cmake).
 #
 # @version 2.0.0
 
 # syntax=docker/dockerfile:1.7
 
-ARG CUDA_VERSION=12.4.1
-ARG UBUNTU_VERSION=ubuntu22.04
-ARG BASE_IMAGE=nvidia/cuda:${CUDA_VERSION}-devel-${UBUNTU_VERSION}
-
-FROM ${BASE_IMAGE} AS sandbox
-
-ARG DEBIAN_FRONTEND=noninteractive
+ARG UBUNTU_VERSION=22.04
+ARG CUDA_VERSION=12.8
 ARG PYTHON_VERSION=3.12
 ARG TORCH_VERSION=2.9.1
 ARG TORCHVISION_VERSION=0.24.1
+
+FROM ubuntu:${UBUNTU_VERSION} AS sandbox
+
+ARG DEBIAN_FRONTEND=noninteractive
+ARG CUDA_VERSION
+ARG PYTHON_VERSION
+ARG TORCH_VERSION
+ARG TORCHVISION_VERSION
 ARG USER_UID=1000
 ARG USER_GID=1000
 
@@ -33,11 +43,25 @@ LABEL org.opencontainers.image.source="https://github.com/nntile/nntile" \
       org.opencontainers.image.description="CUDA-only NNHaul build/test environment" \
       org.opencontainers.image.licenses="MIT"
 
+# The GPU is exposed through the runner's NVIDIA runtime; a non-NVIDIA base
+# image has to opt in explicitly.
+ENV NVIDIA_VISIBLE_DEVICES=all \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility
+
+# Thin toolkit: nvcc, headers, and libcuda stubs only. The PPT packages pull
+# cuda-cudart-devel (small) with it, but no cublas/cudnn trees.
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
         build-essential ca-certificates ccache curl git gdb lcov \
         ninja-build pkg-config python3 unzip wget vim && \
+    cuda_pkg="$(echo "${CUDA_VERSION}" | cut -d. -f1-2 | tr . -)" && \
+    curl -fsSLo /tmp/cuda-keyring.deb \
+        "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/cuda-keyring_1.1-1_all.deb" && \
+    dpkg -i /tmp/cuda-keyring.deb && rm /tmp/cuda-keyring.deb && \
+    apt-get update && apt-get install -y --no-install-recommends \
+        "cuda-minimal-build-${cuda_pkg}" \
+        "cuda-driver-dev-${cuda_pkg}" && \
     rm -rf /var/lib/apt/lists/*
 
 # uv installs and owns the Python environment; no conda layer. The managed
@@ -47,18 +71,6 @@ ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python
 RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh && \
     uv python install ${PYTHON_VERSION}
 
-ENV CUDA_HOME=/usr/local/cuda \
-    PATH=/opt/venv/bin:/usr/local/cuda/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-    LD_LIBRARY_PATH=/usr/local/cuda/lib64 \
-    CCACHE_DIR=/ccache \
-    CMAKE_CUDA_COMPILER_LAUNCHER=ccache \
-    CMAKE_CXX_COMPILER_LAUNCHER=ccache \
-    CMAKE_CUDA_ARCHITECTURES=70;75;80;86;89;90 \
-    UV_LINK_MODE=copy \
-    PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PYTHONDONTWRITEBYTECODE=1 \
-    OMP_NUM_THREADS=1
-
 # --seed installs pip/setuptools/wheel: uv's default venv is pip-free, but
 # the wheel build target and downstream tooling invoke `python -m pip`.
 RUN uv venv /opt/venv --python ${PYTHON_VERSION} --seed && \
@@ -67,6 +79,25 @@ RUN uv venv /opt/venv --python ${PYTHON_VERSION} --seed && \
         --index-url https://download.pytorch.org/whl/cu128 && \
     uv pip install --python /opt/venv/bin/python \
         "transformers==4.52.*" "diffusers==0.31.0" "numpy<3" pytest setuptools wheel ninja cmake
+
+# CUDA math/runtime libraries come from the torch dependency tree, never from
+# the toolkit.
+ENV CUDA_HOME=/usr/local/cuda \
+    PATH=/opt/venv/bin:/usr/local/cuda/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    NNTILE_CUDA_FROM_PIP=1 \
+    NVIDIA_CUBLAS_LIBRARY_PATH=/opt/venv/lib/python${PYTHON_VERSION}/site-packages/nvidia/cublas/lib \
+    NVIDIA_CUBLAS_INCLUDE_PATH=/opt/venv/lib/python${PYTHON_VERSION}/site-packages/nvidia/cublas/include \
+    NVIDIA_CUDA_RUNTIME_LIBRARY_PATH=/opt/venv/lib/python${PYTHON_VERSION}/site-packages/nvidia/cuda_runtime/lib \
+    NVIDIA_CUDA_RUNTIME_INCLUDE_PATH=/opt/venv/lib/python${PYTHON_VERSION}/site-packages/nvidia/cuda_runtime/include \
+    LD_LIBRARY_PATH=/opt/venv/lib/python${PYTHON_VERSION}/site-packages/nvidia/cublas/lib:/opt/venv/lib/python${PYTHON_VERSION}/site-packages/nvidia/cuda_runtime/lib:/opt/venv/lib/python${PYTHON_VERSION}/site-packages/nvidia/cuda_nvrtc/lib:/usr/local/cuda/lib64/stubs:/usr/local/cuda/lib64 \
+    CCACHE_DIR=/ccache \
+    CMAKE_CUDA_COMPILER_LAUNCHER=ccache \
+    CMAKE_CXX_COMPILER_LAUNCHER=ccache \
+    CMAKE_CUDA_ARCHITECTURES=70;75;80;86;89;90 \
+    UV_LINK_MODE=copy \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    OMP_NUM_THREADS=1
 
 # Test-only external dependencies are baked in so CI never fetches them.
 RUN git clone --depth 1 --branch v3.11.0 \
