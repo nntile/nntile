@@ -22,7 +22,7 @@ max_line_length = 79
 [*.{py,pyi}]
 indent_style = space
 indent_size = 4
-max_line_length = 88
+max_line_length = 79
 
 [*.{yml,yaml,json,cmake,txt}]
 indent_style = space
