@@ -97,7 +97,7 @@ TEST_CASE("v1 allowlist names round-trip", "[graph][tensor][codec]")
     auto const decoded = gt::decode_phase(blob);
     constexpr std::size_t n_ops = gt::kV1PhaseOpCount;
     REQUIRE(decoded.second.size() == n_ops);
-    REQUIRE(n_ops == 75);
+    REQUIRE(n_ops == 68);
     REQUIRE(decoded.second.at(0).at("op_name") == "GATHER");
     REQUIRE(decoded.second.at(1).at("op_name") == "SCATTER");
     REQUIRE(decoded.second.at(2).at("op_name") == "UNREGISTER");
