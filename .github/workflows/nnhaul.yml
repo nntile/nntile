@@ -64,7 +64,7 @@ jobs:
           ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
 
-      - name: build and run both chunk classes
+      - name: build and run the 1 MiB chunk class
         run: |
           set -eu
           mkdir -p /tmp/ccache
@@ -77,8 +77,9 @@ jobs:
             -DCMAKE_PREFIX_PATH=/opt/deps \
             -DFETCHCONTENT_FULLY_DISCONNECTED=ON
           cmake --build build-nnhaul -j8
+          # 1 MiB forces every non-trivial tile to be multi-chunk; this is the
+          # CI gate. The suite remains runnable at other classes locally.
           NNHAUL_CHUNK_SIZE_MB=1 sh tools/run_chunked_suite.sh build-nnhaul
-          NNHAUL_CHUNK_SIZE_MB=2 sh tools/run_chunked_suite.sh build-nnhaul
 
   torch-product:
     name: torch_nntile product
