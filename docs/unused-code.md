@@ -61,6 +61,21 @@ deleted with them.
 - **Why kept:** it runs the same NNHaul stack on a server and is exercised by
   the tile tests; it is not a second backend.
 
+### PhaseIR codec
+
+`nntile/include/nntile/tensor/phase_codec.hh`,
+`nntile/src/tensor/phase_codec.cc`, `nntile/src/tensor/phase_record.cc`, and
+`nntile/tests/tensor/phase_codec.cc`.
+
+- **Status:** not on the local NNHaul execution path.
+- **Why kept:** `encode_phase` is called by
+  `torch_nntile/csrc/nntile_graph_recorder.cpp` when the platform flush hook
+  is set, so this JSON is the wire format between the client and the platform
+  server; `phase_record.cc` is the server-side decode/rebuild half.
+- **Not the deleted replay feature:** replaying a previously compiled phase to
+  skip compilation does not exist as a separate mechanism here. The remaining
+  code is serialization only.
+
 ### Platform client bindings
 
 `torch_nntile/torch_nntile/_platform.py` and
