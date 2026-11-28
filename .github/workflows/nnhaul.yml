@@ -59,7 +59,7 @@ jobs:
       - name: build and run both chunk classes in the sandbox image
         run: |
           mkdir -p "${RUNNER_TEMP}/ccache"
-          docker run --rm --gpus all \
+          docker run --rm --pull=always --gpus all \
             --user "$(id -u):$(id -g)" -e HOME=/tmp \
             --security-opt=no-new-privileges \
             -v "$PWD:/src" -v "${RUNNER_TEMP}/ccache:/ccache" -w /src \
@@ -98,7 +98,7 @@ jobs:
       - name: build, install and test the product in the sandbox image
         run: |
           mkdir -p "${RUNNER_TEMP}/ccache"
-          docker run --rm --gpus all \
+          docker run --rm --pull=always --gpus all \
             --user "$(id -u):$(id -g)" -e HOME=/tmp \
             --security-opt=no-new-privileges \
             -v "$PWD:/src" -v "${RUNNER_TEMP}/ccache:/ccache" -w /src \
