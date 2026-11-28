@@ -2,13 +2,13 @@
 #                              (Skoltech), Russia. All rights reserved.
 #
 # @file .github/workflows/nnhaul.yml
-# NNTile 2.0 GPU gate in the published sandbox image
-# (ghcr.io/nntile/nntile-sandbox). The image already contains CUDA,
-# the compilers, PyTorch and transformers, so a job only checks out the
-# source and runs the build/tests.
+# NNTile 2.0 GPU gate. The jobs run INSIDE the published sandbox image via
+# GitHub container jobs, so the runner only needs Docker with the NVIDIA
+# default runtime; CUDA, cuDNN-free toolkit, PyTorch and transformers are
+# already in the image.
 #
 # The image is rebuilt by docker-sandbox.yml when its Dockerfile changes;
-# jobs pull the branch tag. GPU work is deliberately NOT triggered by
+# jobs use the branch tag. GPU work is deliberately NOT triggered by
 # pull_request: nntile/nntile is public and the runner group is shared with
 # private projects, so a fork PR could add a workflow that requests the
 # group. GPU runs only on pushes to product branches and workflow_dispatch.
@@ -31,9 +31,6 @@ permissions:
   contents: read
   packages: read
 
-env:
-  IMAGE: ghcr.io/nntile/nntile-sandbox:${{ github.ref_name }}
-
 concurrency:
   group: nntile-2.0-gpu-${{ inputs.ref || github.ref }}
   cancel-in-progress: true
@@ -43,6 +40,21 @@ jobs:
     name: NNHaul engine + nntile suites
     runs-on:
       group: cheems
+    container:
+      image: ghcr.io/nntile/nntile-sandbox:${{ github.ref_name }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      options: >-
+        --pull=always
+        --user 1000:1000
+        --read-only
+        --tmpfs /tmp:rw,exec,nosuid,nodev,size=24g
+        --cap-drop=ALL
+        --security-opt=no-new-privileges
+    env:
+      HOME: /tmp
+      CCACHE_DIR: /tmp/ccache
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
@@ -50,45 +62,40 @@ jobs:
           ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
 
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: build and run both chunk classes in the sandbox image
+      - name: build and run both chunk classes
         run: |
-          mkdir -p "${RUNNER_TEMP}/ccache"
-          chmod 0777 "${RUNNER_TEMP}/ccache"
-          # Least privilege: non-root image user, read-only root filesystem,
-          # read-only source, writable tmpfs only for the build, no Linux
-          # capabilities, no privilege escalation.
-          docker run --rm --pull=always --gpus all \
-            --user 1000:1000 -e HOME=/tmp \
-            --read-only \
-            --tmpfs /tmp:rw,exec,nosuid,nodev,size=24g \
-            --cap-drop=ALL \
-            --security-opt=no-new-privileges \
-            -v "$PWD:/src:ro" -v "${RUNNER_TEMP}/ccache:/ccache" -w /tmp \
-            "$IMAGE" '
-              set -eu
-              cmake -S /src -B /tmp/build-nnhaul -GNinja \
-                -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-                -DBUILD_LIBTORCH_NNTILE=OFF \
-                -DBUILD_TORCH_NNTILE=OFF \
-                -DNNHAUL_BUILD_TESTS=ON \
-                -DBUILD_TESTING=ON
-              cmake --build /tmp/build-nnhaul -j8
-              NNHAUL_CHUNK_SIZE_MB=1 sh /src/tools/run_chunked_suite.sh /tmp/build-nnhaul
-              NNHAUL_CHUNK_SIZE_MB=2 sh /src/tools/run_chunked_suite.sh /tmp/build-nnhaul
-            '
+          set -eu
+          mkdir -p /tmp/ccache
+          cmake -S . -B build-nnhaul -GNinja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DBUILD_LIBTORCH_NNTILE=OFF \
+            -DBUILD_TORCH_NNTILE=OFF \
+            -DNNHAUL_BUILD_TESTS=ON \
+            -DBUILD_TESTING=ON
+          cmake --build build-nnhaul -j8
+          NNHAUL_CHUNK_SIZE_MB=1 sh tools/run_chunked_suite.sh build-nnhaul
+          NNHAUL_CHUNK_SIZE_MB=2 sh tools/run_chunked_suite.sh build-nnhaul
 
   torch-product:
     name: torch_nntile product
-    # One GPU per host: serialize the two GPU jobs to avoid VRAM contention.
     needs: nnhaul-suite
     runs-on:
       group: cheems
+    container:
+      image: ghcr.io/nntile/nntile-sandbox:${{ github.ref_name }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      options: >-
+        --pull=always
+        --user 1000:1000
+        --read-only
+        --tmpfs /tmp:rw,exec,nosuid,nodev,size=24g
+        --cap-drop=ALL
+        --security-opt=no-new-privileges
+    env:
+      HOME: /tmp
+      CCACHE_DIR: /tmp/ccache
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
@@ -96,53 +103,34 @@ jobs:
           ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
 
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: build, install and test the product in the sandbox image
+      - name: build, install and test the product
         run: |
-          mkdir -p "${RUNNER_TEMP}/ccache"
-          chmod 0777 "${RUNNER_TEMP}/ccache"
-          # Least privilege: non-root image user, read-only root filesystem,
-          # read-only source, writable tmpfs only for the build, no Linux
-          # capabilities, no privilege escalation.
-          docker run --rm --pull=always --gpus all \
-            --user 1000:1000 -e HOME=/tmp \
-            --read-only \
-            --tmpfs /tmp:rw,exec,nosuid,nodev,size=24g \
-            --cap-drop=ALL \
-            --security-opt=no-new-privileges \
-            -v "$PWD:/src:ro" -v "${RUNNER_TEMP}/ccache:/ccache" -w /tmp \
-            "$IMAGE" '
-              set -eu
-              TORCH_PREFIX=$(python3 -c "import torch; print(torch.utils.cmake_prefix_path)")
-              cmake -S /src -B /tmp/build-torch -GNinja \
-                -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-                -DBUILD_TESTING=OFF \
-                -DCMAKE_PREFIX_PATH="$TORCH_PREFIX" \
-                -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc \
-                -DPython3_EXECUTABLE="$(command -v python3)"
-              cmake --build /tmp/build-torch -j8
-              python3 -m venv --system-site-packages /tmp/testenv
-              /tmp/testenv/bin/pip install --no-deps --force-reinstall \
-                /tmp/build-torch/wheelhouse/torch_nntile-*.whl
-              /tmp/testenv/bin/python /src/torch_nntile/tools/smoke_test_wheel.py
-              (cd /src/torch_nntile && NNTILE_ENABLE_LOCAL_COMPILER=1 \
-                /tmp/testenv/bin/python -m pytest -q -p no:cacheprovider tests)
-              cd /tmp
-              NNTILE_ENABLE_LOCAL_COMPILER=1 /tmp/testenv/bin/python \
-                /src/torch_nntile/examples/train_gpt2.py train \
-                --config /src/torch_nntile/examples/gpt2_hf_tiny_config.json \
-                --seed 0 --seq-len 32 --batch-size 2 --max-sequences 4 \
-                --epochs 1 --no-save-checkpoint --output-dir /tmp/gpt2-smoke \
-                --ncuda 1 --pipelined-issue > /tmp/gpt2-smoke.log 2>&1
-              cat /tmp/gpt2-smoke.log
-              grep -q "final loss=" /tmp/gpt2-smoke.log
-              if grep -qiE "final loss=(nan|inf)" /tmp/gpt2-smoke.log; then
-                echo "GPT-2 smoke produced a non-finite loss" >&2
-                exit 1
-              fi
-            '
+          set -eu
+          mkdir -p /tmp/ccache
+          TORCH_PREFIX=$(python3 -c "import torch; print(torch.utils.cmake_prefix_path)")
+          cmake -S . -B build-torch -GNinja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DBUILD_TESTING=OFF \
+            -DCMAKE_PREFIX_PATH="$TORCH_PREFIX" \
+            -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc \
+            -DPython3_EXECUTABLE="$(command -v python3)"
+          cmake --build build-torch -j8
+          python3 -m venv --system-site-packages /tmp/testenv
+          /tmp/testenv/bin/pip install --no-deps --force-reinstall \
+            build-torch/wheelhouse/torch_nntile-*.whl
+          /tmp/testenv/bin/python torch_nntile/tools/smoke_test_wheel.py
+          (cd torch_nntile && NNTILE_ENABLE_LOCAL_COMPILER=1 \
+            /tmp/testenv/bin/python -m pytest -q -p no:cacheprovider tests)
+          cd /tmp
+          NNTILE_ENABLE_LOCAL_COMPILER=1 /tmp/testenv/bin/python \
+            "$GITHUB_WORKSPACE/torch_nntile/examples/train_gpt2.py" train \
+            --config "$GITHUB_WORKSPACE/torch_nntile/examples/gpt2_hf_tiny_config.json" \
+            --seed 0 --seq-len 32 --batch-size 2 --max-sequences 4 \
+            --epochs 1 --no-save-checkpoint --output-dir /tmp/gpt2-smoke \
+            --ncuda 1 --pipelined-issue > /tmp/gpt2-smoke.log 2>&1
+          cat /tmp/gpt2-smoke.log
+          grep -q "final loss=" /tmp/gpt2-smoke.log
+          if grep -qiE "final loss=(nan|inf)" /tmp/gpt2-smoke.log; then
+            echo "GPT-2 smoke produced a non-finite loss" >&2
+            exit 1
+          fi
