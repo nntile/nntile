@@ -78,7 +78,7 @@ jobs:
                 -DBUILD_TORCH_NNTILE=OFF \
                 -DNNHAUL_BUILD_TESTS=ON \
                 -DBUILD_TESTING=ON
-              cmake --build /tmp/build-nnhaul -j"$(nproc)"
+              cmake --build /tmp/build-nnhaul -j8
               NNHAUL_CHUNK_SIZE_MB=1 sh /src/tools/run_chunked_suite.sh /tmp/build-nnhaul
               NNHAUL_CHUNK_SIZE_MB=2 sh /src/tools/run_chunked_suite.sh /tmp/build-nnhaul
             '
@@ -125,7 +125,7 @@ jobs:
                 -DCMAKE_PREFIX_PATH="$TORCH_PREFIX" \
                 -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc \
                 -DPython3_EXECUTABLE="$(command -v python3)"
-              cmake --build /tmp/build-torch -j"$(nproc)"
+              cmake --build /tmp/build-torch -j8
               python3 -m venv --system-site-packages /tmp/testenv
               /tmp/testenv/bin/pip install --no-deps --force-reinstall \
                 /tmp/build-torch/wheelhouse/torch_nntile-*.whl
