@@ -85,6 +85,19 @@ function(torch_nntile_add_test name source)
         Catch2::Catch2WithMain
         ${TORCH_LIBRARIES}
     )
+    # libtorch_cuda.so has a DT_NEEDED entry for libcupti.so.12 and carries an
+    # $ORIGIN RPATH to the cu128 wheel's copy, but the linker does not read a
+    # DSO's RPATH. Without -rpath-link it fails to resolve the versioned CUPTI
+    # symbols on images that have no system libcupti.
+    if(DEFINED TORCH_INSTALL_PREFIX)
+        get_filename_component(_torch_prefix "${TORCH_INSTALL_PREFIX}" ABSOLUTE)
+        get_filename_component(_torch_cupti
+            "${_torch_prefix}/../../nvidia/cuda_cupti/lib" ABSOLUTE)
+        if(EXISTS "${_torch_cupti}/libcupti.so.12")
+            target_link_options(${name} PRIVATE
+                "-Wl,-rpath-link,${_torch_cupti}")
+        endif()
+    endif()
     set_property(TARGET ${name} PROPERTY CXX_STANDARD 17)
     if(TORCH_CXX_FLAGS)
         target_compile_options(${name} PRIVATE ${TORCH_CXX_FLAGS})
