@@ -13,9 +13,10 @@ if(NOT TARGET torch_nntile::torch_nntile)
     find_package(torch_nntile REQUIRED CONFIG)
 endif()
 
-if(NOT Torch_FOUND)
-    find_package(Torch REQUIRED)
-endif()
+# Re-run even when a parent already found Torch: TORCH_INSTALL_PREFIX and
+# TORCH_LIBRARIES are directory-scope variables that the link helper below
+# needs in this scope.
+find_package(Torch REQUIRED)
 
 set(_torch_nntile_test_include
     "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -85,18 +86,21 @@ function(torch_nntile_add_test name source)
         Catch2::Catch2WithMain
         ${TORCH_LIBRARIES}
     )
-    # libtorch_cuda.so has a DT_NEEDED entry for libcupti.so.12 and carries an
-    # $ORIGIN RPATH to the cu128 wheel's copy, but the linker does not read a
-    # DSO's RPATH. Without -rpath-link it fails to resolve the versioned CUPTI
-    # symbols on images that have no system libcupti.
-    if(DEFINED TORCH_INSTALL_PREFIX)
+    # libtorch's CUDA libraries have DT_NEEDED entries for the cu128 wheel's
+    # bundled NVIDIA libraries (libcupti, libcudart, ...) and carry an $ORIGIN
+    # RPATH to them, but the linker does not read a DSO's RPATH. Without
+    # -rpath-link it resolves those symbols against the system CUDA toolkit,
+    # which is older than the wheel (and has no libcupti in the devel image).
+    if(TORCH_INSTALL_PREFIX)
         get_filename_component(_torch_prefix "${TORCH_INSTALL_PREFIX}" ABSOLUTE)
-        get_filename_component(_torch_cupti
-            "${_torch_prefix}/../../nvidia/cuda_cupti/lib" ABSOLUTE)
-        if(EXISTS "${_torch_cupti}/libcupti.so.12")
-            target_link_options(${name} PRIVATE
-                "-Wl,-rpath-link,${_torch_cupti}")
-        endif()
+        file(GLOB _torch_nvidia_dirs LIST_DIRECTORIES true
+            "${_torch_prefix}/../../nvidia/*/lib")
+        foreach(_dir IN LISTS _torch_nvidia_dirs)
+            if(IS_DIRECTORY "${_dir}")
+                target_link_options(${name} PRIVATE
+                    "-Wl,-rpath-link,${_dir}")
+            endif()
+        endforeach()
     endif()
     set_property(TARGET ${name} PROPERTY CXX_STANDARD 17)
     if(TORCH_CXX_FLAGS)
