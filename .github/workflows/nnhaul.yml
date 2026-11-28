@@ -47,7 +47,9 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
       options: >-
         --pull=always
-        --user 1000:1000
+        # The Cheems runners execute as uid 2004; container jobs mount
+        # /__w with that owner, so the container user must match it.
+        --user 2004:2004
         --read-only
         --tmpfs /tmp:rw,exec,nosuid,nodev,size=24g
         --cap-drop=ALL
@@ -88,7 +90,7 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
       options: >-
         --pull=always
-        --user 1000:1000
+        --user 2004:2004
         --read-only
         --tmpfs /tmp:rw,exec,nosuid,nodev,size=24g
         --cap-drop=ALL
