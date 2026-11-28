@@ -45,10 +45,10 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
+      # The Cheems runners execute as uid 2004; container jobs mount /__w
+      # with that owner, so the container user must match it.
       options: >-
         --pull=always
-        # The Cheems runners execute as uid 2004; container jobs mount
-        # /__w with that owner, so the container user must match it.
         --user 2004:2004
         --read-only
         --tmpfs /tmp:rw,exec,nosuid,nodev,size=24g
