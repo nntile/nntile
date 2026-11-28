@@ -113,11 +113,13 @@ jobs:
           set -eu
           mkdir -p /tmp/ccache
           TORCH_PREFIX=$(python3 -c "import torch; print(torch.utils.cmake_prefix_path)")
+          NVRTC=$(ls /opt/venv/lib/python*/site-packages/nvidia/cuda_nvrtc/lib/libnvrtc.so.12)
           cmake -S . -B build-torch -GNinja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DBUILD_TESTING=OFF \
             -DCMAKE_PREFIX_PATH="/opt/deps;$TORCH_PREFIX" \
             -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc \
+            -DCUDA_nvrtc_LIBRARY="$NVRTC" \
             -DPython3_EXECUTABLE="$(command -v python3)" \
             -DFETCHCONTENT_FULLY_DISCONNECTED=ON
           cmake --build build-torch -j8
