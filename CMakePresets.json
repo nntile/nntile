@@ -20,6 +20,6 @@
     { "name": "nnhaul", "configurePreset": "nnhaul" }
   ],
   "testPresets": [
-    { "name": "nnhaul", "configurePreset": "nnhaul", "output": { "outputOnFailure": true }, "filter": { "exclude": { "label": "NotImplemented" } } }
+    { "name": "nnhaul", "configurePreset": "nnhaul", "output": { "outputOnFailure": true } }
   ]
 }

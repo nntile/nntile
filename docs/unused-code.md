@@ -29,15 +29,10 @@ This file is the registry of everything that is not obviously on the default
 
 ## Kept because it is planned to be revived
 
-### Placeholder tests
-
-`nntile/tests/kernel/sumprod_fiber.cc` and
-`nntile/tests/kernel/total_sum_accum.cc` return `-1` and are registered with
-the `NotImplemented` label. The kernel families themselves are active chunked
-kernels; only these tests are unwritten.
-
-- **Status:** excluded from the default ctest run.
-- **Why kept:** planned test work, not 1.x residue.
+Nothing at present: the last placeholder kernel tests
+(`sumprod_fiber`, `total_sum_accum`) were implemented, and the
+`TESTS_NOT_IMPLEMENTED` registration and `NotImplemented` ctest label were
+deleted with them.
 
 ## Kept as reference / non-product paths
 
@@ -114,6 +109,9 @@ rather than marked:
   `sqrt`, `sqrt_inplace`), their public ops, NNHaul codelets, tests, banners,
   and the `NNTILE_DISABLED_KERNELS` / `require_kernel_family()` /
   test-filter machinery. Git history is the archive.
+- The `TESTS_NOT_IMPLEMENTED` list in `nntile/tests/kernel/CMakeLists.txt`
+  and the corresponding `NotImplemented` ctest label filters, once the last
+  placeholder test was written.
 - The logger stack: the Python `logger/` service, the C++ websocket/logger
   thread, `log_scalar` ops, and the `logger` context arguments.
 - `nntile/include/nntile/tensor/tiling_spec_json.hh` and

@@ -25,10 +25,6 @@ set(TESTS
     "transpose"
 )
 
-# Describe all tests that are not yet implemented
-set(TESTS_NOT_IMPLEMENTED
-)
-
 # Setup a target for coverage of kernels
 if(BUILD_COVERAGE)
     setup_target_for_coverage_lcov(NAME coverage_kernel
@@ -40,9 +36,6 @@ endif()
 
 foreach(test IN LISTS TESTS)
     set(labels core)
-    if(test IN_LIST TESTS_NOT_IMPLEMENTED)
-        set(labels "NotImplemented core")
-    endif()
     add_test_set(TARGET_NAME tests_kernel_${test}
         EXEC_NAME test_${test}
         SOURCES ${test}.cc
@@ -108,9 +101,6 @@ set(TESTS_CATCH2
 
 foreach(test IN LISTS TESTS_CATCH2)
     set(labels core)
-    if(test IN_LIST TESTS_NOT_IMPLEMENTED)
-        set(labels "NotImplemented core")
-    endif()
     if(test STREQUAL "add")
         set(labels "${labels} smoke")
     endif()

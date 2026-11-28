@@ -40,7 +40,7 @@ run_group() {
         echo "run_chunked_suite: selection matched no tests" >&2
         exit 1
     fi
-    ctest --test-dir "${build}" -j1 --output-on-failure --no-tests=error -LE NotImplemented "$@"
+    ctest --test-dir "${build}" -j1 --output-on-failure --no-tests=error "$@"
 }
 run_group -R '^(nnhaul_.*|trace_analyzer|trace_pipeline)$' "$@"
 

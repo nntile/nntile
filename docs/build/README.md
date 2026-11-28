@@ -64,10 +64,10 @@ cmake -S . -B build-tests -GNinja -DBUILD_TESTING=ON \
   -DBUILD_LIBTORCH_NNTILE=OFF -DBUILD_TORCH_NNTILE=OFF \
   -DCMAKE_PREFIX_PATH=/path/to/nntile/install
 cmake --build build-tests -j
-ctest --test-dir build-tests -LE NotImplemented
+ctest --test-dir build-tests
 ```
 
-The test tree adopts the installed CUDA and disabled-kernel scope.
+The test tree adopts the installed CUDA toolkit.
 
 ## Wheel
 

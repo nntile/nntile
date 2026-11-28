@@ -55,8 +55,8 @@ for a self-contained prefix.
 
 When configuring the test tree against an installed prefix, put it on
 `CMAKE_PREFIX_PATH` (not `NNTILE_PREFIX`, which only feeds the wheel
-bookkeeping). The tests-only tree adopts the installed library's CUDA and
-disabled-kernel scope.
+bookkeeping). The tests-only tree adopts the installed library's CUDA
+configuration.
 
 ## Planner
 
