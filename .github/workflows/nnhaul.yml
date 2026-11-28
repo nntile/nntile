@@ -59,21 +59,24 @@ jobs:
       - name: build and run both chunk classes in the sandbox image
         run: |
           mkdir -p "${RUNNER_TEMP}/ccache"
+          # Root inside the disposable container, source mounted read-only,
+          # build/tests in /tmp: no host files are written and the runner's
+          # uid does not need to match the image user.
           docker run --rm --pull=always --gpus all \
-            --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            --user 0 -e HOME=/tmp \
             --security-opt=no-new-privileges \
-            -v "$PWD:/src" -v "${RUNNER_TEMP}/ccache:/ccache" -w /src \
+            -v "$PWD:/src:ro" -v "${RUNNER_TEMP}/ccache:/ccache" -w /tmp \
             "$IMAGE" '
               set -eu
-              cmake -S . -B build-nnhaul -GNinja \
+              cmake -S /src -B /tmp/build-nnhaul -GNinja \
                 -DCMAKE_BUILD_TYPE=RelWithDebInfo \
                 -DBUILD_LIBTORCH_NNTILE=OFF \
                 -DBUILD_TORCH_NNTILE=OFF \
                 -DNNHAUL_BUILD_TESTS=ON \
                 -DBUILD_TESTING=ON
-              cmake --build build-nnhaul -j"$(nproc)"
-              NNHAUL_CHUNK_SIZE_MB=1 sh tools/run_chunked_suite.sh build-nnhaul
-              NNHAUL_CHUNK_SIZE_MB=2 sh tools/run_chunked_suite.sh build-nnhaul
+              cmake --build /tmp/build-nnhaul -j"$(nproc)"
+              NNHAUL_CHUNK_SIZE_MB=1 sh /src/tools/run_chunked_suite.sh /tmp/build-nnhaul
+              NNHAUL_CHUNK_SIZE_MB=2 sh /src/tools/run_chunked_suite.sh /tmp/build-nnhaul
             '
 
   torch-product:
@@ -98,25 +101,28 @@ jobs:
       - name: build, install and test the product in the sandbox image
         run: |
           mkdir -p "${RUNNER_TEMP}/ccache"
+          # Root inside the disposable container, source mounted read-only,
+          # build/tests in /tmp: no host files are written and the runner's
+          # uid does not need to match the image user.
           docker run --rm --pull=always --gpus all \
-            --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            --user 0 -e HOME=/tmp \
             --security-opt=no-new-privileges \
-            -v "$PWD:/src" -v "${RUNNER_TEMP}/ccache:/ccache" -w /src \
+            -v "$PWD:/src:ro" -v "${RUNNER_TEMP}/ccache:/ccache" -w /tmp \
             "$IMAGE" '
               set -eu
               TORCH_PREFIX=$(python3 -c "import torch; print(torch.utils.cmake_prefix_path)")
-              cmake -S . -B build-torch -GNinja \
+              cmake -S /src -B /tmp/build-torch -GNinja \
                 -DCMAKE_BUILD_TYPE=RelWithDebInfo \
                 -DBUILD_TESTING=OFF \
                 -DCMAKE_PREFIX_PATH="$TORCH_PREFIX" \
                 -DPython3_EXECUTABLE="$(command -v python3)"
-              cmake --build build-torch -j"$(nproc)"
+              cmake --build /tmp/build-torch -j"$(nproc)"
               python3 -m venv --system-site-packages /tmp/testenv
               /tmp/testenv/bin/pip install --no-deps --force-reinstall \
-                build-torch/wheelhouse/torch_nntile-*.whl
-              /tmp/testenv/bin/python torch_nntile/tools/smoke_test_wheel.py
-              (cd torch_nntile && NNTILE_ENABLE_LOCAL_COMPILER=1 \
-                /tmp/testenv/bin/python -m pytest -q tests)
+                /tmp/build-torch/wheelhouse/torch_nntile-*.whl
+              /tmp/testenv/bin/python /src/torch_nntile/tools/smoke_test_wheel.py
+              (cd /src/torch_nntile && NNTILE_ENABLE_LOCAL_COMPILER=1 \
+                /tmp/testenv/bin/python -m pytest -q -p no:cacheprovider tests)
               cd /tmp
               NNTILE_ENABLE_LOCAL_COMPILER=1 /tmp/testenv/bin/python \
                 /src/torch_nntile/examples/train_gpt2.py train \
