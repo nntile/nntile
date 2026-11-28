@@ -73,7 +73,9 @@ jobs:
             -DBUILD_LIBTORCH_NNTILE=OFF \
             -DBUILD_TORCH_NNTILE=OFF \
             -DNNHAUL_BUILD_TESTS=ON \
-            -DBUILD_TESTING=ON
+            -DBUILD_TESTING=ON \
+            -DCMAKE_PREFIX_PATH=/opt/deps \
+            -DFETCHCONTENT_FULLY_DISCONNECTED=ON
           cmake --build build-nnhaul -j8
           NNHAUL_CHUNK_SIZE_MB=1 sh tools/run_chunked_suite.sh build-nnhaul
           NNHAUL_CHUNK_SIZE_MB=2 sh tools/run_chunked_suite.sh build-nnhaul
@@ -113,9 +115,10 @@ jobs:
           cmake -S . -B build-torch -GNinja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DBUILD_TESTING=OFF \
-            -DCMAKE_PREFIX_PATH="$TORCH_PREFIX" \
+            -DCMAKE_PREFIX_PATH="/opt/deps;$TORCH_PREFIX" \
             -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc \
-            -DPython3_EXECUTABLE="$(command -v python3)"
+            -DPython3_EXECUTABLE="$(command -v python3)" \
+            -DFETCHCONTENT_FULLY_DISCONNECTED=ON
           cmake --build build-torch -j8
           python3 -m venv --system-site-packages /tmp/testenv
           /tmp/testenv/bin/pip install --no-deps --force-reinstall \

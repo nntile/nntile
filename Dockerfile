@@ -66,6 +66,27 @@ RUN uv venv /opt/venv --python ${PYTHON_VERSION} && \
     uv pip install --python /opt/venv/bin/python \
         "transformers==4.52.*" "diffusers==0.31.0" "numpy<3" pytest setuptools wheel ninja cmake
 
+# Test-only external dependencies are baked in so CI never fetches them.
+RUN git clone --depth 1 --branch v3.11.0 \
+        https://github.com/catchorg/Catch2.git /tmp/catch2 && \
+    cmake -S /tmp/catch2 -B /tmp/catch2/build -GNinja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/opt/deps \
+        -DCMAKE_CXX_STANDARD=17 \
+        -DCATCH_INSTALL_DOCS=OFF -DCATCH_INSTALL_EXTRAS=ON \
+        -DBUILD_TESTING=OFF && \
+    cmake --build /tmp/catch2/build -j8 --target install && \
+    rm -rf /tmp/catch2 && \
+    git clone --depth 1 --branch v3.11.3 \
+        https://github.com/nlohmann/json.git /tmp/json && \
+    cmake -S /tmp/json -B /tmp/json/build -GNinja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/opt/deps \
+        -DJSON_BuildTests=OFF -DJSON_Install=ON && \
+    cmake --build /tmp/json/build -j8 --target install && \
+    rm -rf /tmp/json && \
+    chmod -R a+rX /opt/deps
+
 RUN groupadd -g ${USER_GID} nntile 2>/dev/null || true && \
     useradd -m -u ${USER_UID} -g ${USER_GID} -s /bin/bash nntile 2>/dev/null || true && \
     mkdir -p /workspace /ccache && \
