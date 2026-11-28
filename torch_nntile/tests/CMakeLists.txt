@@ -13,10 +13,9 @@ if(NOT TARGET torch_nntile::torch_nntile)
     find_package(torch_nntile REQUIRED CONFIG)
 endif()
 
-# Re-run even when a parent already found Torch: TORCH_INSTALL_PREFIX and
-# TORCH_LIBRARIES are directory-scope variables that the link helper below
-# needs in this scope.
-find_package(Torch REQUIRED)
+if(NOT Torch_FOUND)
+    find_package(Torch REQUIRED)
+endif()
 
 set(_torch_nntile_test_include
     "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -86,22 +85,6 @@ function(torch_nntile_add_test name source)
         Catch2::Catch2WithMain
         ${TORCH_LIBRARIES}
     )
-    # libtorch's CUDA libraries have DT_NEEDED entries for the cu128 wheel's
-    # bundled NVIDIA libraries (libcupti, libcudart, ...) and carry an $ORIGIN
-    # RPATH to them, but the linker does not read a DSO's RPATH. Without
-    # -rpath-link it resolves those symbols against the system CUDA toolkit,
-    # which is older than the wheel (and has no libcupti in the devel image).
-    if(TORCH_INSTALL_PREFIX)
-        get_filename_component(_torch_prefix "${TORCH_INSTALL_PREFIX}" ABSOLUTE)
-        file(GLOB _torch_nvidia_dirs LIST_DIRECTORIES true
-            "${_torch_prefix}/../nvidia/*/lib")
-        foreach(_dir IN LISTS _torch_nvidia_dirs)
-            if(IS_DIRECTORY "${_dir}")
-                target_link_options(${name} PRIVATE
-                    "-Wl,-rpath-link,${_dir}")
-            endif()
-        endforeach()
-    endif()
     set_property(TARGET ${name} PROPERTY CXX_STANDARD 17)
     if(TORCH_CXX_FLAGS)
         target_compile_options(${name} PRIVATE ${TORCH_CXX_FLAGS})
