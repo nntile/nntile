@@ -59,6 +59,7 @@ jobs:
       - name: build and run both chunk classes in the sandbox image
         run: |
           mkdir -p "${RUNNER_TEMP}/ccache"
+          chmod 0777 "${RUNNER_TEMP}/ccache"
           # Least privilege: non-root image user, read-only root filesystem,
           # read-only source, writable tmpfs only for the build, no Linux
           # capabilities, no privilege escalation.
@@ -104,6 +105,7 @@ jobs:
       - name: build, install and test the product in the sandbox image
         run: |
           mkdir -p "${RUNNER_TEMP}/ccache"
+          chmod 0777 "${RUNNER_TEMP}/ccache"
           # Least privilege: non-root image user, read-only root filesystem,
           # read-only source, writable tmpfs only for the build, no Linux
           # capabilities, no privilege escalation.
