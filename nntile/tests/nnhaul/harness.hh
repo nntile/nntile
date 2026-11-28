@@ -46,8 +46,8 @@ inline void cuda_ok(cudaError_t err)
     }
 }
 
-// Context(0, 1) is the rolling runtime's shape: one CUDA worker, no
-// CPU workers. Every submit lands on worker 0 (the CUDA worker); the
+// Context(1) is the rolling runtime's shape: one CUDA worker, no
+// CPU worker. Every submit lands on worker 0 (the CUDA worker); the
 // "cpu" legs compare against host reference kernels, not CPU workers.
 inline constexpr int cuda_worker = 0;
 inline constexpr int cpu_worker = 0;
@@ -73,11 +73,7 @@ struct Session
 
     Session():
         context(
-            0,
             1,
-            0,
-            "/tmp/nntile_ooc",
-            16777216,
             0,
             host_cap_bytes,
             device_cap_bytes)

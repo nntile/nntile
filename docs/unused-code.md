@@ -84,6 +84,10 @@ deleted with them.
 - **Status:** inactive unless `NNTILE_SERVER_SOCKET` is set.
 - **Why kept:** closed-platform integration; it ships a TensorGraph to the
   server instead of running it locally.
+- **Dependency:** it imports the platform-provided `nntile_protocol` package,
+  which is not on PyPI and is therefore not declared in
+  `torch_nntile/pyproject.toml`. Connecting without it raises a clear
+  `NNTILE_SERVER_SOCKET is set but nntile_protocol is not installed` error.
 
 ## Development-only code
 

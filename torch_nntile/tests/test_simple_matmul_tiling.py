@@ -42,7 +42,6 @@ def test_simple_matmul_tiled_two_epochs():
         repeat = 3
 
         torch_nntile.init_context(
-            ncpu=1,
             ncuda=1,
             verbose=0,
             cpu_fallback=False,

@@ -45,22 +45,16 @@ public:
 
     //! Constructor of the context
     /*! The only way to initialize the context is to call this constructor.
-    * @param[in] ncpu: accepted for compatibility. NNHaul creates no CPU
-    *      workers, so this value is ignored.
     * @param[in] ncuda: only one CUDA worker exists. Values <= 0 select it;
     *      values > 1 are rejected. Select the GPU with
     *      ``CUDA_VISIBLE_DEVICES``; ``NNHAUL_DEVICES`` is rejected.
-    * @param[in] ooc: must be 0; disk out-of-core is not supported.
-    * @param[in] ooc_path: ignored (kept for source compatibility)
-    * @param[in] ooc_size: ignored (kept for source compatibility)
     * @param[in] verbose: whether verbose output is enabled
+    * @param[in] cpu_cap_bytes: host memory ceiling (0 = no explicit cap)
+    * @param[in] cuda_cap_bytes_each: per-device memory ceiling
+    *      (0 = derive from free VRAM)
     */
     Context(
-        int ncpu=-1,
         int ncuda=-1,
-        int ooc=0,
-        const char *ooc_path="/tmp/nntile_ooc",
-        size_t ooc_size=16777216,
         int verbose=0,
         std::size_t cpu_cap_bytes=0,
         std::size_t cuda_cap_bytes_each=0

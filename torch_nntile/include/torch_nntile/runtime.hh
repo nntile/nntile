@@ -17,13 +17,11 @@ namespace torch_nntile
 bool built_with_cuda();
 
 //! Unregistered aten ops always raise. ``cpu_fallback`` is kept for source
-//! compatibility and must be false; true is rejected.
+//! compatibility and must be false; true is rejected. ``ncpu`` and the disk
+//! out-of-core arguments no longer exist: 2.0 creates one CUDA worker and no
+//! CPU worker.
 void init_context(
-    int ncpu = -1,
     int ncuda = -1,
-    int ooc_enabled = 0,
-    char const *ooc_path = "/tmp/nntile_ooc",
-    std::size_t ooc_size = 16 * 1024 * 1024,
     int verbose = 0,
     bool cpu_fallback = false,
     std::size_t cpu_cap_bytes = 0,

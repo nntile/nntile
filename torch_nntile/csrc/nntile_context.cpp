@@ -35,11 +35,7 @@ namespace
 
 struct ContextConfig
 {
-    int ncpu = 1;
     int ncuda = 0;
-    int ooc_enabled = 0;
-    const char *ooc_path = "/tmp/nntile_ooc";
-    std::size_t ooc_size = 16 * 1024 * 1024;
     int verbose = 0;
     bool cpu_fallback = false;
     std::size_t cpu_cap_bytes = 0;
@@ -59,11 +55,7 @@ void create_context_locked()
     }
     g_context_config_locked = true;
     g_context = std::make_unique<nntile::Context>(
-        g_context_config.ncpu,
         g_context_config.ncuda,
-        g_context_config.ooc_enabled,
-        g_context_config.ooc_path,
-        g_context_config.ooc_size,
         g_context_config.verbose,
         g_context_config.cpu_cap_bytes,
         g_context_config.cuda_cap_bytes_each);
@@ -72,11 +64,7 @@ void create_context_locked()
 } // namespace
 
 void init_context(
-    int ncpu,
     int ncuda,
-    int ooc_enabled,
-    const char *ooc_path,
-    std::size_t ooc_size,
     int verbose,
     bool cpu_fallback,
     std::size_t cpu_cap_bytes,
@@ -112,11 +100,7 @@ void init_context(
             "operators raise. Move tensors with .to(\"nntile\") / .to(\"cpu\") "
             "and use the classic nntile operators");
     }
-    g_context_config.ncpu = ncpu;
     g_context_config.ncuda = ncuda;
-    g_context_config.ooc_enabled = ooc_enabled;
-    g_context_config.ooc_path = ooc_path;
-    g_context_config.ooc_size = ooc_size;
     g_context_config.verbose = verbose;
     g_context_config.cpu_fallback = cpu_fallback;
     g_context_config.cpu_cap_bytes = cpu_cap_bytes;

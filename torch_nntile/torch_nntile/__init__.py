@@ -136,11 +136,7 @@ def _require_local_compiler() -> None:
 
 
 def init_context(
-    ncpu: int = -1,
     ncuda: int = -1,
-    ooc_enabled: int = 0,
-    ooc_path: str = "/tmp/nntile_ooc",
-    ooc_size: int = 16 * 1024 * 1024,
     verbose: int = 0,
     *,
     cpu_fallback: bool = False,
@@ -148,10 +144,9 @@ def init_context(
 ) -> None:
     """Configure NNHaul workers, or connect to nntile-server.
 
-    With the NNHaul backend, ``ncpu`` is ignored: libnnhaul is GPU-only
-    and creates one CUDA worker. Select the GPU with
-    ``CUDA_VISIBLE_DEVICES``. ``ooc_enabled`` must be 0 (disk OOC is not
-    supported); ``ooc_path`` and ``ooc_size`` are compatibility arguments.
+    libnnhaul is GPU-only and creates one CUDA worker. Select the GPU with
+    ``CUDA_VISIBLE_DEVICES``. There are no CPU-worker or disk
+    out-of-core arguments in 2.0.
 
     When ``NNTILE_SERVER_SOCKET`` is set, this process is a platform
     kernel: no local NNHaul, no hardware knobs. ``.to("nntile")``
@@ -174,11 +169,7 @@ def init_context(
         return
     del account_id
     _C.init_context(
-        ncpu,
         ncuda,
-        ooc_enabled,
-        ooc_path,
-        ooc_size,
         verbose,
         cpu_fallback,
     )

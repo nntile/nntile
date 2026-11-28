@@ -232,7 +232,7 @@ def test_sdpa_deferred_until_execute():
         from torch_nntile.nn import sdpa_eager
 
         torch_nntile.init_context(
-            ncpu=1, ncuda=1, verbose=0, cpu_fallback=False
+            ncuda=1, verbose=0, cpu_fallback=False
         )
 
         shape = (1, 4, 8, 2)

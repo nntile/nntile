@@ -323,7 +323,7 @@ def test_gpt2_lm_head_forward_deferred(tiny_gpt2_config):
         from torch_nntile.nn.model.gpt2_hf_loader import load_hf_into_gpt2_lm_head
 
         torch_nntile.init_context(
-            ncpu=1, ncuda=1, verbose=0, cpu_fallback=False
+            ncuda=1, verbose=0, cpu_fallback=False
         )
 
         config = GPT2Config(

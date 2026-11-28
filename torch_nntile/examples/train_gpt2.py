@@ -498,7 +498,6 @@ def train_nntile(args: argparse.Namespace) -> int:
     n_input_elems, n_label_elems = count_batch_elems(epoch_batches_cpu)
 
     torch_nntile.init_context(
-        ncpu=args.ncpu,
         ncuda=args.ncuda,
         verbose=int(args.verbose),
         cpu_fallback=False,
@@ -834,12 +833,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-shuffle",
         action="store_true",
         help="Disable per-epoch shuffle",
-    )
-    train.add_argument(
-        "--ncpu",
-        type=int,
-        default=-1,
-        help="Accepted for compatibility; NNHaul creates no CPU workers",
     )
     train.add_argument(
         "--ncuda",

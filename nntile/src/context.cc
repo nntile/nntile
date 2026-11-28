@@ -55,24 +55,13 @@ std::vector<BackendWorker> backend_worker_list()
 #endif // NNTILE_USE_CUDA
 
 Context::Context(
-    int ncpu,
     int ncuda,
-    int ooc,
-    char const *ooc_path,
-    std::size_t ooc_size,
     int verbose,
     std::size_t cpu_cap_bytes,
     std::size_t cuda_cap_bytes_each):
     initialized(0),
     verbose(verbose)
 {
-    (void)ooc_path;
-    (void)ooc_size;
-    if (ooc != 0)
-    {
-        throw std::runtime_error(
-            "NNTile 2.0 does not support disk out-of-core");
-    }
     if (std::getenv("NNHAUL_DEVICES") != nullptr)
     {
         throw std::runtime_error(
@@ -84,13 +73,9 @@ Context::Context(
         throw std::runtime_error("NNHaul is already initialized");
     }
     // libnnhaul is GPU-only: it creates one CUDA worker and no CPU
-    // workers. ``ncpu`` is accepted for source compatibility but is NOT
-    // recorded as a live worker -- advertising it would make the
-    // scheduler split tiles onto a CPU worker that does not exist.
-    // Worker 0 is the default CUDA worker. Callers that pass ncuda <= 0
-    // still get that worker, otherwise a CUDA codelet with no hint throws.
-    (void) ncpu;
-    ncpu = 0;
+    // worker. Worker 0 is the default CUDA worker; callers that pass
+    // ncuda <= 0 still get it, otherwise a CUDA codelet with no hint
+    // throws.
     if (ncuda < 1)
     {
         ncuda = 1;
@@ -179,7 +164,7 @@ Context::Context(
     }
 #endif
     ::nnhaul::init(
-        ncpu,
+        0,
         ncuda,
         cpu_cap_bytes,
         cuda_cap_bytes_each);

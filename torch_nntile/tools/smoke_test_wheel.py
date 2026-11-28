@@ -47,7 +47,7 @@ if not torch.cuda.is_available():
     print("torch_nntile smoke: no CUDA device; skipping compute leg")
     raise SystemExit(0)
 
-torch_nntile.init_context(ncpu=0, ncuda=1, verbose=0, cpu_fallback=False)
+torch_nntile.init_context(ncuda=1, verbose=0, cpu_fallback=False)
 with torch.no_grad():
     x = torch.tensor([-1.0, 2.0, -3.0], dtype=torch.float32).to("nntile")
 out = functional.relu(x)

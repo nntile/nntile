@@ -50,7 +50,7 @@ os.environ["NNTILE_ENABLE_LOCAL_COMPILER"] = "1"
 import torch
 import torch_nntile
 
-torch_nntile.init_context(ncpu=0, ncuda=1)
+torch_nntile.init_context(ncuda=1)
 x = torch.randn(4, 8).to("nntile")
 w = torch.randn(8, 16).to("nntile")
 y = torch_nntile.nn.functional.gemm(x, w, ndim=1)

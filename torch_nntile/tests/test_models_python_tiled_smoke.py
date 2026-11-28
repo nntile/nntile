@@ -29,7 +29,7 @@ import torch_nntile
 from classic_graph import assert_classic_graph
 
 torch_nntile.init_context(
-    ncpu=1, ncuda=1, verbose=0, cpu_fallback=False
+    ncuda=1, verbose=0, cpu_fallback=False
 )
 """
 

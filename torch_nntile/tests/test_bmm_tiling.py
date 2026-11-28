@@ -37,7 +37,6 @@ def test_bmm_tiled_two_epochs():
 
         torch.manual_seed(7)
         torch_nntile.init_context(
-            ncpu=1,
             ncuda=1,
             verbose=0,
             cpu_fallback=False,

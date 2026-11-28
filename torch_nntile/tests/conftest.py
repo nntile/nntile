@@ -118,7 +118,6 @@ def subprocess_environ(**extra: str) -> dict[str, str]:
 
 def ensure_nntile_context(
     *,
-    ncpu: int = 0,
     ncuda: int = 1,
     verbose: int = 0,
     cpu_fallback: bool = False,
@@ -126,7 +125,6 @@ def ensure_nntile_context(
     """Initialize the NNHaul CUDA context before the first nntile op."""
     if not torch_nntile.is_context_initialized():
         torch_nntile.init_context(
-            ncpu=ncpu,
             ncuda=ncuda,
             verbose=verbose,
             cpu_fallback=cpu_fallback,

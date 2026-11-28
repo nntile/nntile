@@ -59,7 +59,7 @@ jobs:
       CCACHE_DIR: /tmp/ccache
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
@@ -103,7 +103,7 @@ jobs:
       CCACHE_DIR: /tmp/ccache
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
@@ -133,15 +133,25 @@ jobs:
           (cd torch_nntile && NNTILE_ENABLE_LOCAL_COMPILER=1 PYTHONPATH=/tmp/testenv \
             python3 -m pytest -q -p no:cacheprovider tests)
           cd /tmp
+          start=$(date +%s)
           NNTILE_ENABLE_LOCAL_COMPILER=1 PYTHONPATH=/tmp/testenv python3 \
             "$GITHUB_WORKSPACE/torch_nntile/examples/train_gpt2.py" train \
             --config "$GITHUB_WORKSPACE/torch_nntile/examples/gpt2_hf_tiny_config.json" \
             --seed 0 --seq-len 32 --batch-size 2 --max-sequences 4 \
             --epochs 1 --no-save-checkpoint --output-dir /tmp/gpt2-smoke \
             --ncuda 1 --pipelined-issue > /tmp/gpt2-smoke.log 2>&1
+          elapsed=$(( $(date +%s) - start ))
           cat /tmp/gpt2-smoke.log
+          echo "GPT-2 smoke wall time: ${elapsed}s"
           grep -q "final loss=" /tmp/gpt2-smoke.log
           if grep -qiE "final loss=(nan|inf)" /tmp/gpt2-smoke.log; then
             echo "GPT-2 smoke produced a non-finite loss" >&2
+            exit 1
+          fi
+          # Coarse regression budget: the tiny run takes ~10-15 s on the
+          # Cheems runner. 180 s catches order-of-magnitude slowdowns
+          # without failing on ordinary machine noise.
+          if [ "${elapsed}" -gt 180 ]; then
+            echo "GPT-2 smoke regression: ${elapsed}s > 180s" >&2
             exit 1
           fi

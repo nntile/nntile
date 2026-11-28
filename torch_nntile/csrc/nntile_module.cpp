@@ -82,20 +82,12 @@ bool buffer_equal_cpu(const at::Tensor &nntile_tensor, const at::Tensor &cpu_ten
 }
 
 void init_context_py(
-    int ncpu,
     int ncuda,
-    int ooc_enabled,
-    const std::string &ooc_path,
-    std::size_t ooc_size,
     int verbose,
     bool cpu_fallback)
 {
     init_context(
-        ncpu,
         ncuda,
-        ooc_enabled,
-        ooc_path.c_str(),
-        ooc_size,
         verbose,
         cpu_fallback);
 }
@@ -205,11 +197,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
         "init_context",
         &torch_nntile::init_context_py,
         "Configure NNHaul workers before the first nntile op",
-        py::arg("ncpu") = -1,
         py::arg("ncuda") = -1,
-        py::arg("ooc_enabled") = 0,
-        py::arg("ooc_path") = "/tmp/nntile_ooc",
-        py::arg("ooc_size") = 16 * 1024 * 1024,
         py::arg("verbose") = 0,
         py::arg("cpu_fallback") = false);
     m.def(
