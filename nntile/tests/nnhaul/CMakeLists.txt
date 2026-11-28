@@ -50,7 +50,6 @@ set(NNHAUL_WRAPPER_TESTS
     "norm_fiber"
     "norm_fiber_inplace"
     "norm_slice_inplace"
-    "pow"
     "relu"
     "relu_inplace"
     "scale"
@@ -58,8 +57,6 @@ set(NNHAUL_WRAPPER_TESTS
     "silu"
     "silu_inplace"
     "softmax_inplace"
-    "sqrt"
-    "sqrt_inplace"
     "subcopy"
     "sum"
     "sum_slice"
@@ -68,7 +65,6 @@ set(NNHAUL_WRAPPER_TESTS
     "transpose"
 )
 
-nntile_filter_disabled_kernel_tests(NNHAUL_WRAPPER_TESTS)
 
 foreach(name IN LISTS NNHAUL_WRAPPER_TESTS)
     nnhaul_wrapper_test(${name})

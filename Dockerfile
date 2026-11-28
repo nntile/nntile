@@ -64,7 +64,7 @@ RUN uv venv /opt/venv --python ${PYTHON_VERSION} && \
         "torch==${TORCH_VERSION}" "torchvision==${TORCHVISION_VERSION}" \
         --index-url https://download.pytorch.org/whl/cu128 && \
     uv pip install --python /opt/venv/bin/python \
-        "transformers==4.52.*" "numpy<3" pytest setuptools wheel ninja cmake
+        "transformers==4.52.*" "diffusers==0.31.0" "numpy<3" pytest setuptools wheel ninja cmake
 
 RUN groupadd -g ${USER_GID} nntile 2>/dev/null || true && \
     useradd -m -u ${USER_UID} -g ${USER_GID} -s /bin/bash nntile 2>/dev/null || true && \

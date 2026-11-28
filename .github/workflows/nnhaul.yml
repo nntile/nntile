@@ -123,6 +123,7 @@ jobs:
                 -DCMAKE_BUILD_TYPE=RelWithDebInfo \
                 -DBUILD_TESTING=OFF \
                 -DCMAKE_PREFIX_PATH="$TORCH_PREFIX" \
+                -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc \
                 -DPython3_EXECUTABLE="$(command -v python3)"
               cmake --build /tmp/build-torch -j"$(nproc)"
               python3 -m venv --system-site-packages /tmp/testenv

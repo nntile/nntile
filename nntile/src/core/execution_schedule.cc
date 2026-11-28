@@ -355,11 +355,6 @@ int count_execution_workers()
 }
 
 
-bool tile_op_has_cuda_kernel(std::string const &tile_op_name)
-{
-    return tile_op_name != "TILE_LOG_SCALAR";
-}
-
 int worker_id_for_scheduled_op(
     int logical_worker,
     std::string const &tile_op_name)

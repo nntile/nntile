@@ -19,8 +19,6 @@ namespace nntile::sched
 int count_execution_workers();
 
 
-bool tile_op_has_cuda_kernel(std::string const &tile_op_name);
-
 //! Map schedule logical worker to the NNHaul worker id for ``execute()``.
 int worker_id_for_scheduled_op(
     int logical_worker,

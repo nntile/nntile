@@ -21,20 +21,17 @@ NNTile 2.0 has one backend, NNHaul, and one kernel layout, chunk-addressable.
 
 **Namespace:** `nntile::kernel`
 
-Raw CPU/CUDA kernels. CUDA kernels have contiguous and chunked entry points:
-62 of 69 kernel families have a dedicated one-launch chunked entry; the
-remaining 7 are disabled families. No active family uses a chunk-aware
-piecewise driver; the driver mode is retained only for the disabled families
-and the CPU-reference path (see `docs/chunked-tiles.md`).
+Raw CPU/CUDA kernels. Every active kernel family (62) has a dedicated
+one-launch chunked entry. No family uses a chunk-aware piecewise driver; the
+driver mode remains only as a CPU-reference path (see
+`docs/chunked-tiles.md`).
 
 CPU kernels are **contiguous-only** (`void cpu(...)` taking plain pointers).
 They are kept in the source tree as reference implementations for the kernel
-A/B tests. NNHaul's host lane exists, but the NNTile product submits no CPU compute
-codelets, so no compute runs on the host; the only host-side codelet is the
-scalar logger (`log_scalar`), which forwards one value to the logger thread. The
-reference kernels stay because a future NNHaul release is expected to enable
-CPU workers, and chunked CPU kernels are planned for that future enablement;
-none exist yet.
+A/B tests. NNHaul's host lane exists, but the NNTile product submits no CPU
+compute codelets. The reference kernels stay because a future NNHaul release
+is expected to enable CPU workers, and chunked CPU kernels are planned for
+that future enablement; none exist yet.
 
 ### nnhaul
 

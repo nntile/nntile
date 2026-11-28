@@ -295,14 +295,6 @@ nlohmann::json encode_tile_op_attrs(
         attrs["axis"] = node.axis;
         return attrs;
     }
-    if (name == "TILE_POW")
-    {
-        auto const &node = cast_op<tile::TilePowOp>(
-            op, "TILE_POW");
-        attrs["alpha"] = node.alpha;
-        attrs["exp"] = node.exp;
-        return attrs;
-    }
     if (name == "TILE_HYPOT")
     {
         auto const &node = cast_op<tile::TileHypotOp>(
@@ -609,82 +601,6 @@ nlohmann::json encode_tile_op_attrs(
         attrs["stddev"] = node.stddev;
         return attrs;
     }
-    if (name == "TILE_LOG_SCALAR")
-    {
-        auto const &node = cast_op<tile::TileLogScalarOp>(
-            op, "TILE_LOG_SCALAR");
-        attrs["name"] = node.name;
-        return attrs;
-    }
-    if (name == "TILE_CONV2D_INPLACE")
-    {
-        auto const &node = cast_op<tile::TileConv2dInplaceOp>(
-            op, "TILE_CONV2D_INPLACE");
-        attrs["src1_m"] = node.src1_m;
-        attrs["src1_n"] = node.src1_n;
-        attrs["src1_channels"] = node.src1_channels;
-        attrs["batch"] = node.batch;
-        attrs["src2_m"] = node.src2_m;
-        attrs["src2_n"] = node.src2_n;
-        attrs["dilation_m"] = node.dilation_m;
-        attrs["dilation_n"] = node.dilation_n;
-        attrs["dst_channels"] = node.dst_channels;
-        attrs["offset_m"] = node.offset_m;
-        attrs["offset_n"] = node.offset_n;
-        attrs["dst_m"] = node.dst_m;
-        attrs["dst_n"] = node.dst_n;
-        attrs["stride_m"] = node.stride_m;
-        attrs["stride_n"] = node.stride_n;
-        attrs["alpha"] = node.alpha;
-        attrs["beta"] = node.beta;
-        return attrs;
-    }
-    if (name == "TILE_CONV2D_BWD_INPUT_INPLACE")
-    {
-        auto const &node = cast_op<tile::TileConv2dBwdInputInplaceOp>(
-            op, "TILE_CONV2D_BWD_INPUT_INPLACE");
-        attrs["src1_m"] = node.src1_m;
-        attrs["src1_n"] = node.src1_n;
-        attrs["stride_m"] = node.stride_m;
-        attrs["stride_n"] = node.stride_n;
-        attrs["src1_channels"] = node.src1_channels;
-        attrs["batch"] = node.batch;
-        attrs["src2_m"] = node.src2_m;
-        attrs["src2_n"] = node.src2_n;
-        attrs["dilation_m"] = node.dilation_m;
-        attrs["dilation_n"] = node.dilation_n;
-        attrs["dst_channels"] = node.dst_channels;
-        attrs["offset_m"] = node.offset_m;
-        attrs["offset_n"] = node.offset_n;
-        attrs["dst_m"] = node.dst_m;
-        attrs["dst_n"] = node.dst_n;
-        attrs["alpha"] = node.alpha;
-        attrs["beta"] = node.beta;
-        return attrs;
-    }
-    if (name == "TILE_CONV2D_BWD_WEIGHT_INPLACE")
-    {
-        auto const &node = cast_op<tile::TileConv2dBwdWeightInplaceOp>(
-            op, "TILE_CONV2D_BWD_WEIGHT_INPLACE");
-        attrs["src1_m"] = node.src1_m;
-        attrs["src1_n"] = node.src1_n;
-        attrs["src1_channels"] = node.src1_channels;
-        attrs["batch"] = node.batch;
-        attrs["src2_m"] = node.src2_m;
-        attrs["src2_n"] = node.src2_n;
-        attrs["stride_m"] = node.stride_m;
-        attrs["stride_n"] = node.stride_n;
-        attrs["src2_channels"] = node.src2_channels;
-        attrs["offset_m"] = node.offset_m;
-        attrs["offset_n"] = node.offset_n;
-        attrs["dst_m"] = node.dst_m;
-        attrs["dst_n"] = node.dst_n;
-        attrs["dilation_m"] = node.dilation_m;
-        attrs["dilation_n"] = node.dilation_n;
-        attrs["alpha"] = node.alpha;
-        attrs["beta"] = node.beta;
-        return attrs;
-    }
     throw std::runtime_error("UnknownOp: " + name);
 }
 
@@ -880,16 +796,6 @@ void apply_tile_op(TileGraph &graph, nlohmann::json const &op)
         );
         return;
     }
-    if (name == "TILE_SQRT")
-    {
-        auto *src = arg(graph, inputs, 0, "TILE_SQRT inputs");
-        auto *dst = arg(graph, outputs, 0, "TILE_SQRT outputs");
-        tile::sqrt(
-            src,
-            dst
-        );
-        return;
-    }
     if (name == "TILE_COPY")
     {
         auto *src = arg(graph, inputs, 0, "TILE_COPY inputs");
@@ -948,14 +854,6 @@ void apply_tile_op(TileGraph &graph, nlohmann::json const &op)
     {
         auto *dst = arg(graph, inputs, 0, "TILE_SILU_INPLACE inputs");
         tile::silu_inplace(
-            dst
-        );
-        return;
-    }
-    if (name == "TILE_SQRT_INPLACE")
-    {
-        auto *dst = arg(graph, inputs, 0, "TILE_SQRT_INPLACE inputs");
-        tile::sqrt_inplace(
             dst
         );
         return;
@@ -1082,16 +980,6 @@ void apply_tile_op(TileGraph &graph, nlohmann::json const &op)
             s,
             d,
             attr_i(attrs, "axis", 0)
-        );
-        return;
-    }
-    if (name == "TILE_POW")
-    {
-        auto *a = arg(graph, inputs, 0, "TILE_POW inputs");
-        tile::pow(
-            attr_s(attrs, "alpha", 1.0f),
-            attr_s(attrs, "exp", 1.0f),
-            a
         );
         return;
     }
@@ -1589,124 +1477,6 @@ void apply_tile_op(TileGraph &graph, nlohmann::json const &op)
             seed,
             attr_s(attrs, "mean", 0.0f),
             attr_s(attrs, "stddev", 1.0f)
-        );
-        return;
-    }
-    if (name == "TILE_LOG_SCALAR")
-    {
-        auto *value = arg(graph, inputs, 0, "TILE_LOG_SCALAR inputs");
-        tile::log_scalar(
-            attrs.value("name", std::string()), value);
-        return;
-    }
-    if (name == "TILE_CONV2D_INPLACE")
-    {
-        auto *src1 = arg(graph, inputs, 0, "TILE_CONV2D_INPLACE inputs");
-        auto *src2 = arg(graph, inputs, 1, "TILE_CONV2D_INPLACE inputs");
-        auto *dst = arg(graph, inputs, 2, "TILE_CONV2D_INPLACE inputs");
-        tile::conv2d_inplace(
-            attr_i(attrs, "src1_m", 0),
-            attr_i(attrs, "src1_n", 0),
-            attr_i(attrs, "src1_channels", 0),
-            attr_i(attrs, "batch", 0),
-            attr_i(attrs, "src2_m", 0),
-            attr_i(attrs, "src2_n", 0),
-            attr_i(attrs, "dilation_m", 0),
-            attr_i(attrs, "dilation_n", 0),
-            attr_i(attrs, "dst_channels", 0),
-            attr_i(attrs, "offset_m", 0),
-            attr_i(attrs, "offset_n", 0),
-            attr_s(attrs, "alpha", 1.0f),
-            src1,
-            src2,
-            attr_i(attrs, "dst_m", 0),
-            attr_i(attrs, "dst_n", 0),
-            attr_i(attrs, "stride_m", 0),
-            attr_i(attrs, "stride_n", 0),
-            attr_s(attrs, "beta", 0.0f),
-            dst
-        );
-        return;
-    }
-    if (name == "TILE_CONV2D_BWD_INPUT_INPLACE")
-    {
-        auto *src1 = arg(
-            graph,
-            inputs,
-            0,
-            "TILE_CONV2D_BWD_INPUT_INPLACE inputs");
-        auto *src2 = arg(
-            graph,
-            inputs,
-            1,
-            "TILE_CONV2D_BWD_INPUT_INPLACE inputs");
-        auto *dst = arg(
-            graph,
-            inputs,
-            2,
-            "TILE_CONV2D_BWD_INPUT_INPLACE inputs");
-        tile::conv2d_bwd_input_inplace(
-            attr_i(attrs, "src1_m", 0),
-            attr_i(attrs, "src1_n", 0),
-            attr_i(attrs, "stride_m", 0),
-            attr_i(attrs, "stride_n", 0),
-            attr_i(attrs, "src1_channels", 0),
-            attr_i(attrs, "batch", 0),
-            attr_i(attrs, "src2_m", 0),
-            attr_i(attrs, "src2_n", 0),
-            attr_i(attrs, "dilation_m", 0),
-            attr_i(attrs, "dilation_n", 0),
-            attr_i(attrs, "dst_channels", 0),
-            attr_i(attrs, "offset_m", 0),
-            attr_i(attrs, "offset_n", 0),
-            attr_s(attrs, "alpha", 1.0f),
-            src1,
-            src2,
-            attr_i(attrs, "dst_m", 0),
-            attr_i(attrs, "dst_n", 0),
-            attr_s(attrs, "beta", 0.0f),
-            dst
-        );
-        return;
-    }
-    if (name == "TILE_CONV2D_BWD_WEIGHT_INPLACE")
-    {
-        auto *src1 = arg(
-            graph,
-            inputs,
-            0,
-            "TILE_CONV2D_BWD_WEIGHT_INPLACE inputs");
-        auto *src2 = arg(
-            graph,
-            inputs,
-            1,
-            "TILE_CONV2D_BWD_WEIGHT_INPLACE inputs");
-        auto *dst = arg(
-            graph,
-            inputs,
-            2,
-            "TILE_CONV2D_BWD_WEIGHT_INPLACE inputs");
-        tile::conv2d_bwd_weight_inplace(
-            attr_i(attrs, "src1_m", 0),
-            attr_i(attrs, "src1_n", 0),
-            attr_i(attrs, "src1_channels", 0),
-            attr_i(attrs, "batch", 0),
-            attr_i(attrs, "src2_m", 0),
-            attr_i(attrs, "src2_n", 0),
-            attr_i(attrs, "stride_m", 0),
-            attr_i(attrs, "stride_n", 0),
-            attr_i(attrs, "src2_channels", 0),
-            attr_i(attrs, "offset_m", 0),
-            attr_i(attrs, "offset_n", 0),
-            attr_s(attrs, "alpha", 1.0f),
-            src1,
-            src2,
-            attr_i(attrs, "dst_m", 0),
-            attr_i(attrs, "dst_n", 0),
-            attr_i(attrs, "dilation_m", 0),
-            attr_i(attrs, "dilation_n", 0),
-            attr_s(attrs, "beta", 0.0f),
-            dst
         );
         return;
     }

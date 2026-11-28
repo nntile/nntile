@@ -87,7 +87,6 @@ void init_context_py(
     int ooc_enabled,
     const std::string &ooc_path,
     std::size_t ooc_size,
-    int logger,
     int verbose,
     bool cpu_fallback)
 {
@@ -97,7 +96,6 @@ void init_context_py(
         ooc_enabled,
         ooc_path.c_str(),
         ooc_size,
-        logger,
         verbose,
         cpu_fallback);
 }
@@ -212,7 +210,6 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
         py::arg("ooc_enabled") = 0,
         py::arg("ooc_path") = "/tmp/nntile_ooc",
         py::arg("ooc_size") = 16 * 1024 * 1024,
-        py::arg("logger") = 0,
         py::arg("verbose") = 0,
         py::arg("cpu_fallback") = false);
     m.def(

@@ -20,9 +20,6 @@
 #include <nntile/defs.h>
 
 // Third-party headers
-#ifdef NNTILE_USE_CUDA
-#endif // NNTILE_USE_CUDA
-
 // Other NNTile headers
 
 namespace nntile
@@ -56,9 +53,6 @@ public:
     * @param[in] ooc: must be 0; disk out-of-core is not supported.
     * @param[in] ooc_path: ignored (kept for source compatibility)
     * @param[in] ooc_size: ignored (kept for source compatibility)
-    * @param[in] logger: whether logger is enabled
-    * @param[in] logger_addr: address of the logger server
-    * @param[in] logger_port: port of the logger server
     * @param[in] verbose: whether verbose output is enabled
     */
     Context(
@@ -67,9 +61,6 @@ public:
         int ooc=0,
         const char *ooc_path="/tmp/nntile_ooc",
         size_t ooc_size=16777216,
-        int logger=0,
-        const char *logger_addr="localhost",
-        int logger_port=5001,
         int verbose=0,
         std::size_t cpu_cap_bytes=0,
         std::size_t cuda_cap_bytes_each=0

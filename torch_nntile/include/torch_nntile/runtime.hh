@@ -24,7 +24,6 @@ void init_context(
     int ooc_enabled = 0,
     char const *ooc_path = "/tmp/nntile_ooc",
     std::size_t ooc_size = 16 * 1024 * 1024,
-    int logger = 0,
     int verbose = 0,
     bool cpu_fallback = false,
     std::size_t cpu_cap_bytes = 0,

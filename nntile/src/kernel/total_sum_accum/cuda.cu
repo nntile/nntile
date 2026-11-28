@@ -27,24 +27,26 @@ void cuda_kernel(Scalar alpha, Index n_labels, Index n_outputs, Index ignore_ind
 {
     int i = threadIdx.x + blockIdx.x*blockDim.x;
     using Y = typename T::repr_t;
+    __shared__ Y block_val;
+    if(threadIdx.x == 0)
+    {
+        block_val = 0;
+    }
+    // Barriers must be uniform across the block: a partial last block would
+    // otherwise execute __syncthreads() on a divergent subset (undefined).
+    __syncthreads();
     if(i < n_outputs)
     {
-        __shared__ Y block_val;
-        if(threadIdx.x == 0)
-        {
-            block_val = 0;
-        }
-        __syncthreads();
         Y val1 = static_cast<Y>(logsumexp[i]);
         Y val2 = val1;
         if (labels[i] != ignore_index && labels[i] >= 0 && labels[i] < n_labels)
             val2 = static_cast<Y>(src[labels[i] + i*n_labels]);
         atomicAdd(&block_val, val1-val2);
-        __syncthreads();
-        if(threadIdx.x == 0)
-        {
-            atomicAdd(val, static_cast<float>(alpha*block_val));
-        }
+    }
+    __syncthreads();
+    if(threadIdx.x == 0)
+    {
+        atomicAdd(val, static_cast<float>(alpha*block_val));
     }
 }
 

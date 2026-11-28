@@ -487,24 +487,6 @@ void record_phase_op(
             rec.inputs.empty() ? rec.out_id(0) : rec.inputs[0]));
         return;
     }
-    if (name == "SQRT")
-    {
-        if (rec.has_out(0))
-        {
-            sqrt(rec.in_at(0), rec.need(rec.outputs[0]));
-        }
-        else
-        {
-            rec.set_out(0, sqrt(rec.in_at(0)));
-        }
-        return;
-    }
-    if (name == "SQRT_INPLACE")
-    {
-        sqrt_inplace(rec.ensure(
-            rec.inputs.empty() ? rec.out_id(0) : rec.inputs[0]));
-        return;
-    }
     if (name == "ADD")
     {
         Scalar const alpha = attr_scalar(a, "alpha", 1);
@@ -767,15 +749,6 @@ void record_phase_op(
             rec.in_at(0),
             rec.in_at(1),
             attr_index(a, "axis", 0));
-        return;
-    }
-    if (name == "POW")
-    {
-        pow(
-            attr_scalar(a, "alpha", 1),
-            attr_scalar(a, "exp", 1),
-            rec.ensure(
-                rec.inputs.empty() ? rec.out_id(0) : rec.inputs[0]));
         return;
     }
     if (name == "HYPOT")
@@ -1228,54 +1201,6 @@ void record_phase_op(
             attr_int(a, "redux", 0));
         return;
     }
-    if (name == "CONV2D_INPLACE")
-    {
-        conv2d_inplace(
-            attr_scalar(a, "alpha", 1),
-            rec.in_at(0),
-            rec.in_at(1),
-            attr_scalar(a, "beta", 0),
-            rec.ensure(
-                rec.inputs.size() > 2
-                    ? rec.inputs[2]
-                    : rec.out_id(0)),
-            attr_index2(a, "padding", {0, 0}),
-            attr_index2(a, "stride", {1, 1}),
-            attr_index2(a, "dilation", {1, 1}));
-        return;
-    }
-    if (name == "CONV2D_BWD_INPUT_INPLACE")
-    {
-        conv2d_bwd_input_inplace(
-            attr_scalar(a, "alpha", 1),
-            rec.in_at(0),
-            rec.in_at(1),
-            attr_scalar(a, "beta", 0),
-            rec.ensure(
-                rec.inputs.size() > 2
-                    ? rec.inputs[2]
-                    : rec.out_id(0)),
-            attr_index2(a, "padding", {0, 0}),
-            attr_index2(a, "stride", {1, 1}),
-            attr_index2(a, "dilation", {1, 1}));
-        return;
-    }
-    if (name == "CONV2D_BWD_WEIGHT_INPLACE")
-    {
-        conv2d_bwd_weight_inplace(
-            attr_scalar(a, "alpha", 1),
-            rec.in_at(0),
-            rec.in_at(1),
-            attr_scalar(a, "beta", 0),
-            rec.ensure(
-                rec.inputs.size() > 2
-                    ? rec.inputs[2]
-                    : rec.out_id(0)),
-            attr_index2(a, "padding", {0, 0}),
-            attr_index2(a, "stride", {1, 1}),
-            attr_index2(a, "dilation", {1, 1}));
-        return;
-    }
     if (name == "ROPE")
     {
         if (rec.has_out(0))
@@ -1391,11 +1316,6 @@ void record_phase_op(
             attr_ull(a, "seed", 0),
             attr_scalar(a, "mean", 0),
             attr_scalar(a, "stddev", 1));
-        return;
-    }
-    if (name == "LOG_SCALAR")
-    {
-        log_scalar(attr_string(a, "name", ""), rec.in_at(0));
         return;
     }
     throw_unknown_op(name);

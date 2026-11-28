@@ -40,7 +40,6 @@ struct ContextConfig
     int ooc_enabled = 0;
     const char *ooc_path = "/tmp/nntile_ooc";
     std::size_t ooc_size = 16 * 1024 * 1024;
-    int logger = 0;
     int verbose = 0;
     bool cpu_fallback = false;
     std::size_t cpu_cap_bytes = 0;
@@ -65,9 +64,6 @@ void create_context_locked()
         g_context_config.ooc_enabled,
         g_context_config.ooc_path,
         g_context_config.ooc_size,
-        g_context_config.logger,
-        "localhost",
-        5001,
         g_context_config.verbose,
         g_context_config.cpu_cap_bytes,
         g_context_config.cuda_cap_bytes_each);
@@ -81,7 +77,6 @@ void init_context(
     int ooc_enabled,
     const char *ooc_path,
     std::size_t ooc_size,
-    int logger,
     int verbose,
     bool cpu_fallback,
     std::size_t cpu_cap_bytes,
@@ -122,7 +117,6 @@ void init_context(
     g_context_config.ooc_enabled = ooc_enabled;
     g_context_config.ooc_path = ooc_path;
     g_context_config.ooc_size = ooc_size;
-    g_context_config.logger = logger;
     g_context_config.verbose = verbose;
     g_context_config.cpu_fallback = cpu_fallback;
     g_context_config.cpu_cap_bytes = cpu_cap_bytes;

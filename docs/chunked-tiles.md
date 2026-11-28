@@ -197,7 +197,7 @@ ways:
 2. **Chunk-aware driver** (transitional; no active family uses it now).
    The helper `for_each_flat_piece` walks the flat element range in pieces
    that each fit inside one chunk of every operand and calls the ordinary
-   contiguous kernel once per piece. It remains for disabled families, CPU
+   contiguous kernel once per piece. It remains for the CPU
    reference paths and future ops; every active family now has a one-launch
    chunked entry.
 3. **Single-chunk fast path**. When every operand is exactly one chunk, the

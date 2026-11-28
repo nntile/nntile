@@ -186,35 +186,6 @@ nlohmann::json encode_op_attrs(
         attrs["axis"] = o->axis;
         return attrs;
     }
-    if (auto const *o = dynamic_cast<TensorConv2dInplaceOp const *>(&op))
-    {
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
-        attrs["padding"] = encode_index_pair(o->padding);
-        attrs["stride"] = encode_index_pair(o->stride);
-        attrs["dilation"] = encode_index_pair(o->dilation);
-        return attrs;
-    }
-    if (auto const *o =
-            dynamic_cast<TensorConv2dBwdInputInplaceOp const *>(&op))
-    {
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
-        attrs["padding"] = encode_index_pair(o->padding);
-        attrs["stride"] = encode_index_pair(o->stride);
-        attrs["dilation"] = encode_index_pair(o->dilation);
-        return attrs;
-    }
-    if (auto const *o =
-            dynamic_cast<TensorConv2dBwdWeightInplaceOp const *>(&op))
-    {
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
-        attrs["padding"] = encode_index_pair(o->padding);
-        attrs["stride"] = encode_index_pair(o->stride);
-        attrs["dilation"] = encode_index_pair(o->dilation);
-        return attrs;
-    }
     if (auto const *o = dynamic_cast<TensorCopyIntersectionOp const *>(&op))
     {
         attrs["src_offset"] = o->src_offset;
@@ -289,11 +260,6 @@ nlohmann::json encode_op_attrs(
     {
         attrs["eps"] = o->eps;
         attrs["alpha"] = o->alpha;
-        return attrs;
-    }
-    if (auto const *o = dynamic_cast<TensorLogScalarOp const *>(&op))
-    {
-        attrs["name"] = o->name;
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorMaskScalarOp const *>(&op))
@@ -376,12 +342,6 @@ nlohmann::json encode_op_attrs(
         attrs["beta"] = o->beta;
         attrs["axis"] = o->axis;
         attrs["redux"] = o->redux;
-        return attrs;
-    }
-    if (auto const *o = dynamic_cast<TensorPowOp const *>(&op))
-    {
-        attrs["alpha"] = o->alpha;
-        attrs["exp"] = o->exp;
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorRandnOp const *>(&op))

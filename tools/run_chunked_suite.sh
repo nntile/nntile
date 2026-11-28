@@ -48,5 +48,5 @@ NNHAUL_LIMIT_CUDA_MEM=${requested_cuda_cap}
 NNHAUL_LIMIT_CPU_MEM=${requested_cpu_cap}
 export NNHAUL_LIMIT_CUDA_MEM NNHAUL_LIMIT_CPU_MEM
 run_group \
-    -E '^(nnhaul_.*|trace_analyzer|trace_pipeline|tests_kernel_sumprod_fiber|tests_kernel_total_sum_accum)$' \
+    -E '^(nnhaul_.*|trace_analyzer|trace_pipeline)$' \
     "$@"

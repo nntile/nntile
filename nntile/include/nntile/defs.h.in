@@ -17,4 +17,3 @@
 #cmakedefine NNTILE_USE_CUDA
 
 //! Kernel families switched off for this build (semicolon separated).
-#define NNTILE_DISABLED_KERNELS "@NNTILE_DISABLED_KERNELS@"

@@ -26,9 +26,6 @@
 #include <nntile/tile/ops/clear.hh>
 #include <nntile/tile/ops/invalidate.hh>
 #include <nntile/tile/ops/unregister.hh>
-#include <nntile/tile/ops/conv2d_bwd_input_inplace.hh>
-#include <nntile/tile/ops/conv2d_bwd_weight_inplace.hh>
-#include <nntile/tile/ops/conv2d_inplace.hh>
 #include <nntile/tile/ops/copy.hh>
 #include <nntile/tile/ops/copy_intersection.hh>
 #include <nntile/tile/ops/embedding.hh>
@@ -44,7 +41,6 @@
 #include <nntile/tile/ops/hypot.hh>
 #include <nntile/tile/ops/hypot_inplace.hh>
 #include <nntile/tile/ops/hypot_scalar_inverse.hh>
-#include <nntile/tile/ops/log_scalar.hh>
 #include <nntile/tile/ops/logsumexp.hh>
 #include <nntile/tile/ops/mask_scalar.hh>
 #include <nntile/tile/ops/maxsumexp.hh>
@@ -58,7 +54,6 @@
 #include <nntile/tile/ops/norm_fiber_inplace.hh>
 #include <nntile/tile/ops/norm_slice.hh>
 #include <nntile/tile/ops/norm_slice_inplace.hh>
-#include <nntile/tile/ops/pow.hh>
 #include <nntile/tile/ops/randn.hh>
 #include <nntile/tile/ops/relu.hh>
 #include <nntile/tile/ops/sgd_step.hh>
@@ -77,8 +72,6 @@
 #include <nntile/tile/ops/silu_inplace.hh>
 #include <nntile/tile/ops/softmax.hh>
 #include <nntile/tile/ops/softmax_inplace.hh>
-#include <nntile/tile/ops/sqrt.hh>
-#include <nntile/tile/ops/sqrt_inplace.hh>
 #include <nntile/tile/ops/sum.hh>
 #include <nntile/tile/ops/sum_fiber.hh>
 #include <nntile/tile/ops/sum_slice.hh>

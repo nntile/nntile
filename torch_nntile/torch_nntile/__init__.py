@@ -141,7 +141,6 @@ def init_context(
     ooc_enabled: int = 0,
     ooc_path: str = "/tmp/nntile_ooc",
     ooc_size: int = 16 * 1024 * 1024,
-    logger: int = 0,
     verbose: int = 0,
     *,
     cpu_fallback: bool = False,
@@ -180,7 +179,6 @@ def init_context(
         ooc_enabled,
         ooc_path,
         ooc_size,
-        logger,
         verbose,
         cpu_fallback,
     )

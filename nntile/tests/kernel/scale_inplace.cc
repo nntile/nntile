@@ -7,21 +7,326 @@
  * distributed-memory heterogeneous systems with GPU acceleration.
  *
  * @file tests/kernel/scale_inplace.cc
- * Placeholder for scale_inplace kernel test
+ * In-place per-element scaling of a buffer
  *
  * @version 2.0.0
  * */
 
+// Corresponding header
 #include "nntile/kernel/scale_inplace.hh"
-#include "../testing.hh"
-#include <iostream>
 
+// Standard libraries
+#include <vector>
+#include <stdexcept>
+#include <limits>
+#include <iostream>
+#include <cmath>
+#include <random>
+#include <string>
+
+// Third-party libraries
+#include <catch2/catch_all.hpp>
+
+// Other NNTile headers
+// CUDA_CHECK definition
+#include <nntile/kernel/cuda.hh>
+
+// Use namespaces for shorter code
+using namespace Catch;
+using namespace Catch::Matchers;
+
+// Use tested NNTile namespaces
 using namespace nntile;
 using namespace nntile::kernel;
+using namespace nntile::kernel::scale_inplace;
 
-int main(int argc, char **argv)
+// Type to acquire reference values
+using ref_t = double;
+
+// Struct to hold test data and reference results
+template<typename T>
+struct TestData
 {
-    // This is a placeholder test.
-    std::cout << "STUB: This is a placeholder for the scale_inplace kernel test." << std::endl;
-    return 0;
+    using Y = typename T::repr_t;
+    Index num_elems; // Number of data elements
+    Scalar alpha;
+
+    Y eps_check;
+
+    std::vector<T> data_init;
+    std::vector<T> data_ref;
+};
+
+// Reference implementation of the scale_inplace operation
+template<typename T>
+void reference_scale_inplace(TestData<T>& data)
+{
+    using Y = typename T::repr_t;
+    const ref_t alpha = data.alpha;
+
+    data.data_ref.resize(data.num_elems);
+    for(Index i = 0; i < data.num_elems; ++i)
+    {
+        const ref_t val = static_cast<Y>(data.data_init[i]);
+        data.data_ref[i] = static_cast<T>(static_cast<Y>(alpha * val));
+    }
+}
+
+// Enum for data generation strategies
+enum class DataGen
+{
+    PRESET,
+    RANDOM
+};
+
+// Generates data with preset, deterministic values
+template<typename T>
+void generate_data(TestData<T>& data, Index num_elems, DataGen strategy)
+{
+    using Y = typename T::repr_t;
+    data.num_elems = num_elems;
+
+    data.data_init.resize(num_elems);
+
+    switch(strategy)
+    {
+        // Non-random input generation
+        case DataGen::PRESET:
+            for(Index i = 0; i < num_elems; ++i)
+            {
+                data.data_init[i] = Y((i % 11) - 5) / Y{4};
+            }
+            break;
+        // Specific random initialization
+        case DataGen::RANDOM:
+        {
+            std::mt19937 gen(42);
+            std::uniform_real_distribution<Y> dist(-2.0, 2.0);
+            for(Index i = 0; i < num_elems; ++i)
+            {
+                data.data_init[i] = dist(gen);
+            }
+            break;
+        }
+    }
+}
+
+// Get test input data (reference computation is done separately)
+template<typename T>
+TestData<T> get_test_input_data(
+    Index num_elems,
+    Scalar alpha,
+    DataGen strategy
+)
+{
+    TestData<T> data;
+    // Generate data by a provided strategy
+    generate_data(data, num_elems, strategy);
+    // Fill in remaining fields of TestData
+    data.alpha = alpha;
+    // Set accuracy threshold for each precision
+    if (std::is_same_v<T, bf16_t>)
+    {
+        data.eps_check = 1e-1;
+    }
+    else if (std::is_same_v<T, fp16_t>)
+    {
+        data.eps_check = 1e-2;
+    }
+    else if (std::is_same_v<T, fp32_t>)
+    {
+        data.eps_check = 1e-6;
+    }
+    else if (std::is_same_v<T, fp64_t>)
+    {
+        data.eps_check = 1e-12;
+    }
+    else
+    {
+        throw std::runtime_error("Unsupported data type");
+    }
+    return data;
+}
+
+// Helper function to verify results
+template<typename T>
+void verify_results(
+    const TestData<T>& data,
+    const std::vector<T>& data_out
+)
+{
+    using Y = typename T::repr_t;
+    for(Index i = 0; i < data.num_elems; ++i)
+    {
+        const Y data_ref = static_cast<Y>(data.data_ref[i]);
+        INFO("i=" << i << " ref=" << data_ref
+                << " got=" << static_cast<Y>(data_out[i]));
+        REQUIRE_THAT(
+            static_cast<Y>(data_out[i]),
+            WithinRel(data_ref, data.eps_check) ||
+            WithinAbs(data_ref, data.eps_check)
+        );
+    }
+}
+
+// Helper function to run CPU test and verify results
+template<typename T, bool run_bench>
+void run_cpu_test(TestData<T>& data)
+{
+    std::vector<T> data_cpu(data.data_init);
+
+    if constexpr (run_bench)
+    {
+        BENCHMARK(
+            "[kernel][scale_inplace][cpu][nelems=" +
+            std::to_string(data.num_elems) +
+            "][alpha=" + std::to_string(data.alpha) + "]"
+        )
+        {
+            cpu<T>(
+                data.num_elems,
+                data.alpha,
+                &data_cpu[0]
+            );
+        };
+    }
+    else
+    {
+        cpu<T>(
+            data.num_elems,
+            data.alpha,
+            &data_cpu[0]
+        );
+        verify_results(data, data_cpu);
+    }
+}
+
+#ifdef NNTILE_USE_CUDA
+// Helper function to run CUDA test and verify results
+template<typename T, bool run_bench>
+void run_cuda_test(TestData<T>& data)
+{
+    T *dev_data;
+    CUDA_CHECK(cudaMalloc(&dev_data, sizeof(T) * data.num_elems),
+               "cudaMalloc dev_data");
+
+    std::vector<T> data_cuda(data.data_init);
+
+    CUDA_CHECK(cudaMemcpy(dev_data, &data_cuda[0],
+                          sizeof(T) * data.num_elems, cudaMemcpyHostToDevice),
+               "cudaMemcpy dev_data");
+
+    cudaStream_t stream;
+    CUDA_CHECK(cudaStreamCreate(&stream), "cudaStreamCreate");
+
+    if constexpr (run_bench)
+    {
+        BENCHMARK(
+            "[kernel][scale_inplace][cuda][nelems=" +
+            std::to_string(data.num_elems) +
+            "][alpha=" + std::to_string(data.alpha) + "]"
+        )
+        {
+            cuda<T>(
+                stream,
+                data.num_elems,
+                data.alpha,
+                dev_data
+            );
+            cudaStreamSynchronize(stream);
+        };
+    }
+    else
+    {
+        cuda<T>(
+            stream,
+            data.num_elems,
+            data.alpha,
+            dev_data
+        );
+        CUDA_CHECK(cudaStreamSynchronize(stream), "cudaStreamSynchronize");
+
+        CUDA_CHECK(cudaMemcpy(&data_cuda[0], dev_data,
+                              sizeof(T) * data.num_elems,
+                              cudaMemcpyDeviceToHost),
+                   "cudaMemcpy data_cuda");
+
+        verify_results(data, data_cuda);
+    }
+
+    CUDA_CHECK(cudaFree(dev_data), "cudaFree dev_data");
+    CUDA_CHECK(cudaStreamDestroy(stream), "cudaStreamDestroy");
+}
+#endif // NNTILE_USE_CUDA
+
+// Catch2-based tests
+TEMPLATE_TEST_CASE(
+    "ScaleInplace Kernel Verification",
+    "[scale_inplace]",
+    fp64_t,
+    fp32_t,
+    fp16_t,
+    bf16_t
+)
+{
+    using T = TestType;
+    // 257 and 300 exercise a partial last CUDA block
+    const Index num_elems = GENERATE(1, 5, 257, 300);
+    const Scalar alpha = GENERATE(0.0, 1.0, -1.5, 2.0);
+    const DataGen strategy = GENERATE(DataGen::PRESET, DataGen::RANDOM);
+
+    auto data = get_test_input_data<T>(
+        num_elems,
+        alpha,
+        strategy
+    );
+
+    // Compute reference outputs for verification
+    reference_scale_inplace(data);
+
+    SECTION("cpu")
+    {
+        run_cpu_test<T, false>(data);
+    }
+
+#ifdef NNTILE_USE_CUDA
+    SECTION("cuda")
+    {
+        run_cuda_test<T, false>(data);
+    }
+#endif // NNTILE_USE_CUDA
+}
+
+// Catch2-based benchmarks
+TEMPLATE_TEST_CASE(
+    "ScaleInplace Kernel Benchmark",
+    "[scale_inplace][!benchmark]",
+    fp64_t,
+    fp32_t,
+    fp16_t,
+    bf16_t
+)
+{
+    using T = TestType;
+    const Index num_elems = GENERATE(512, 1024*1024);
+    const Scalar alpha = GENERATE(1.5);
+    const DataGen strategy = GENERATE(DataGen::PRESET);
+
+    auto data = get_test_input_data<T>(
+        num_elems,
+        alpha,
+        strategy
+    );
+
+    SECTION("cpu")
+    {
+        run_cpu_test<T, true>(data);
+    }
+
+#ifdef NNTILE_USE_CUDA
+    SECTION("cuda")
+    {
+        run_cuda_test<T, true>(data);
+    }
+#endif // NNTILE_USE_CUDA
 }

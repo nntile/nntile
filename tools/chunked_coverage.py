@@ -47,27 +47,13 @@ def used_by_high_level(op):
     return False
 
 
-def disabled_ops():
-    """Families disabled by the transformer-only scope (CMake default)."""
-    text = (ROOT / "cmake" / "NNTileKernelScope.cmake").read_text(
-        errors="ignore")
-    match = re.search(
-        r'set\(NNTILE_DISABLED_KERNELS\s+"([^"]*)"', text)
-    if not match:
-        return set()
-    return {item.strip() for item in match.group(1).split(";") if item.strip()}
-
-
 def main():
-    disabled = disabled_ops()
     ops = sorted(p.name for p in KERNELS.iterdir() if p.is_dir())
     chunked = chunked_ops()
     drivers = driver_ops()
     rows = []
     for op in ops:
-        if op in disabled:
-            kind = "disabled"
-        elif op in chunked:
+        if op in chunked:
             kind = "chunked"
         elif op in drivers or op.replace("_inplace", "") in drivers:
             kind = "driver"
@@ -77,15 +63,14 @@ def main():
             kind = "classic"
         rows.append((op, kind))
     width = max(len(op) for op, _ in rows)
-    counts = {"chunked": 0, "driver": 0, "classic": 0, "unused": 0,
-              "disabled": 0}
+    counts = {"chunked": 0, "driver": 0, "classic": 0, "unused": 0}
     for op, kind in rows:
         counts[kind] += 1
         print(f"{op:<{width}}  {kind}")
     print()
     print(f"total {len(rows)}: chunked {counts['chunked']}, "
           f"driver {counts['driver']}, classic {counts['classic']}, "
-          f"unused {counts['unused']}, disabled {counts['disabled']}")
+          f"unused {counts['unused']}")
     # NNHaul backend: `classic` rows are the review list; `driver` rows still need
     # the multi-chunk tile test to prove the buffers they see are chunks.
     return 0 if counts["classic"] == 0 else 1

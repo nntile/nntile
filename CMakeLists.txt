@@ -66,7 +66,6 @@ endforeach()
 
 # The disabled-family list and its test filter must exist before either
 # the product subdirectory or a tests-only test tree is added.
-include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/NNTileKernelScope.cmake")
 
 # Standard CMake testing switch (default ON). Tests are added only for
 # enabled components: BUILD_LIBNNTILE, BUILD_LIBTORCH_NNTILE, and/or
@@ -157,16 +156,6 @@ if(BUILD_TESTING AND NOT BUILD_LIBNNTILE AND NOT BUILD_LIBTORCH_NNTILE
         message(FATAL_ERROR
             "the installed nntile was built without CUDA; NNTile 2.0 is "
             "CUDA-only, so its tests cannot run against it")
-    endif()
-    # The test lists must reflect the installed library's disabled families,
-    # not this source tree's default. An install configured with
-    # -DNNTILE_DISABLED_KERNELS= (or a superset) must register exactly the
-    # matching tests.
-    if(DEFINED NNTILE_BUILT_WITH_DISABLED_KERNELS)
-        set(NNTILE_DISABLED_KERNELS
-            "${NNTILE_BUILT_WITH_DISABLED_KERNELS}" CACHE STRING
-            "Semicolon-separated kernel families disabled in this build"
-            FORCE)
     endif()
 endif()
 

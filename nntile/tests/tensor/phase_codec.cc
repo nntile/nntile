@@ -13,11 +13,9 @@
  * */
 
 #include <nntile/defs.h>
-#include "nntile/kernel_scope.hh"
 #include <nntile/tensor.hh>
 #include <nntile/tensor/ops/adam_step.hh>
 #include <nntile/tensor/ops/add.hh>
-#include <nntile/tensor/ops/conv2d_inplace.hh>
 #include <nntile/tensor/ops/copy_intersection.hh>
 #include <nntile/tensor/ops/embedding.hh>
 #include <nntile/tensor/ops/gather.hh>
@@ -288,26 +286,9 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "encode_phase CONV2D and EMBEDDING INT64 attrs",
+    "encode_phase EMBEDDING INT64 attrs",
     "[graph][tensor][codec]")
 {
-    if(nntile::kernel_family_disabled("conv2d_inplace"))
-    {
-        SKIP("kernel family conv2d_inplace is disabled in this build");
-    }
-    TensorGraph conv_g("codec_conv");
-    TensorRef X = conv_g.data({4, 4, 1, 1});
-    TensorRef C = conv_g.data({3, 3, 1, 1});
-    TensorRef Y = conv_g.data({2, 2, 1, 1});
-    gt::conv2d_inplace(
-        1.0, X, C, 0.0, Y, {0, 0}, {1, 1}, {1, 1});
-    auto const conv_blob = gt::encode_phase(conv_g);
-    REQUIRE(conv_blob.at("ops").at(0).at("op_name") == "CONV2D_INPLACE");
-    REQUIRE(conv_blob.at("ops").at(0).at("attrs").at("padding") ==
-        nlohmann::json::array({0, 0}));
-    REQUIRE(conv_blob.at("ops").at(0).at("attrs").at("stride") ==
-        nlohmann::json::array({1, 1}));
-
     TensorGraph emb_g("codec_emb");
     TensorRef index = emb_g.data({5, 4}, DataType::INT64);
     TensorRef vocab = emb_g.data({10, 100});

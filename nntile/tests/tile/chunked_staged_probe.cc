@@ -92,7 +92,7 @@ std::unique_ptr<nntile::Context> make_context()
         ::setenv("NNHAUL_OFFLOAD_POLICY", env_policy().c_str(), 1);
     }
     return std::make_unique<nntile::Context>(
-        1, 0, 0, "/tmp/nntile_ooc", 16777216, 0, "localhost", 5001, 0, 0,
+        1, 0, 0, "/tmp/nntile_ooc", 16777216, 0, 0,
         env_cap_bytes());
 }
 

@@ -38,7 +38,6 @@ products are not part of NNTile 2.0.
 | Build from source or Docker | [build/README.md](build/README.md) |
 | TensorGraph execution backend | [graph.md](graph.md) |
 | C++ stack (kernel → TensorGraph → Runtime) | [cpp/README.md](cpp/README.md) |
-| Kernel scope (transformers only) | [kernel-scope.md](kernel-scope.md) |
 | Unused / reference-only code registry | [unused-code.md](unused-code.md) |
 
 ## Documentation map
@@ -52,7 +51,6 @@ docs/
   cpp/README.md             C++ kernel / NNHaul / tile / tensor / runtime
   backends.md               Backend, device and kernel-scope summary
   chunked-tiles.md          Chunk model, kernels and driver modes
-  kernel-scope.md           Disabled kernel families and revival
   unused-code.md            Unused/reference-only code registry
 ```
 

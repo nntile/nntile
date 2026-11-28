@@ -26,9 +26,6 @@
 #include <nntile/tensor/ops/clear.hh>
 #include <nntile/tensor/ops/invalidate.hh>
 #include <nntile/tensor/ops/unregister.hh>
-#include <nntile/tensor/ops/conv2d_bwd_input_inplace.hh>
-#include <nntile/tensor/ops/conv2d_bwd_weight_inplace.hh>
-#include <nntile/tensor/ops/conv2d_inplace.hh>
 #include <nntile/tensor/ops/concat.hh>
 #include <nntile/tensor/ops/contiguous_view.hh>
 #include <nntile/tensor/ops/copy.hh>
@@ -47,7 +44,6 @@
 #include <nntile/tensor/ops/hypot.hh>
 #include <nntile/tensor/ops/hypot_inplace.hh>
 #include <nntile/tensor/ops/hypot_scalar_inverse.hh>
-#include <nntile/tensor/ops/log_scalar.hh>
 #include <nntile/tensor/ops/logsumexp.hh>
 #include <nntile/tensor/ops/mask_scalar.hh>
 #include <nntile/tensor/ops/maxsumexp.hh>
@@ -61,7 +57,6 @@
 #include <nntile/tensor/ops/norm_fiber_inplace.hh>
 #include <nntile/tensor/ops/norm_slice.hh>
 #include <nntile/tensor/ops/norm_slice_inplace.hh>
-#include <nntile/tensor/ops/pow.hh>
 #include <nntile/tensor/ops/randn.hh>
 #include <nntile/tensor/ops/relu.hh>
 #include <nntile/tensor/ops/sgd_step.hh>
@@ -81,8 +76,6 @@
 #include <nntile/tensor/ops/silu_inplace.hh>
 #include <nntile/tensor/ops/softmax.hh>
 #include <nntile/tensor/ops/softmax_inplace.hh>
-#include <nntile/tensor/ops/sqrt.hh>
-#include <nntile/tensor/ops/sqrt_inplace.hh>
 #include <nntile/tensor/ops/sum.hh>
 #include <nntile/tensor/ops/sum_fiber.hh>
 #include <nntile/tensor/ops/sum_slice.hh>

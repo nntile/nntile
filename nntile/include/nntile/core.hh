@@ -31,9 +31,6 @@
 #include <nntile/core/clear.hh>
 #include <nntile/core/copy.hh>
 #include <nntile/core/copy_intersection.hh>
-#include <nntile/core/conv2d_inplace.hh>
-#include <nntile/core/conv2d_bwd_input_inplace.hh>
-#include <nntile/core/conv2d_bwd_weight_inplace.hh>
 #include <nntile/core/embedding.hh>
 #include <nntile/core/embedding_backward.hh>
 #include <nntile/core/gelu.hh>
@@ -54,12 +51,9 @@
 #include <nntile/core/sum.hh>
 #include <nntile/core/norm_slice_inplace.hh>
 #include <nntile/core/norm_slice.hh>
-#include <nntile/core/pow.hh>
 #include <nntile/core/maxsumexp.hh>
 #include <nntile/core/softmax.hh>
 #include <nntile/core/softmax_inplace.hh>
-#include <nntile/core/sqrt.hh>
-#include <nntile/core/sqrt_inplace.hh>
 #include <nntile/core/sumprod_slice.hh>
 #include <nntile/core/sumprod_fiber.hh>
 #include <nntile/core/logsumexp.hh>
@@ -85,8 +79,6 @@
 #include <nntile/core/norm.hh>
 #include <nntile/core/transpose.hh>
 #include <nntile/core/hypot_scalar_inverse.hh>
-#include <nntile/core/log_scalar.hh>
-#include <nntile/core/isfinite.hh>
 
 //! @namespace nntile::core
 /*! This namespace holds high-level routines for Tile<T>

@@ -15,7 +15,7 @@
 # @version 2.0.0
 
 # Base of the NNTile sources
-set(BASE_SRC "context.cc" "kernel_scope.cc")
+set(BASE_SRC "context.cc")
 
 # Generic low-level CPU kernels (contiguous test/reference implementations;
 # the product runtime schedules CUDA codelets only)
@@ -30,9 +30,6 @@ set(KERNEL_CPU_SRC
     "kernel/add_inplace/cpu.cc"
     "kernel/add_slice/cpu.cc"
     "kernel/add_slice_inplace/cpu.cc"
-    "kernel/conv2d_bwd_input_inplace/cpu.cc"
-    "kernel/conv2d_bwd_weight_inplace/cpu.cc"
-    "kernel/conv2d_inplace/cpu.cc"
     "kernel/embedding/cpu.cc"
     "kernel/embedding_backward/cpu.cc"
     "kernel/fill/cpu.cc"
@@ -53,7 +50,6 @@ set(KERNEL_CPU_SRC
     "kernel/norm_fiber_inplace/cpu.cc"
     "kernel/norm_slice_inplace/cpu.cc"
     "kernel/norm_slice/cpu.cc"
-    "kernel/pow/cpu.cc"
     "kernel/multiply/cpu.cc"
     "kernel/multiply_fiber_inplace/cpu.cc"
     "kernel/multiply_fiber/cpu.cc"
@@ -73,8 +69,6 @@ set(KERNEL_CPU_SRC
     "kernel/silu_inplace/cpu.cc"
     "kernel/softmax/cpu.cc"
     "kernel/softmax_inplace/cpu.cc"
-    "kernel/sqrt/cpu.cc"
-    "kernel/sqrt_inplace/cpu.cc"
     "kernel/subcopy/cpu.cc"
     "kernel/subtract_indexed_outputs/cpu.cc"
     "kernel/sum_fiber/cpu.cc"
@@ -85,7 +79,6 @@ set(KERNEL_CPU_SRC
     "kernel/total_sum_accum/cpu.cc"
     "kernel/transpose/cpu.cc"
     "kernel/swap_two_axes/cpu.cc"
-    "kernel/isfinite/cpu.cc"
 )
 
 # CUDA-specific low-level kernels
@@ -102,9 +95,6 @@ set(KERNEL_CUDA_SRC
     "kernel/add_slice_inplace/cuda.cu"
     "kernel/cublas.cc"
     "kernel/gemm/cuda.cu"
-    "kernel/conv2d_bwd_input_inplace/cuda.cu"
-    "kernel/conv2d_bwd_weight_inplace/cuda.cu"
-    "kernel/conv2d_inplace/cuda.cu"
     "kernel/copy/cuda.cu"
     "kernel/clear/cuda.cu"
     "kernel/embedding/cuda.cu"
@@ -127,7 +117,6 @@ set(KERNEL_CUDA_SRC
     "kernel/norm_fiber_inplace/cuda.cu"
     "kernel/norm_slice_inplace/cuda.cu"
     "kernel/norm_slice/cuda.cu"
-    "kernel/pow/cuda.cu"
     "kernel/multiply/cuda.cu"
     "kernel/multiply_fiber_inplace/cuda.cu"
     "kernel/multiply_fiber/cuda.cu"
@@ -147,8 +136,6 @@ set(KERNEL_CUDA_SRC
     "kernel/silu_inplace/cuda.cu"
     "kernel/softmax/cuda.cu"
     "kernel/softmax_inplace/cuda.cu"
-    "kernel/sqrt/cuda.cu"
-    "kernel/sqrt_inplace/cuda.cu"
     "kernel/subcopy/cuda.cu"
     "kernel/subtract_indexed_outputs/cuda.cu"
     "kernel/sum_fiber/cuda.cu"
@@ -159,7 +146,6 @@ set(KERNEL_CUDA_SRC
     "kernel/total_sum_accum/cuda.cu"
     "kernel/transpose/cuda.cu"
     "kernel/swap_two_axes/cuda.cu"
-    "kernel/isfinite/cuda.cu"
 )
 
 # Basic Tile-related sources
@@ -178,9 +164,6 @@ set(CORE_OPERATION_SRC
     "core/add_slice.cc"
     "core/add_slice_inplace.cc"
     "core/clear.cc"
-    "core/conv2d_bwd_input_inplace.cc"
-    "core/conv2d_bwd_weight_inplace.cc"
-    "core/conv2d_inplace.cc"
     "core/copy.cc"
     "core/copy_intersection.cc"
     "core/embedding.cc"
@@ -196,7 +179,6 @@ set(CORE_OPERATION_SRC
     "core/hypot_inplace.cc"
     "core/hypot.cc"
     "core/hypot_scalar_inverse.cc"
-    "core/log_scalar.cc"
     "core/logsumexp.cc"
     "core/mask_scalar.cc"
     "core/maxsumexp.cc"
@@ -205,7 +187,6 @@ set(CORE_OPERATION_SRC
     "core/norm_fiber_inplace.cc"
     "core/norm_slice_inplace.cc"
     "core/norm_slice.cc"
-    "core/pow.cc"
     "core/multiply_fiber_inplace.cc"
     "core/multiply_fiber.cc"
     "core/multiply.cc"
@@ -227,8 +208,6 @@ set(CORE_OPERATION_SRC
     "core/silu_inplace.cc"
     "core/softmax.cc"
     "core/softmax_inplace.cc"
-    "core/sqrt.cc"
-    "core/sqrt_inplace.cc"
     "core/subtract_indexed_outputs.cc"
     "core/sum_fiber.cc"
     "core/sum_slice.cc"
@@ -236,15 +215,12 @@ set(CORE_OPERATION_SRC
     "core/sumprod_fiber.cc"
     "core/sumprod_slice.cc"
     "core/total_sum_accum.cc"
-    "core/isfinite.cc"
 )
 
 # Tensor-related sources
 
 # Logger-related sources
 set(LOGGER_SRC
-    "logger/logger_thread.cc"
-    "logger/websocket_client.cc"
 )
 
 set(GRAPH_TENSOR_LAYER_SRC
@@ -269,9 +245,6 @@ set(GRAPH_TENSOR_LAYER_SRC
     "tensor/ops/unregister.cc"
     "tensor/ops/concat.cc"
     "tensor/ops/contiguous_view.cc"
-    "tensor/ops/conv2d_bwd_input_inplace.cc"
-    "tensor/ops/conv2d_bwd_weight_inplace.cc"
-    "tensor/ops/conv2d_inplace.cc"
     "tensor/ops/copy.cc"
     "tensor/ops/copy_intersection.cc"
     "tensor/ops/embedding.cc"
@@ -289,7 +262,6 @@ set(GRAPH_TENSOR_LAYER_SRC
     "tensor/ops/hypot.cc"
     "tensor/ops/hypot_inplace.cc"
     "tensor/ops/hypot_scalar_inverse.cc"
-    "tensor/ops/log_scalar.cc"
     "tensor/ops/logsumexp.cc"
     "tensor/ops/mask_scalar.cc"
     "tensor/ops/maxsumexp.cc"
@@ -303,7 +275,6 @@ set(GRAPH_TENSOR_LAYER_SRC
     "tensor/ops/norm_fiber_inplace.cc"
     "tensor/ops/norm_slice.cc"
     "tensor/ops/norm_slice_inplace.cc"
-    "tensor/ops/pow.cc"
     "tensor/ops/randn.cc"
     "tensor/ops/relu.cc"
     "tensor/ops/relu_backward.cc"
@@ -321,8 +292,6 @@ set(GRAPH_TENSOR_LAYER_SRC
     "tensor/ops/silu_inplace.cc"
     "tensor/ops/softmax.cc"
     "tensor/ops/softmax_inplace.cc"
-    "tensor/ops/sqrt.cc"
-    "tensor/ops/sqrt_inplace.cc"
     "tensor/ops/subtract_indexed_outputs.cc"
     "tensor/ops/sum.cc"
     "tensor/ops/sum_fiber.cc"
@@ -358,9 +327,6 @@ set(GRAPH_TILE_LAYER_SRC
     "tile/ops/clear.cc"
     "tile/ops/invalidate.cc"
     "tile/ops/unregister.cc"
-    "tile/ops/conv2d_bwd_input_inplace.cc"
-    "tile/ops/conv2d_bwd_weight_inplace.cc"
-    "tile/ops/conv2d_inplace.cc"
     "tile/ops/copy.cc"
     "tile/ops/copy_intersection.cc"
     "tile/ops/embedding.cc"
@@ -376,7 +342,6 @@ set(GRAPH_TILE_LAYER_SRC
     "tile/ops/hypot.cc"
     "tile/ops/hypot_inplace.cc"
     "tile/ops/hypot_scalar_inverse.cc"
-    "tile/ops/log_scalar.cc"
     "tile/ops/logsumexp.cc"
     "tile/ops/mask_scalar.cc"
     "tile/ops/maxsumexp.cc"
@@ -390,7 +355,6 @@ set(GRAPH_TILE_LAYER_SRC
     "tile/ops/norm_fiber_inplace.cc"
     "tile/ops/norm_slice.cc"
     "tile/ops/norm_slice_inplace.cc"
-    "tile/ops/pow.cc"
     "tile/ops/randn.cc"
     "tile/ops/relu.cc"
     "tile/ops/relu_backward.cc"
@@ -407,8 +371,6 @@ set(GRAPH_TILE_LAYER_SRC
     "tile/ops/silu_inplace.cc"
     "tile/ops/softmax.cc"
     "tile/ops/softmax_inplace.cc"
-    "tile/ops/sqrt.cc"
-    "tile/ops/sqrt_inplace.cc"
     "tile/ops/subtract_indexed_outputs.cc"
     "tile/ops/sum.cc"
     "tile/ops/sum_fiber.cc"
@@ -447,7 +409,7 @@ function(nntile_add_objs name parent_lib)
     target_link_libraries(${parent_lib} PRIVATE ${name})
 endfunction()
 
-# libnntile: kernel .. tensor (+ runtime, context, logger).
+# libnntile: kernel .. tensor (+ runtime, context).
 if(KERNEL_CPU_SRC OR KERNEL_CUDA_SRC)
     nntile_add_objs(nntile_objs_kernel nntile
         ${KERNEL_CPU_SRC} ${KERNEL_CUDA_SRC})
@@ -464,4 +426,4 @@ nntile_add_objs(nntile_objs_tensor nntile
 nntile_add_objs(nntile_objs_runtime nntile
     ${GRAPH_RUNTIME_SRC})
 target_sources(nntile PRIVATE ${LOGGER_SRC})
-target_sources(nntile PRIVATE context.cc kernel_scope.cc)
+target_sources(nntile PRIVATE context.cc)

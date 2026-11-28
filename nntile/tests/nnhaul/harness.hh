@@ -79,9 +79,6 @@ struct Session
             "/tmp/nntile_ooc",
             16777216,
             0,
-            "localhost",
-            5001,
-            0,
             host_cap_bytes,
             device_cap_bytes)
     {

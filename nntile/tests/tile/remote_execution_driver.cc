@@ -13,7 +13,6 @@
  * */
 
 #include "context_fixture.hh"
-#include "nntile/kernel_scope.hh"
 #include "test_frobenius.hh"
 
 #include <nntile/execution_driver.hh>
@@ -23,7 +22,6 @@
 #include <nntile/tile/ops/add_inplace.hh>
 #include <nntile/tile/ops/add_slice.hh>
 #include <nntile/tile/ops/clear.hh>
-#include <nntile/tile/ops/conv2d_inplace.hh>
 #include <nntile/tile/ops/copy.hh>
 #include <nntile/tile/ops/embedding.hh>
 #include <nntile/tile/ops/fill.hh>
@@ -420,44 +418,6 @@ TEST_CASE_METHOD(nntile::test::ContextFixture,
     REQUIRE(out.size() == 12);
 }
 
-TEST_CASE_METHOD(nntile::test::ContextFixture,
-    "RemoteExecutionDriver TILE_CONV2D_INPLACE",
-    "[graph][tile][driver][remote]")
-{
-    if(nntile::kernel_family_disabled("conv2d_inplace"))
-    {
-        SKIP("kernel family conv2d_inplace is disabled in this build");
-    }
-    std::string const path = test_socket_path("conv");
-    ExecutionDaemon daemon(path);
-    daemon.start();
-
-    TileGraph graph("driver_remote_conv");
-    auto *X = graph.data({3, 3, 1, 1}, "X", DataType::FP32);
-    auto *C = graph.data({2, 2, 1, 1}, "C", DataType::FP32);
-    auto *Y = graph.data({2, 2, 1, 1}, "Y", DataType::FP32);
-    tg::conv2d_inplace(
-        3, 3, 1, 1, 2, 2, 1, 1, 1, 0, 0, Scalar(1.0), X, C, 2, 2, 1, 1,
-        Scalar(0.0), Y);
-
-    std::vector<float> xv(9), cv(4), yv(4, 0.f);
-    for (Index i = 0; i < 9; ++i)
-    {
-        xv[static_cast<size_t>(i)] = static_cast<float>(i + 1);
-    }
-    for (Index i = 0; i < 4; ++i)
-    {
-        cv[static_cast<size_t>(i)] = static_cast<float>(i + 1);
-    }
-    RemoteExecutionDriver driver(path);
-    driver.bind(X->id(), xv);
-    driver.bind(C->id(), cv);
-    driver.bind(Y->id(), yv);
-    driver.submit(graph);
-    driver.wait();
-    auto const out = driver.gather(Y->id());
-    REQUIRE(out.size() == 4);
-}
 
 TEST_CASE(
     "ExecutionDaemon inits NNHaul when none exists",

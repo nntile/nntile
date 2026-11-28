@@ -29,19 +29,6 @@ This file is the registry of everything that is not obviously on the default
 
 ## Kept because it is planned to be revived
 
-### Disabled kernel families
-
-`cmake/NNTileKernelScope.cmake` lists exactly seven families:
-`conv2d_inplace`, `conv2d_bwd_input_inplace`, `conv2d_bwd_weight_inplace`,
-`isfinite`, `pow`, `sqrt`, `sqrt_inplace`.
-
-- **Status:** disabled, not called by any product path.
-- **Why kept:** the files remain for future re-enablement; every source/header
-  carries an `INTENTIONALLY DISABLED` banner, their public ops throw through
-  `require_kernel_family()`, and their tests are filtered out.
-- **Plan:** revivable with `-DNNTILE_DISABLED_KERNELS=`; see
-  [kernel-scope.md](kernel-scope.md).
-
 ### Placeholder tests
 
 `nntile/tests/kernel/sumprod_fiber.cc` and
@@ -88,15 +75,6 @@ kernels; only these tests are unwritten.
 - **Why kept:** closed-platform integration; it ships a TensorGraph to the
   server instead of running it locally.
 
-### Logger service and logger codelets
-
-`logger/` (the small Python logging server), `nntile/src/logger/`, and the
-`log_scalar` codelet.
-
-- **Status:** active only when logging is enabled; `log_scalar` is the only
-  host-side codelet, forwarding one scalar to the logger thread.
-- **Why kept:** diagnostics support.
-
 ## Development-only code
 
 `nnhaul/examples/`, `nnhaul/tools/`, and `nnhaul/tests/` are engine development
@@ -131,6 +109,13 @@ rather than marked:
   `torch_nntile/examples/overhead_gpt2/gpt2_{xs,s,m,l,xl}.json` sweep configs.
 - `.github/scripts/deepen-pr-checkout.sh` — replaced by `fetch-depth: 0` in
   the lint workflow.
+- The seven out-of-scope kernel families (`conv2d_inplace`,
+  `conv2d_bwd_input_inplace`, `conv2d_bwd_weight_inplace`, `isfinite`, `pow`,
+  `sqrt`, `sqrt_inplace`), their public ops, NNHaul codelets, tests, banners,
+  and the `NNTILE_DISABLED_KERNELS` / `require_kernel_family()` /
+  test-filter machinery. Git history is the archive.
+- The logger stack: the Python `logger/` service, the C++ websocket/logger
+  thread, `log_scalar` ops, and the `logger` context arguments.
 - `nntile/include/nntile/tensor/tiling_spec_json.hh` and
   `nntile/src/tensor/tiling_spec_json.cc` — the `tiling.json` loader/saver had
   no caller. The one helper still used by `torch_nntile`
@@ -163,9 +148,6 @@ python3 tools/chunked_coverage.py
 
 # Admits no removed runtime identifier
 git grep -inE 'star[-_]?pu|access[_-]?redux'
-
-# Disabled families: every file has the banner
-grep -RL 'INTENTIONALLY DISABLED' nntile/include/nntile/kernel/{conv2d_inplace,conv2d_bwd_input_inplace,conv2d_bwd_weight_inplace,isfinite,pow,sqrt,sqrt_inplace} nntile/src/kernel/{conv2d_inplace,conv2d_bwd_input_inplace,conv2d_bwd_weight_inplace,isfinite,pow,sqrt,sqrt_inplace}
 
 # Declarations with no in-tree caller (heuristic; verify before deleting)
 git grep -n 'acquire_async\|staged_insert\|drain_scratches'

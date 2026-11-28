@@ -18,8 +18,6 @@ endif()
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
-# NNTILE_DISABLED_KERNELS and nntile_filter_disabled_kernel_tests() are
-# defined by cmake/NNTileKernelScope.cmake, included from the top level so
 # tests-only builds see them too.
 
 configure_file(

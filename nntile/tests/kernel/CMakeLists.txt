@@ -13,35 +13,20 @@
 
 # All unit tests without arguments to test executable
 set(TESTS
-    "conv2d_bwd_input_inplace"
-    "conv2d_bwd_weight_inplace"
-    "conv2d_inplace"
     "mask_scalar"
     "norm_fiber_inplace"
     "randn"
     "rope"
     "rope_backward"
-    "scale_inplace"
     "softmax_inplace"
-    "sqrt_inplace"
     "subcopy"
-    "subtract_indexed_outputs"
     "sum_slice"
-    "sumprod_fiber"
     "sumprod_slice"
-    "total_sum_accum"
     "transpose"
 )
 
 # Describe all tests that are not yet implemented
 set(TESTS_NOT_IMPLEMENTED
-    "conv2d_bwd_input_inplace"
-    "conv2d_bwd_weight_inplace"
-    "conv2d_inplace"
-    "scale_inplace"
-    "subtract_indexed_outputs"
-    "sumprod_fiber"
-    "total_sum_accum"
 )
 
 # Setup a target for coverage of kernels
@@ -52,7 +37,6 @@ if(BUILD_COVERAGE)
         GENHTML_ARGS --prefix ${PROJECT_SOURCE_DIR})
 endif()
 
-nntile_filter_disabled_kernel_tests(TESTS TESTS_NOT_IMPLEMENTED TESTS_CATCH2)
 
 foreach(test IN LISTS TESTS)
     set(labels core)
@@ -99,7 +83,6 @@ set(TESTS_CATCH2
     "norm_fiber"
     "norm_slice_inplace"
     "norm_slice"
-    "pow"
     "multiply_fiber_inplace"
     "multiply_fiber"
     "multiply_inplace"
@@ -109,17 +92,19 @@ set(TESTS_CATCH2
     "relu_backward"
     "relu"
     "scale"
+    "scale_inplace"
     "scale_slice"
     "silu_backward"
     "silu"
     "silu_inplace"
     "softmax"
-    "sqrt"
+    "subtract_indexed_outputs"
     "sum"
     "sum_fiber"
+    "sumprod_fiber"
+    "total_sum_accum"
 )
 
-nntile_filter_disabled_kernel_tests(TESTS_CATCH2)
 
 foreach(test IN LISTS TESTS_CATCH2)
     set(labels core)

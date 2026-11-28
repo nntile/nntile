@@ -30,9 +30,6 @@ set(TESTS_TILE_CATCH2
     "clear"
     "copy"
     "copy_intersection"
-    "conv2d_bwd_input_inplace"
-    "conv2d_bwd_weight_inplace"
-    "conv2d_inplace"
     "embedding"
     "embedding_backward"
     "fill"
@@ -46,7 +43,6 @@ set(TESTS_TILE_CATCH2
     "hypot"
     "hypot_inplace"
     "hypot_scalar_inverse"
-    "log_scalar"
     "logsumexp"
     "mask_scalar"
     "maxsumexp"
@@ -60,7 +56,6 @@ set(TESTS_TILE_CATCH2
     "norm_fiber_inplace"
     "norm_slice"
     "norm_slice_inplace"
-    "pow"
     "randn"
     "relu"
     "relu_backward"
@@ -77,8 +72,6 @@ set(TESTS_TILE_CATCH2
     "silu_inplace"
     "softmax"
     "softmax_inplace"
-    "sqrt"
-    "sqrt_inplace"
     "subtract_indexed_outputs"
     "sum"
     "sum_fiber"
@@ -102,7 +95,6 @@ set(TESTS_TILE_ROOT_CATCH2
     "remote_execution_driver"
 )
 
-nntile_filter_disabled_kernel_tests(TESTS_TILE_CATCH2 TESTS_TILE_ROOT_CATCH2)
 
 foreach(test IN LISTS TESTS_TILE_CATCH2)
     add_test_set(TARGET_NAME tests_tile_ops_${test}

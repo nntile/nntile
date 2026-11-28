@@ -13,7 +13,6 @@
 
 
 #include "nntile/backend_workers.hh"
-#include "nntile/logger.hh"
 
 #include <cstdio>
 #include <dlfcn.h>
@@ -61,9 +60,6 @@ Context::Context(
     int ooc,
     char const *ooc_path,
     std::size_t ooc_size,
-    int logger,
-    char const *logger_addr,
-    int logger_port,
     int verbose,
     std::size_t cpu_cap_bytes,
     std::size_t cuda_cap_bytes_each):
@@ -195,14 +191,6 @@ Context::Context(
     // backend list or the schedule (see backend_worker_list above).
     g_backend_ncuda = ncuda;
     g_backend_ready = true;
-    if (logger != 0)
-    {
-        logger::logger_init(logger_addr, logger_port);
-        if (verbose > 0)
-        {
-            std::cout << "Initialized logger\n";
-        }
-    }
     initialized = 1;
     if (verbose > 0)
     {
@@ -226,10 +214,6 @@ void Context::shutdown()
         // Teardown must not rethrow from a destructor path; the fault
         // was already latched by the engine and is reported here.
         std::fprintf(stderr, "nntile: NNHaul teardown: %s\n", e.what());
-    }
-    if (logger::logger_running)
-    {
-        logger::logger_shutdown();
     }
     ::nnhaul::shutdown();
     g_backend_ready = false;

@@ -682,21 +682,12 @@ void Runtime::set_execution_schedule(ExecutionSchedule schedule)
                 " is not a live id");
         }
         bool const cuda_kind = live->kind == "cuda";
-        bool const has_cuda =
-            sched::tile_op_has_cuda_kernel(schedule.ops[i].op_name);
         if (!cuda_kind)
         {
             throw std::runtime_error(
                 "Runtime::set_execution_schedule: ops[" +
                 std::to_string(i) + "] names a non-CUDA worker; NNTile 2.0 "
                 "has exactly one CUDA worker");
-        }
-        if (!has_cuda)
-        {
-            throw std::runtime_error(
-                "Runtime::set_execution_schedule: ops[" +
-                std::to_string(i) + "] worker kind has no kernel for " +
-                schedule.ops[i].op_name);
         }
     }
     for (auto const &[tile, worker] : schedule.tile_virtual_worker)
