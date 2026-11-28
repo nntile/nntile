@@ -89,6 +89,7 @@ ENV CUDA_HOME=/usr/local/cuda \
     NVIDIA_CUBLAS_INCLUDE_PATH=/opt/venv/lib/python${PYTHON_VERSION}/site-packages/nvidia/cublas/include \
     NVIDIA_CUDA_RUNTIME_LIBRARY_PATH=/opt/venv/lib/python${PYTHON_VERSION}/site-packages/nvidia/cuda_runtime/lib \
     NVIDIA_CUDA_RUNTIME_INCLUDE_PATH=/opt/venv/lib/python${PYTHON_VERSION}/site-packages/nvidia/cuda_runtime/include \
+    CUDA_nvrtc_LIBRARY=/opt/venv/lib/python${PYTHON_VERSION}/site-packages/nvidia/cuda_nvrtc/lib/libnvrtc.so.12 \
     LD_LIBRARY_PATH=/opt/venv/lib/python${PYTHON_VERSION}/site-packages/nvidia/cublas/lib:/opt/venv/lib/python${PYTHON_VERSION}/site-packages/nvidia/cuda_runtime/lib:/opt/venv/lib/python${PYTHON_VERSION}/site-packages/nvidia/cuda_nvrtc/lib:/usr/local/cuda/lib64/stubs:/usr/local/cuda/lib64 \
     CCACHE_DIR=/ccache \
     CMAKE_CUDA_COMPILER_LAUNCHER=ccache \
