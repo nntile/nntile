@@ -59,7 +59,9 @@ ENV CUDA_HOME=/usr/local/cuda \
     PYTHONDONTWRITEBYTECODE=1 \
     OMP_NUM_THREADS=1
 
-RUN uv venv /opt/venv --python ${PYTHON_VERSION} && \
+# --seed installs pip/setuptools/wheel: uv's default venv is pip-free, but
+# the wheel build target and downstream tooling invoke `python -m pip`.
+RUN uv venv /opt/venv --python ${PYTHON_VERSION} --seed && \
     uv pip install --python /opt/venv/bin/python \
         "torch==${TORCH_VERSION}" "torchvision==${TORCHVISION_VERSION}" \
         --index-url https://download.pytorch.org/whl/cu128 && \

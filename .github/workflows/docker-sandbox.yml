@@ -42,6 +42,14 @@ concurrency:
 jobs:
   build:
     name: ghcr.io/nntile/nntile-sandbox
+    # A pull_request from a product branch is the same commit that also
+    # triggers the push build above; skip the duplicate (the PR diff always
+    # touches Dockerfile relative to the release base, so the paths filter
+    # would otherwise match every push).
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.ref != 'main' &&
+       github.event.pull_request.head.ref != 'nntile-2.0')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:

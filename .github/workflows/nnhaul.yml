@@ -120,14 +120,17 @@ jobs:
             -DPython3_EXECUTABLE="$(command -v python3)" \
             -DFETCHCONTENT_FULLY_DISCONNECTED=ON
           cmake --build build-torch -j8
-          python3 -m venv --system-site-packages /tmp/testenv
-          /tmp/testenv/bin/pip install --no-deps --force-reinstall \
+          # Install the wheel into a target directory instead of a nested
+          # venv: /opt/venv already provides torch, and a venv created from
+          # /opt/venv/bin/python would resolve its base to the managed
+          # interpreter, hiding torch's site-packages.
+          python3 -m pip install --no-deps --target /tmp/testenv \
             build-torch/wheelhouse/torch_nntile-*.whl
-          /tmp/testenv/bin/python torch_nntile/tools/smoke_test_wheel.py
-          (cd torch_nntile && NNTILE_ENABLE_LOCAL_COMPILER=1 \
-            /tmp/testenv/bin/python -m pytest -q -p no:cacheprovider tests)
+          PYTHONPATH=/tmp/testenv python3 torch_nntile/tools/smoke_test_wheel.py
+          (cd torch_nntile && NNTILE_ENABLE_LOCAL_COMPILER=1 PYTHONPATH=/tmp/testenv \
+            python3 -m pytest -q -p no:cacheprovider tests)
           cd /tmp
-          NNTILE_ENABLE_LOCAL_COMPILER=1 /tmp/testenv/bin/python \
+          NNTILE_ENABLE_LOCAL_COMPILER=1 PYTHONPATH=/tmp/testenv python3 \
             "$GITHUB_WORKSPACE/torch_nntile/examples/train_gpt2.py" train \
             --config "$GITHUB_WORKSPACE/torch_nntile/examples/gpt2_hf_tiny_config.json" \
             --seed 0 --seq-len 32 --batch-size 2 --max-sequences 4 \
