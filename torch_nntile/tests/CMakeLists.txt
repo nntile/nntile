@@ -94,7 +94,7 @@ function(torch_nntile_add_test name source)
     if(TORCH_INSTALL_PREFIX)
         get_filename_component(_torch_prefix "${TORCH_INSTALL_PREFIX}" ABSOLUTE)
         file(GLOB _torch_nvidia_dirs LIST_DIRECTORIES true
-            "${_torch_prefix}/../../nvidia/*/lib")
+            "${_torch_prefix}/../nvidia/*/lib")
         foreach(_dir IN LISTS _torch_nvidia_dirs)
             if(IS_DIRECTORY "${_dir}")
                 target_link_options(${name} PRIVATE
