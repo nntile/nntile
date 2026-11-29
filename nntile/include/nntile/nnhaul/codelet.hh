@@ -197,6 +197,16 @@ inline void insert_task(
     void const *cl_args,
     std::size_t cl_arg_size)
 {
+    // NNTile 2.0 creates exactly one CUDA worker (device 0). The host node
+    // exists for transfers; naming it (or any device other than 0) would
+    // schedule a CPU reference kernel, which the product does not support.
+    if (worker > 0)
+    {
+        throw std::runtime_error(
+            "NNTile schedules one CUDA worker; worker hint " +
+            std::to_string(worker) +
+            " would run a non-product (host/CPU or extra-device) body");
+    }
     std::vector<::nnhaul::BufferUse> uses;
     uses.reserve(bufs.size());
     for (BufSpec const &buf : bufs)

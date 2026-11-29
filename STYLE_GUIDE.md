@@ -71,7 +71,8 @@ SPDX identifier and the `@version 2.0.0` marker (currently
 
 ### Braces
 
-- Opening braces on the same line for functions, classes, and control structures:
+- Allman braces: `{` and `}` on their own lines for functions, classes,
+  namespaces, and control structures:
 ```cpp
 void function_name()
 {
@@ -237,3 +238,43 @@ tile_local.release();
 - Include license header at the top
 - Use consistent indentation (4 spaces)
 - Group related targets together
+
+
+## Canonical formatting (clang-format and review checklist)
+
+`.clang-format` at the repository root is the canonical profile. The rules
+below are what reviewers enforce; keep `.clang-format` and this section
+aligned when either changes.
+
+- **Line length**: at most **79 characters**, including comments and
+  punctuation.
+- **Indentation**: 4 spaces per level; no tabs. Continuation expressions
+  indent one level past the start of the statement, and must not mix styles
+  within a file.
+- **Braces**: Allman for `if`, `for`, `while`, `else`, `switch`, `try`,
+  `struct`, `class`, `enum class`, namespaces, and functions.
+- **Includes**: associated header first in a `.cpp`, then project headers,
+  third-party headers, standard library; `#pragma once` as the tree uses.
+- **Classes/structs**: access order `public` -> `protected` -> `private`
+  (omit empty); within a section: nested types/aliases, static constants,
+  constructors/destructor/assignment, methods (overloads grouped), static
+  methods, data members.
+- **const**: prefer east const (`T const`, `T const&`, `T const*`); keep `*`
+  and `&` spacing consistent within the file.
+- **Long calls**: keep `(` on the callee line, put the first argument on the
+  next line indented one level, and if needed one argument per line with a
+  trailing comma and `)` on its own line.
+- **Long conditions**: break before `&&` / `||`, so the continuation starts
+  with the operator.
+- **Constructor initializer lists**: `:` after the parameter list, one
+  initializer per line with a trailing comma, then the Allman `{`.
+- **Files end with a newline**; no trailing whitespace.
+
+Checklist before finishing an edit:
+
+- [ ] No line longer than 79 characters.
+- [ ] 4-space indent, no tabs.
+- [ ] Allman braces and wrapped calls/conditions as above.
+- [ ] Includes grouped and ordered.
+- [ ] Class member order and east const followed.
+- [ ] File ends with a newline.

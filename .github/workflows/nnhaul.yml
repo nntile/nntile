@@ -36,8 +36,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  nnhaul-suite:
-    name: NNHaul engine + nntile suites
+  gpu:
+    name: NNTile 2.0 GPU
     runs-on:
       group: cheems
     container:
@@ -64,71 +64,44 @@ jobs:
           ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
 
-      - name: build and run the 1 MiB chunk class
-        run: |
-          set -eu
-          mkdir -p /tmp/ccache
-          cmake -S . -B build-nnhaul -GNinja \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DBUILD_LIBTORCH_NNTILE=OFF \
-            -DBUILD_TORCH_NNTILE=OFF \
-            -DNNHAUL_BUILD_TESTS=ON \
-            -DBUILD_TESTING=ON \
-            -DCMAKE_PREFIX_PATH=/opt/deps \
-            -DFETCHCONTENT_FULLY_DISCONNECTED=ON
-          cmake --build build-nnhaul -j8
-          # 1 MiB forces every non-trivial tile to be multi-chunk; this is the
-          # CI gate. The suite remains runnable at other classes locally.
-          NNHAUL_CHUNK_SIZE_MB=1 sh tools/run_chunked_suite.sh build-nnhaul
-
-  torch-product:
-    name: torch_nntile product
-    needs: nnhaul-suite
-    runs-on:
-      group: cheems
-    container:
-      image: ghcr.io/nntile/nntile-sandbox:${{ github.ref_name }}
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
-      options: >-
-        --pull=always
-        --user 2004:2004
-        --read-only
-        --tmpfs /tmp:rw,exec,nosuid,nodev,size=24g
-        --cap-drop=ALL
-        --security-opt=no-new-privileges
-    env:
-      HOME: /tmp
-      CCACHE_DIR: /tmp/ccache
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ inputs.ref || github.ref }}
-          persist-credentials: false
-
-      - name: build, install and test the product
+      # One configure and one build for every consumer below: the C++ suites,
+      # the libtorch bridge, and the pip wheel share the same nntile/NNHaul
+      # objects. Chunk class is a runtime variable, so both classes reuse
+      # these binaries.
+      - name: configure and build
         run: |
           set -eu
           mkdir -p /tmp/ccache
           TORCH_PREFIX=$(python3 -c "import torch; print(torch.utils.cmake_prefix_path)")
           NVRTC=$(ls /opt/venv/lib/python*/site-packages/nvidia/cuda_nvrtc/lib/libnvrtc.so.12)
-          cmake -S . -B build-torch -GNinja \
+          cmake -S . -B build -GNinja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DBUILD_TESTING=OFF \
+            -DBUILD_LIBTORCH_NNTILE=OFF \
+            -DBUILD_TESTING=ON \
+            -DNNHAUL_BUILD_TESTS=ON \
             -DCMAKE_PREFIX_PATH="/opt/deps;$TORCH_PREFIX" \
             -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc \
             -DCUDA_nvrtc_LIBRARY="$NVRTC" \
             -DPython3_EXECUTABLE="$(command -v python3)" \
             -DFETCHCONTENT_FULLY_DISCONNECTED=ON
-          cmake --build build-torch -j8
+          cmake --build build -j8
+
+      - name: C++ suites at 1 MiB
+        run: |
+          set -eu
+          # 1 MiB forces every non-trivial tile to be multi-chunk; this is the
+          # CI gate. The suite remains runnable at other classes locally.
+          NNHAUL_CHUNK_SIZE_MB=1 sh tools/run_chunked_suite.sh build
+
+      - name: torch_nntile product
+        run: |
+          set -eu
           # Install the wheel into a target directory instead of a nested
           # venv: /opt/venv already provides torch, and a venv created from
           # /opt/venv/bin/python would resolve its base to the managed
           # interpreter, hiding torch's site-packages.
           python3 -m pip install --no-deps --target /tmp/testenv \
-            build-torch/wheelhouse/torch_nntile-*.whl
+            build/wheelhouse/torch_nntile-*.whl
           PYTHONPATH=/tmp/testenv python3 torch_nntile/tools/smoke_test_wheel.py
           (cd torch_nntile && NNTILE_ENABLE_LOCAL_COMPILER=1 PYTHONPATH=/tmp/testenv \
             python3 -m pytest -q -p no:cacheprovider tests)

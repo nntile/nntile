@@ -15,7 +15,9 @@
 # Backend: NNHaul (NNTile 2.0)
 
 NNTile 2.0 has one execution backend: **NNHaul**. There is no second runtime
-and no CPU backend.
+and no CPU backend. The optional out-of-process `nntile-executiond` (see
+`docs/unused-code.md`) runs this same backend on another host; it is a
+transport, not a second backend.
 
 | Property | Value |
 |---|---|

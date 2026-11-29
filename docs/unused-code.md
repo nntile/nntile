@@ -116,6 +116,14 @@ rather than marked:
 - `cudnn_get_local_cudnn_handle` — only the deleted flash-SDPA path consumed
   it; NNTile and NNHaul have no cuDNN dependency now (the engine's unused
   handle creation was removed too).
+- The native `libtorch_nntile` C++ smoke test
+  (`torch_nntile/tests/models_fwd_bwd_smoke.cc`, its CMake test tree, and
+  helpers). The Python suite (`test_cpp_models_smoke.py` and the parity
+  tests) exercises the same `_C` model bindings, and the deleted test was
+  the only consumer that forced a separate torch-enabled C++ build.
+- The `.cursor/skills/cpp-coding-style` skill: its rules moved into
+  `STYLE_GUIDE.md`, and `.clang-format`/`.editorconfig` remain the
+  machine-enforced profile.
 - Manual 1.x/early-2.0 scripts `torch_nntile/tests/torch_{add_step,
   gemm_add_step,linear_step,linear_train}.py`; they were not collected by
   pytest and are superseded by the parity tests.

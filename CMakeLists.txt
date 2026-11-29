@@ -247,48 +247,15 @@ if(BUILD_TORCH_NNTILE AND NOT BUILD_LIBTORCH_NNTILE)
     include("${PROJECT_SOURCE_DIR}/torch_nntile/cmake/TorchNntileWheel.cmake")
 endif()
 
-# C++ tests follow BUILD_TESTING and only for enabled components.
-# Layered CI can also pass all of BUILD_LIBNNTILE / BUILD_LIBTORCH_NNTILE /
-# BUILD_TORCH_NNTILE OFF and link tests against an install prefix:
-# nntile suite if only libnntile is installed, torch suite if
-# libtorch_nntile is present.
-if(BUILD_TESTING)
-    if(NOT BUILD_LIBNNTILE AND NOT BUILD_LIBTORCH_NNTILE
-            AND NOT BUILD_TORCH_NNTILE)
-        if(NOT TARGET torch_nntile AND NOT TARGET torch_nntile::torch_nntile)
-            find_package(torch_nntile QUIET CONFIG HINTS "${TORCH_NNTILE_PREFIX}" "${NNTILE_PREFIX}")
-        endif()
-        if(TARGET torch_nntile OR TARGET torch_nntile::torch_nntile
-                OR torch_nntile_FOUND)
-            if(NOT Torch_FOUND)
-                find_package(Torch REQUIRED)
-            endif()
-            add_subdirectory(
-                "${PROJECT_SOURCE_DIR}/torch_nntile/tests"
-                "${PROJECT_BINARY_DIR}/torch_nntile/tests")
-        else()
-            if(NOT TARGET nntile AND NOT TARGET nntile::nntile)
-                find_package(nntile REQUIRED CONFIG HINTS "${NNTILE_PREFIX}")
-            endif()
-            add_subdirectory(
-                "${PROJECT_SOURCE_DIR}/nntile/tests"
-                "${PROJECT_BINARY_DIR}/nntile/tests")
-        endif()
+# C++ tests follow BUILD_TESTING. In-tree builds add nntile/tests from
+# nntile/CMakeLists.txt; a layered build with BUILD_LIBNNTILE=OFF links the
+# same suite against an installed prefix. The torch product's behaviour is
+# covered by the Python suite, so there is no separate C++ torch test tree.
+if(BUILD_TESTING AND NOT BUILD_LIBNNTILE)
+    if(NOT TARGET nntile AND NOT TARGET nntile::nntile)
+        find_package(nntile REQUIRED CONFIG HINTS "${NNTILE_PREFIX}")
     endif()
-
-    if(BUILD_LIBTORCH_NNTILE)
-        add_subdirectory(
-            "${PROJECT_SOURCE_DIR}/torch_nntile/tests"
-            "${PROJECT_BINARY_DIR}/torch_nntile/tests")
-    elseif(BUILD_TORCH_NNTILE AND NOT BUILD_LIBNNTILE)
-        if(NOT TARGET torch_nntile AND NOT TARGET torch_nntile::torch_nntile)
-            find_package(torch_nntile REQUIRED CONFIG HINTS "${TORCH_NNTILE_PREFIX}" "${NNTILE_PREFIX}")
-        endif()
-        if(NOT Torch_FOUND)
-            find_package(Torch REQUIRED)
-        endif()
-        add_subdirectory(
-            "${PROJECT_SOURCE_DIR}/torch_nntile/tests"
-            "${PROJECT_BINARY_DIR}/torch_nntile/tests")
-    endif()
+    add_subdirectory(
+        "${PROJECT_SOURCE_DIR}/nntile/tests"
+        "${PROJECT_BINARY_DIR}/nntile/tests")
 endif()
