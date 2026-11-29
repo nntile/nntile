@@ -70,6 +70,9 @@ set(TORCH_NNTILE_CSRC ${TORCH_NNTILE_CSRC_COMMON}
 message(STATUS "libtorch_nntile: classic nntile kernels")
 add_library(torch_nntile SHARED ${TORCH_NNTILE_CSRC})
 add_library(torch_nntile::torch_nntile ALIAS torch_nntile)
+set_target_properties(torch_nntile PROPERTIES
+    VERSION ${PROJECT_VERSION}
+    SOVERSION ${PROJECT_VERSION_MAJOR})
 
 target_include_directories(torch_nntile
     PUBLIC

@@ -29,6 +29,13 @@ configure_file(
 # TensorGraph stack: kernel -> nnhaul -> core -> tile -> tensor -> runtime.
 add_library(nntile)
 add_library(nntile::nntile ALIAS nntile)
+# 2.0 is an ABI break from 1.x: a matching SONAME prevents an in-place
+# upgrade from silently loading the wrong ABI.
+if(BUILD_SHARED_LIBS)
+    set_target_properties(nntile PROPERTIES
+        VERSION ${PROJECT_VERSION}
+        SOVERSION ${PROJECT_VERSION_MAJOR})
+endif()
 target_sources(nntile PRIVATE
     "${PROJECT_SOURCE_DIR}/external/random.h")
 # nlohmann_json is built in-tree (FetchContent) but not in this export set;
