@@ -21,7 +21,7 @@ name = "torch_nntile"
 version = "2.0.0"
 description = "PyTorch device=nntile (PrivateUse1) backed by PyTorch autograd and libnntile"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 dynamic = ["dependencies"]
 
 [project.optional-dependencies]

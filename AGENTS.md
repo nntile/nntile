@@ -50,8 +50,8 @@ NNHAUL_CHUNK_SIZE_MB=1 sh tools/run_chunked_suite.sh build
 NNHAUL_CHUNK_SIZE_MB=2 sh tools/run_chunked_suite.sh build
 ```
 
-The engine tests run at the default class; the nntile group runs at the
-requested class with the documented memory caps.
+Both groups run at the requested chunk class; the memory caps apply only to
+the nntile group.
 
 ## Layout
 

@@ -179,26 +179,25 @@ void TotalSumAccum<std::tuple<T>>::cpu(void *buffers[], void *cl_args)
     Index ignore_index = args->ignore_index;
     bool mean = args->mean;
     bool finalize = args->finalize;
+    if(finalize)
+    {
+        // The finalize task registers only (val, count, inv_count).
+        auto buf_val_f = static_cast<::nnhaul::Buffer *>(buffers[0]);
+        auto buf_count_f = static_cast<::nnhaul::Buffer *>(buffers[1]);
+        auto buf_inv_f = static_cast<::nnhaul::Buffer *>(buffers[2]);
+        kernel::total_sum_accum::cpu<T>(alpha, 1, 0, ignore_index,
+            nullptr, nullptr, nullptr, buf_val_f->get_ptr<float>(),
+            buf_count_f->get_ptr<int64_t>(), buf_inv_f->get_ptr<float>(),
+            mean);
+        return;
+    }
     // Get interfaces
     auto buf_logsumexp = static_cast<::nnhaul::Buffer *>(buffers[0]);
     auto buf_src = static_cast<::nnhaul::Buffer *>(buffers[1]);
     auto buf_labels = static_cast<::nnhaul::Buffer *>(buffers[2]);
     auto buf_val = static_cast<::nnhaul::Buffer *>(buffers[3]);
-    auto buf_count = finalize
-        ? static_cast<::nnhaul::Buffer *>(buffers[1])
-        : static_cast<::nnhaul::Buffer *>(buffers[4]);
-    auto buf_inv_count = finalize
-        ? static_cast<::nnhaul::Buffer *>(buffers[2])
-        : static_cast<::nnhaul::Buffer *>(buffers[5]);
-    if(finalize)
-    {
-        auto buf_val_f = static_cast<::nnhaul::Buffer *>(buffers[0]);
-        kernel::total_sum_accum::cpu<T>(alpha, 1, 0, ignore_index,
-            nullptr, nullptr, nullptr, buf_val_f->get_ptr<float>(),
-            buf_count->get_ptr<int64_t>(),
-            buf_inv_count->get_ptr<float>(), mean);
-        return;
-    }
+    auto buf_count = static_cast<::nnhaul::Buffer *>(buffers[4]);
+    auto buf_inv_count = static_cast<::nnhaul::Buffer *>(buffers[5]);
     if((buf_logsumexp->chunk_count() == 1) && (buf_src->chunk_count() == 1)
         && (buf_labels->chunk_count() == 1) && (buf_val->chunk_count() == 1)
        )
@@ -287,28 +286,27 @@ void TotalSumAccum<std::tuple<T>>::cuda(void *buffers[], void *cl_args)
     Index ignore_index = args->ignore_index;
     bool mean = args->mean;
     bool finalize = args->finalize;
+    // Get CUDA stream
+    cudaStream_t stream = ::nnhaul::cuda_stream();
+    if(finalize)
+    {
+        // The finalize task registers only (val, count, inv_count).
+        auto buf_val_f = static_cast<::nnhaul::Buffer *>(buffers[0]);
+        auto buf_count_f = static_cast<::nnhaul::Buffer *>(buffers[1]);
+        auto buf_inv_f = static_cast<::nnhaul::Buffer *>(buffers[2]);
+        kernel::total_sum_accum::cuda<T>(stream, alpha, 1, 0,
+            ignore_index, nullptr, nullptr, nullptr,
+            buf_val_f->get_ptr<float>(), buf_count_f->get_ptr<int64_t>(),
+            buf_inv_f->get_ptr<float>(), mean);
+        return;
+    }
     // Get interfaces
     auto buf_logsumexp = static_cast<::nnhaul::Buffer *>(buffers[0]);
     auto buf_src = static_cast<::nnhaul::Buffer *>(buffers[1]);
     auto buf_labels = static_cast<::nnhaul::Buffer *>(buffers[2]);
     auto buf_val = static_cast<::nnhaul::Buffer *>(buffers[3]);
-    auto buf_count = finalize
-        ? static_cast<::nnhaul::Buffer *>(buffers[1])
-        : static_cast<::nnhaul::Buffer *>(buffers[4]);
-    auto buf_inv_count = finalize
-        ? static_cast<::nnhaul::Buffer *>(buffers[2])
-        : static_cast<::nnhaul::Buffer *>(buffers[5]);
-    // Get CUDA stream
-    cudaStream_t stream = ::nnhaul::cuda_stream();
-    if(finalize)
-    {
-        auto buf_val_f = static_cast<::nnhaul::Buffer *>(buffers[0]);
-        kernel::total_sum_accum::cuda<T>(stream, alpha, 1, 0,
-            ignore_index, nullptr, nullptr, nullptr,
-            buf_val_f->get_ptr<float>(), buf_count->get_ptr<int64_t>(),
-            buf_inv_count->get_ptr<float>(), mean);
-        return;
-    }
+    auto buf_count = static_cast<::nnhaul::Buffer *>(buffers[4]);
+    auto buf_inv_count = static_cast<::nnhaul::Buffer *>(buffers[5]);
     if((buf_logsumexp->chunk_count() == 1) && (buf_src->chunk_count() == 1)
         && (buf_labels->chunk_count() == 1) && (buf_val->chunk_count() == 1)
        )

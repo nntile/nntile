@@ -546,6 +546,24 @@ TEST_CASE(
         REQUIRE(count_none.value == 0);
         REQUIRE(inv_none == 0.0f);
         REQUIRE(std::isnan(val_none));
+
+        // -1 and >= n_labels are skipped like ignore_index; only 0 and 2
+        // count. (PyTorch raises for out-of-range targets; nntile treats
+        // them as ignored, matching its forward/backward predicate.)
+        std::vector<nntile::int64_t> oor = {0, -1, ignore_index, 2,
+            n_labels + 2};
+        double sum_oor = (double(lse[0].value) - double(src[0].value))
+            + (double(lse[3].value)
+                - double(src[2 + 3 * n_labels].value));
+        float val_oor = 0.0f;
+        nntile::int64_t count_oor{0};
+        float inv_oor = 0.0f;
+        cpu<T>(1.0, n_labels, n_outputs, ignore_index, lse.data(),
+            src.data(), oor.data(), &val_oor, &count_oor, &inv_oor, true);
+        REQUIRE(count_oor.value == 2);
+        REQUIRE(inv_oor == Catch::Approx(0.5f));
+        REQUIRE(val_oor == Catch::Approx(static_cast<float>(sum_oor / 2.0))
+            .epsilon(1e-5));
     }
 
 #ifdef NNTILE_USE_CUDA

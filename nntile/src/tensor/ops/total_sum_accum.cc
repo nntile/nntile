@@ -145,6 +145,11 @@ void total_sum_accum(
         throw std::invalid_argument(
             "total_sum_accum: class_labels must have INT64 dtype");
     }
+    if(val->ndim() != 0 || count->ndim() != 0 || inv_count->ndim() != 0)
+    {
+        throw std::invalid_argument(
+            "total_sum_accum: val, count and inv_count must be scalars");
+    }
     if(val->dtype() != DataType::FP32 || inv_count->dtype() != DataType::FP32)
     {
         throw std::invalid_argument(

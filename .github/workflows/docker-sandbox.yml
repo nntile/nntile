@@ -48,6 +48,7 @@ jobs:
     # would otherwise match every push).
     if: >-
       github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository ||
       (github.event.pull_request.head.ref != 'main' &&
        github.event.pull_request.head.ref != 'nntile-2.0')
     runs-on: ubuntu-24.04
@@ -79,6 +80,10 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=registry,ref=ghcr.io/nntile/nntile-sandbox:buildcache
-          cache-to: type=registry,ref=ghcr.io/nntile/nntile-sandbox:buildcache,mode=max
+          # PRs do not log in to ghcr, so exporting the registry cache would
+          # fail (or silently drop caching). Only push builds export it.
+          cache-to: ${{ github.event_name != 'pull_request' && 'type=registry,ref=ghcr.io/nntile/nntile-sandbox:buildcache,mode=max' || '' }}
+          build-args: |
+            DOCKERFILE_SHA=${{ hashFiles('Dockerfile') }}
           sbom: true
           provenance: mode=max

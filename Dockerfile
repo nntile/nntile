@@ -22,13 +22,13 @@
 
 # syntax=docker/dockerfile:1.7
 
-ARG UBUNTU_VERSION=22.04
+# torch is the cu128 wheel, so the compiler kit must stay CUDA 12.x.
 ARG CUDA_VERSION=12.8
 ARG PYTHON_VERSION=3.12
 ARG TORCH_VERSION=2.9.1
 ARG TORCHVISION_VERSION=0.24.1
 
-FROM ubuntu:${UBUNTU_VERSION} AS sandbox
+FROM ubuntu:22.04 AS sandbox
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG CUDA_VERSION
@@ -37,6 +37,7 @@ ARG TORCH_VERSION
 ARG TORCHVISION_VERSION
 ARG USER_UID=1000
 ARG USER_GID=1000
+ARG DOCKERFILE_SHA=unknown
 
 LABEL org.opencontainers.image.source="https://github.com/nntile/nntile" \
       org.opencontainers.image.title="NNTile 2.0 sandbox" \
@@ -53,7 +54,7 @@ ENV NVIDIA_VISIBLE_DEVICES=all \
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
-        build-essential ca-certificates ccache curl git gdb lcov \
+        build-essential ca-certificates curl git gdb lcov \
         ninja-build pkg-config python3 unzip wget vim && \
     cuda_pkg="$(echo "${CUDA_VERSION}" | cut -d. -f1-2 | tr . -)" && \
     curl -fsSLo /tmp/cuda-keyring.deb \
@@ -78,7 +79,8 @@ RUN uv venv /opt/venv --python ${PYTHON_VERSION} --seed && \
         "torch==${TORCH_VERSION}" "torchvision==${TORCHVISION_VERSION}" \
         --index-url https://download.pytorch.org/whl/cu128 && \
     uv pip install --python /opt/venv/bin/python \
-        "transformers==4.52.*" "diffusers==0.31.0" "numpy<3" pytest setuptools wheel ninja cmake
+        "transformers==4.52.4" "diffusers==0.32.2" "numpy==2.5.5" pytest setuptools wheel ninja cmake && \
+    test -e /opt/venv/lib/python${PYTHON_VERSION}/site-packages/nvidia/cuda_nvrtc/lib/libnvrtc.so.12
 
 # CUDA math/runtime libraries come from the torch dependency tree, never from
 # the toolkit.
@@ -91,9 +93,6 @@ ENV CUDA_HOME=/usr/local/cuda \
     NVIDIA_CUDA_RUNTIME_INCLUDE_PATH=/opt/venv/lib/python${PYTHON_VERSION}/site-packages/nvidia/cuda_runtime/include \
     CUDA_nvrtc_LIBRARY=/opt/venv/lib/python${PYTHON_VERSION}/site-packages/nvidia/cuda_nvrtc/lib/libnvrtc.so.12 \
     LD_LIBRARY_PATH=/opt/venv/lib/python${PYTHON_VERSION}/site-packages/nvidia/cublas/lib:/opt/venv/lib/python${PYTHON_VERSION}/site-packages/nvidia/cuda_runtime/lib:/opt/venv/lib/python${PYTHON_VERSION}/site-packages/nvidia/cuda_nvrtc/lib:/usr/local/cuda/lib64/stubs:/usr/local/cuda/lib64 \
-    CCACHE_DIR=/ccache \
-    CMAKE_CUDA_COMPILER_LAUNCHER=ccache \
-    CMAKE_CXX_COMPILER_LAUNCHER=ccache \
     CMAKE_CUDA_ARCHITECTURES=70;75;80;86;89;90 \
     UV_LINK_MODE=copy \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
@@ -121,11 +120,17 @@ RUN git clone --depth 1 --branch v3.11.0 \
     rm -rf /tmp/json && \
     chmod -R a+rX /opt/deps
 
+# Record which Dockerfile produced the image; the GPU job compares this
+# against the checked-out Dockerfile so a Dockerfile change cannot be
+# validated against a stale branch tag. Kept in the last layer so editing
+# the file does not invalidate the expensive torch/toolchain layers.
+RUN printf '%s\n' "${DOCKERFILE_SHA}" > /etc/nntile-dockerfile-sha
+
 RUN groupadd -g ${USER_GID} nntile 2>/dev/null || true && \
     useradd -m -u ${USER_UID} -g ${USER_GID} -s /bin/bash nntile 2>/dev/null || true && \
-    mkdir -p /workspace /ccache && \
+    mkdir -p /workspace && \
     chmod -R a+rX /opt/uv-python /opt/venv && \
-    chown -R ${USER_UID}:${USER_GID} /workspace /ccache /opt/venv
+    chown -R ${USER_UID}:${USER_GID} /workspace /opt/venv
 
 # Least privilege: CI runs as this user with a read-only root filesystem.
 USER ${USER_UID}:${USER_GID}

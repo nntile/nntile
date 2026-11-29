@@ -818,24 +818,28 @@ int main()
         Index const n_labels = nelems, n_outputs = 2;
         Index const ignore = -100;
         std::size_t const lse_bytes = std::size_t(n_outputs) * sizeof(fp32_t);
+        std::size_t const src_bytes = nbytes
+            * std::size_t(n_outputs);
         std::size_t const val_bytes = sizeof(fp32_t);
         std::size_t const lab_bytes = std::size_t(n_outputs)
             * sizeof(nntile::int64_t);
         Operand sc, sh, lc, lh, labc, labh, vc1, vh;
-        sc.alloc(nbytes, kClassBytes);
-        sh.alloc(nbytes, kClassBytes);
+        sc.alloc(src_bytes, kClassBytes);
+        sh.alloc(src_bytes, kClassBytes);
         lc.alloc(lse_bytes, kClassBytes);
         lh.alloc(lse_bytes, kClassBytes);
         labc.alloc(lab_bytes, kClassBytes);
         labh.alloc(lab_bytes, kClassBytes);
         vc1.alloc(val_bytes, kClassBytes);
         vh.alloc(val_bytes, kClassBytes);
-        std::vector<fp32_t> a = pattern(nelems, 0.002f, -3.0f, 1451);
+        std::vector<fp32_t> a = pattern(
+            nelems * std::size_t(n_outputs), 0.002f, -3.0f, 1451);
         fp32_t const zero_v = fp32_t(0.0f);
         sc.upload(a, kClassBytes);
         sh.upload(a, kClassBytes);
         std::vector<fp32_t> lse_h{0.75f, 2.5f}, val_h(1, zero_v);
-        std::vector<nntile::int64_t> lab_h{7, ignore};
+        // Both columns valid: the mean count is 2 and inv_count is 0.5.
+        std::vector<nntile::int64_t> lab_h{7, 3};
         lc.upload(lse_h, kClassBytes);
         lh.upload(lse_h, kClassBytes);
         vc1.upload(val_h, kClassBytes);
@@ -916,11 +920,18 @@ int main()
         CK(cudaMemcpy(&inv_chunked, d_inv, sizeof(float),
             cudaMemcpyDeviceToHost));
         std::vector<fp32_t> const got2 = vc2.gather_flat();
-        double const mean_denom = std::max(1.0,
-            std::fabs((double)val_cuda_mean));
-        double const mean_rel = std::fabs((double)got2[0].value
-            - (double)val_cuda_mean) / mean_denom;
-        if(inv_cuda != 1.0f || inv_chunked != 1.0f || mean_rel > 1e-5)
+        double const ref_sum =
+            (double(lse_h[0].value) - double(a[7].value))
+            + (double(lse_h[1].value)
+                - double(a[3 + std::size_t(n_labels)].value));
+        double const ref_mean = 0.5 * ref_sum / 2.0;
+        double const mean_denom = std::max(1.0, std::fabs(ref_mean));
+        double const mean_rel = std::fabs((double)got2[0].value - ref_mean)
+            / mean_denom;
+        double const cuda_mean_rel =
+            std::fabs((double)val_cuda_mean - ref_mean) / mean_denom;
+        if(inv_cuda != 0.5f || inv_chunked != 0.5f || mean_rel > 1e-5
+            || cuda_mean_rel > 1e-5)
         {
             std::fprintf(stderr,
                 "total_sum_accum mean: inv %f/%f rel %g (%f vs %f)\n",

@@ -52,6 +52,7 @@ docs/
   backends.md               Backend, device and kernel-scope summary
   chunked-tiles.md          Chunk model, kernels and driver modes
   unused-code.md            Unused/reference-only code registry
+  upgrading-2.0.md          Breaking changes from 1.x
 ```
 
 Package-level docs also live next to the code:
@@ -66,7 +67,7 @@ Package-level docs also live next to the code:
 - CUDA GPUs: compute capability 7.0 or higher.
 - CUDA toolkit: 12.x (the wheel links CUDA 12 sonames).
 - CPU: x86-64 or amd64 compatible.
-- Python: 3.10 or above.
+- Python: 3.12 (the published wheel is cp312).
 - C++ compiler with C++17 standard supported.
 - CPU RAM: 1 GB.
 - CUDA GPU VRAM: 1 GB.

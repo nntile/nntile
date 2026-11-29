@@ -21,6 +21,7 @@
 #include "nntile/tensor.hh"
 #include "nntile/tensor/ops/total_sum_accum.hh"
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators_all.hpp>
 #include <cstdint>
@@ -237,4 +238,96 @@ TEST_CASE_METHOD(nntile::test::ContextFixture,
     {
         REQUIRE(std::abs(tiled_result[i] - untiled_result[i]) < tol);
     }
+}
+
+TEST_CASE_METHOD(nntile::test::ContextFixture,
+    "TensorGraph total_sum_accum mean with ignore across tiles",
+    "[graph][tensor]")
+{
+    const std::vector<Index> labels_shape = {2, 4};
+    const Index n_class = 4;
+    std::vector<Index> src_shape = labels_shape;
+    src_shape.push_back(n_class);
+    const Index labels_nelems = 8;
+    const Index src_nelems = labels_nelems * n_class;
+    constexpr Index ignore_index = -100;
+    constexpr float alpha = 1.0f;
+
+    std::vector<float> logsumexp_data(labels_nelems);
+    std::vector<float> src_data(src_nelems);
+    std::vector<std::int64_t> labels_data(labels_nelems);
+    std::vector<float> val_data(1, 0.0f);
+    for (Index i = 0; i < labels_nelems; ++i)
+    {
+        logsumexp_data[i] = static_cast<float>(i % 5);
+        labels_data[i] = (i % 3 == 2)
+            ? static_cast<std::int64_t>(ignore_index)
+            : static_cast<std::int64_t>(i % n_class);
+    }
+    for (Index i = 0; i < src_nelems; ++i)
+    {
+        src_data[i] = static_cast<float>(i % 10);
+    }
+
+    // Independent reference: 6 of 8 labels are valid.
+    double ref_sum = 0.0;
+    Index ref_count = 0;
+    for (Index i = 0; i < labels_nelems; ++i)
+    {
+        std::int64_t const lab = labels_data[i];
+        if (lab == ignore_index || lab < 0 || lab >= n_class)
+        {
+            continue;
+        }
+        ref_sum += static_cast<double>(logsumexp_data[i])
+            - static_cast<double>(src_data[lab + i * n_class]);
+        ++ref_count;
+    }
+    float const ref_mean = static_cast<float>(ref_sum / ref_count);
+    float const ref_inv = 1.0f / static_cast<float>(ref_count);
+
+    auto run = [&](bool tiled)
+    {
+        TensorGraph graph(tiled ? "mean_tiled" : "mean_untiled");
+        nntile::TensorRef lse = graph.data(labels_shape, DataType::FP32);
+        nntile::TensorRef src = graph.data(src_shape, DataType::FP32);
+        nntile::TensorRef labels = graph.data(labels_shape, DataType::INT64);
+        nntile::TensorRef val = graph.data({}, DataType::FP32);
+        nntile::TensorRef count = graph.data({}, DataType::INT64);
+        nntile::TensorRef inv = graph.data({}, DataType::FP32);
+        gt::total_sum_accum(alpha, lse, src, labels, val, ignore_index,
+            count, inv, true);
+        if(tiled)
+        {
+            auto *class_axis = src->axis(src->ndim() - 1);
+            for(auto *ag : graph.axis_groups())
+            {
+                ag->set_tiling(ag == class_axis
+                    ? ag->extent
+                    : (ag->extent + 1) / 2);
+            }
+        }
+        TileGraph tile_graph = TileGraph::from_tensor_graph(graph);
+        Runtime runtime(tile_graph);
+        runtime.compile();
+        runtime.bind_data(lse, logsumexp_data);
+        runtime.bind_data(src, src_data);
+        runtime.bind_data(labels, labels_data);
+        runtime.bind_data(val, val_data);
+        runtime.bind_data(count, std::vector<std::int64_t>{0});
+        runtime.bind_data(inv, std::vector<float>{0.0f});
+        runtime.execute();
+        runtime.wait();
+        auto got_val = runtime.get_output<float>(val);
+        auto got_count = runtime.get_output<std::int64_t>(count);
+        auto got_inv = runtime.get_output<float>(inv);
+        REQUIRE(got_count.size() == 1);
+        REQUIRE(got_inv.size() == 1);
+        REQUIRE(got_count[0] == ref_count);
+        REQUIRE(got_inv[0] == Catch::Approx(ref_inv));
+        REQUIRE(got_val[0] == Catch::Approx(ref_mean).epsilon(1e-5));
+    };
+
+    run(false);
+    run(true);
 }

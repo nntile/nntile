@@ -21,18 +21,17 @@ on:
   push:
     branches: [main, nntile-2.0]
   workflow_dispatch:
-    inputs:
-      ref:
-        description: Branch or SHA in this repository to test
-        required: false
-        default: ""
+  # Weekly, just after docker-sandbox.yml rebuilds the image, so base-image
+  # drift is exercised even without a code push.
+  schedule:
+    - cron: "17 5 * * 1"
 
 permissions:
   contents: read
   packages: read
 
 concurrency:
-  group: nntile-2.0-gpu-${{ inputs.ref || github.ref }}
+  group: nntile-2.0-gpu-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -56,22 +55,29 @@ jobs:
         --security-opt=no-new-privileges
     env:
       HOME: /tmp
-      CCACHE_DIR: /tmp/ccache
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
 
       # One configure and one build for every consumer below: the C++ suites,
       # the libtorch bridge, and the pip wheel share the same nntile/NNHaul
       # objects. Chunk class is a runtime variable, so both classes reuse
       # these binaries.
+      - name: image matches this Dockerfile
+        run: |
+          set -eu
+          expected=$(sha256sum Dockerfile | cut -d' ' -f1)
+          actual=$(cat /etc/nntile-dockerfile-sha)
+          if [ "${actual}" != "${expected}" ]; then
+            echo "::error::sandbox image was built from a different Dockerfile (image ${actual}, tree ${expected}); wait for docker-sandbox.yml and rerun"
+            exit 1
+          fi
+
       - name: configure and build
         run: |
           set -eu
-          mkdir -p /tmp/ccache
           TORCH_PREFIX=$(python3 -c "import torch; print(torch.utils.cmake_prefix_path)")
           NVRTC=$(ls /opt/venv/lib/python*/site-packages/nvidia/cuda_nvrtc/lib/libnvrtc.so.12)
           cmake -S . -B build -GNinja \
@@ -103,8 +109,21 @@ jobs:
           python3 -m pip install --no-deps --target /tmp/testenv \
             build/wheelhouse/torch_nntile-*.whl
           PYTHONPATH=/tmp/testenv python3 torch_nntile/tools/smoke_test_wheel.py
+          set +e
           (cd torch_nntile && NNTILE_ENABLE_LOCAL_COMPILER=1 PYTHONPATH=/tmp/testenv \
-            python3 -m pytest -q -p no:cacheprovider tests)
+            python3 -m pytest -q -rs -p no:cacheprovider tests) \
+            | tee /tmp/pytest.log
+          pytest_rc=${PIPESTATUS[0]}
+          set -e
+          if [ "${pytest_rc}" -ne 0 ]; then
+            exit "${pytest_rc}"
+          fi
+          # The product build must run every selected test: a skip here means
+          # a core dependency or kernel family silently disappeared.
+          if grep -q "SKIPPED" /tmp/pytest.log; then
+            echo "::error::product pytest run contains skipped tests (see -rs output above)"
+            exit 1
+          fi
           cd /tmp
           start=$(date +%s)
           NNTILE_ENABLE_LOCAL_COMPILER=1 PYTHONPATH=/tmp/testenv python3 \

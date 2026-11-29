@@ -965,21 +965,23 @@ void record_phase_op(
     }
     if (name == "TOTAL_SUM_ACCUM")
     {
+        // The 2.0 encoding always carries the count/inv_count outputs. A
+        // pre-mean snapshot cannot be replayed without inventing them.
+        if (rec.inputs.size() < 6)
+        {
+            throw std::runtime_error(
+                "TOTAL_SUM_ACCUM: phase snapshot predates the valid-count "
+                "outputs; re-record the graph with this NNTile version");
+        }
         total_sum_accum(
             attr_scalar(a, "alpha", 1),
             rec.in_at(0),
             rec.in_at(1),
             rec.in_at(2),
-            rec.ensure(rec.inputs.size() > 3
-                ? rec.inputs[3]
-                : rec.out_id(0)),
+            rec.ensure(rec.inputs[3]),
             attr_index(a, "ignore_index", -1),
-            rec.ensure(rec.inputs.size() > 4
-                ? rec.inputs[4]
-                : rec.out_id(1)),
-            rec.ensure(rec.inputs.size() > 5
-                ? rec.inputs[5]
-                : rec.out_id(2)),
+            rec.ensure(rec.inputs[4]),
+            rec.ensure(rec.inputs[5]),
             attr_bool(a, "mean", false));
         return;
     }

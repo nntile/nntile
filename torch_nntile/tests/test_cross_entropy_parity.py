@@ -231,10 +231,78 @@ def test_cross_entropy_mean_all_ignored_is_nan_with_zero_grad():
         ignore_index=-100,
     )
     loss_nnt.backward()
+    loss_cpu.backward()
 
     assert torch.isnan(loss_cpu)
     assert torch.isnan(nntile_cpu(loss_nnt.detach()))
-    assert torch.count_nonzero(nntile_cpu(logits_nnt.grad)) == 0
+    grad_nnt = nntile_cpu(logits_nnt.grad)
+    assert torch.count_nonzero(grad_nnt) == 0
+    assert torch.count_nonzero(logits_cpu.grad) == 0
+    assert grad_nnt.shape == logits_cpu.grad.shape
+
+
+def test_cross_entropy_backward_non_unit_grad_matches_cpu():
+    """The device inv_count must compose with a non-unit upstream scalar."""
+    torch.manual_seed(7)
+    batch, classes = 6, 4
+    logits_cpu = torch.randn(
+        batch, classes, dtype=torch.float32, requires_grad=True
+    )
+    target = torch.tensor([0, 1, -100, 2, -100, 3])
+
+    loss_cpu = F.cross_entropy(
+        logits_cpu, target, reduction="mean", ignore_index=-100
+    )
+    (2.0 * loss_cpu).backward()
+    grad_cpu = logits_cpu.grad.detach().clone()
+
+    logits_nnt = logits_cpu.detach().clone().to("nntile").requires_grad_(True)
+    loss_nnt = cross_entropy(
+        logits_nnt,
+        target.to("nntile"),
+        reduction="mean",
+        ignore_index=-100,
+    )
+    grad_nnt = torch.autograd.grad(
+        loss_nnt,
+        logits_nnt,
+        grad_outputs=torch.tensor(2.0).to("nntile"),
+    )[0]
+
+    assert torch.allclose(
+        nntile_cpu(grad_nnt), grad_cpu, rtol=1e-4, atol=1e-4
+    )
+
+
+def test_cross_entropy_backward_sum_with_ignore_matches_cpu():
+    torch.manual_seed(8)
+    batch, classes = 5, 3
+    logits_cpu = torch.randn(
+        batch, classes, dtype=torch.float32, requires_grad=True
+    )
+    target = torch.tensor([0, -100, 2, 1, -100])
+
+    loss_cpu = F.cross_entropy(
+        logits_cpu, target, reduction="sum", ignore_index=-100
+    )
+    loss_cpu.backward()
+    grad_cpu = logits_cpu.grad.detach().clone()
+
+    logits_nnt = logits_cpu.detach().clone().to("nntile").requires_grad_(True)
+    loss_nnt = cross_entropy(
+        logits_nnt,
+        target.to("nntile"),
+        reduction="sum",
+        ignore_index=-100,
+    )
+    loss_nnt.backward()
+
+    assert torch.allclose(
+        nntile_cpu(loss_nnt.detach()), loss_cpu.detach(), rtol=1e-4, atol=1e-4
+    )
+    assert torch.allclose(
+        nntile_cpu(logits_nnt.grad), grad_cpu, rtol=1e-4, atol=1e-4
+    )
 
 
 def test_cross_entropy_rejects_cpu_target():

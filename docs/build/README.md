@@ -82,6 +82,7 @@ docker build -t nntile:2.0 .
 docker run --gpus all -it --rm nntile:2.0
 ```
 
-The image configures a CUDA-only, NNHaul-only build (`BUILD_LIBTORCH_NNTILE=OFF`,
-`BUILD_TORCH_NNTILE=OFF`) and leaves the libraries under
-`/workspace/nntile/build`.
+The image ships the toolchain and Python environment but does not build
+NNTile; mount the repository and configure inside it, for example
+`docker run --gpus all -v "$PWD":/workspace/nntile -w /workspace/nntile ...`
+followed by the usual `cmake -S . -B build ...`.

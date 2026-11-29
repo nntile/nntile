@@ -1388,6 +1388,29 @@ void apply_tile_op(TileGraph &graph, nlohmann::json const &op)
     }
     if (name == "TILE_TOTAL_SUM_ACCUM")
     {
+        bool const finalize = attr_b(attrs, "finalize", false);
+        if (finalize)
+        {
+            // The finalize task carries only the accumulator scalars.
+            auto *val = arg(graph, inputs, 0, "TILE_TOTAL_SUM_ACCUM inputs");
+            auto *count = arg(graph, inputs, 1,
+                "TILE_TOTAL_SUM_ACCUM inputs");
+            auto *inv_count = arg(graph, outputs, 1,
+                "TILE_TOTAL_SUM_ACCUM outputs");
+            tile::total_sum_accum(
+                attr_s(attrs, "alpha", 1.0f),
+                nullptr,
+                nullptr,
+                nullptr,
+                val,
+                count,
+                inv_count,
+                attr_i(attrs, "ignore_index", 0),
+                attr_b(attrs, "mean", false),
+                true
+            );
+            return;
+        }
         auto *lse = arg(graph, inputs, 0, "TILE_TOTAL_SUM_ACCUM inputs");
         auto *src = arg(graph, inputs, 1, "TILE_TOTAL_SUM_ACCUM inputs");
         auto *labels = arg(graph, inputs, 2, "TILE_TOTAL_SUM_ACCUM inputs");
@@ -1404,7 +1427,7 @@ void apply_tile_op(TileGraph &graph, nlohmann::json const &op)
             inv_count,
             attr_i(attrs, "ignore_index", 0),
             attr_b(attrs, "mean", false),
-            attr_b(attrs, "finalize", false)
+            false
         );
         return;
     }

@@ -56,9 +56,10 @@ nntile install still `find_dependency(nnhaul)`: keep that external prefix on
 for a self-contained prefix.
 
 When configuring the test tree against an installed prefix, put it on
-`CMAKE_PREFIX_PATH` (not `NNTILE_PREFIX`, which only feeds the wheel
-bookkeeping). The tests-only tree adopts the installed library's CUDA
-configuration.
+`CMAKE_PREFIX_PATH`. `NNTILE_PREFIX` (and `TORCH_NNTILE_PREFIX` for the
+bridge) also work: the top-level CMake appends both to `CMAKE_PREFIX_PATH`
+and uses them as `find_package` hints. The tests-only tree adopts the
+installed library's CUDA configuration.
 
 ## Planner
 

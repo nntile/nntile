@@ -30,7 +30,7 @@ static __global__
 void finalize_kernel(float *val, const int64_t *count, float *inv_count,
     bool mean)
 {
-    std::int64_t const n = count->value;
+    std::int64_t const n = count != nullptr ? count->value : 0;
     if (mean)
     {
         *inv_count = n > 0 ? 1.0f / static_cast<float>(n) : 0.0f;

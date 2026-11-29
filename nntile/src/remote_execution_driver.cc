@@ -1099,7 +1099,7 @@ void ExecutionDaemon::start()
     // process already inited NNHaul (C++ tests).
     if (!g_backend_ready)
     {
-        ctx_ = std::make_unique<Context>(-1, -1, 0);
+        ctx_ = std::make_unique<Context>(-1);
     }
     stop_ = false;
     listen_fd_ = listen_unix(

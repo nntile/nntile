@@ -67,9 +67,16 @@ jobs:
         shell: bash
         run: |
           set -eu
-          coverage=$(python3 tools/chunked_coverage.py | tail -1)
-          expected="total 62: chunked 62, driver 0, classic 0, unused 0"
-          if [ "${coverage}" != "${expected}" ]; then
+          if ! python3 tools/chunked_coverage.py > /tmp/chunked-coverage.txt; then
+            echo "::error::chunked coverage check failed (classic rows remain)"
+            tail -1 /tmp/chunked-coverage.txt || true
+            exit 1
+          fi
+          coverage=$(tail -1 /tmp/chunked-coverage.txt)
+          # Kernel additions are legitimate; the invariants are that every
+          # row is chunked and none are classic/unused/driver.
+          if ! printf '%s\n' "${coverage}" | grep -qE \
+              '^total [0-9]+: chunked [0-9]+, driver 0, classic 0, unused 0$'; then
             echo "::error::chunked coverage changed: ${coverage}"
             exit 1
           fi

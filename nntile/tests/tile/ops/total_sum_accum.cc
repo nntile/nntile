@@ -13,6 +13,7 @@
  * @version 2.0.0
  * */
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include "context_fixture.hh"
 #include "test_frobenius.hh"
@@ -69,4 +70,67 @@ TEST_CASE_METHOD(nntile::test::ContextFixture, "TileGraph total_sum_accum", "[gr
     task_wait_for_all();
     float tref=0; { auto L2=Vref.acquire(ACCESS_R); tref=static_cast<float>(L2[0]); L2.release(); }
     nntile::test::require_relative_element_error(gout, std::vector<float>{tref});
+}
+
+TEST_CASE_METHOD(nntile::test::ContextFixture,
+    "TileGraph total_sum_accum mean finalize", "[graph][tile]")
+{
+    const std::vector<Index> leh = {2, 3}, srh = {2, 3, 4},
+        clh = {2, 3}, vh = {};
+    const Scalar a = 1.0;
+    const Index ign = -100;
+    std::vector<float> lse(6), src(24);
+    std::vector<std::int64_t> cl = {0, 1, -100, 2, 3, -100};
+    for(Index i = 0; i < 6; ++i)
+    {
+        lse[static_cast<size_t>(i)] = 0.25f * static_cast<float>(i + 1);
+    }
+    for(Index i = 0; i < 24; ++i)
+    {
+        src[static_cast<size_t>(i)] = 0.1f * static_cast<float>(i);
+    }
+    double sum = 0.0;
+    Index count = 0;
+    for(Index i = 0; i < 6; ++i)
+    {
+        if(cl[static_cast<size_t>(i)] == ign)
+        {
+            continue;
+        }
+        sum += static_cast<double>(lse[static_cast<size_t>(i)])
+            - static_cast<double>(src[static_cast<size_t>(
+                cl[static_cast<size_t>(i)] + i * 4)]);
+        ++count;
+    }
+    REQUIRE(count == 4);
+    float const ref_mean = static_cast<float>(sum / count);
+
+    TileGraph g("mean");
+    auto *l = g.data(leh, "lse", DataType::FP32);
+    auto *s = g.data(srh, "src", DataType::FP32);
+    auto *c = g.data(clh, "cl", DataType::INT64);
+    auto *v = g.data(vh, "val", DataType::FP32);
+    auto *cnt = g.data(vh, "count", DataType::INT64);
+    auto *inv = g.data(vh, "inv_count", DataType::FP32);
+    tg::total_sum_accum(a, l, s, c, v, cnt, inv, ign, true, false);
+    tg::total_sum_accum(a, nullptr, nullptr, nullptr, v, cnt, inv, ign, true,
+        true);
+    Runtime r(g);
+    r.compile();
+    r.bind_data(l, lse);
+    r.bind_data(s, src);
+    r.bind_data(c, cl);
+    r.bind_data(v, std::vector<float>{0.0f});
+    r.bind_data(cnt, std::vector<std::int64_t>{0});
+    r.bind_data(inv, std::vector<float>{0.0f});
+    r.execute();
+    r.wait();
+
+    auto got_val = r.get_output<float>(v);
+    auto got_count = r.get_output<std::int64_t>(cnt);
+    auto got_inv = r.get_output<float>(inv);
+    REQUIRE(got_count.size() == 1);
+    REQUIRE(got_count[0] == count);
+    REQUIRE(got_inv[0] == Catch::Approx(0.25f));
+    REQUIRE(got_val[0] == Catch::Approx(ref_mean).epsilon(1e-5));
 }
