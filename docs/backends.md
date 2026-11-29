@@ -37,7 +37,7 @@ TORCH_PREFIX=$(python3 -c 'import torch; print(torch.utils.cmake_prefix_path)')
 cmake --preset nnhaul -DCMAKE_PREFIX_PATH="$TORCH_PREFIX"
 cmake --build --preset nnhaul -j
 
-# engine tests at the default class; nntile tests with the documented caps
+# both groups at the requested chunk class; nntile tests also get the caps
 sh tools/run_chunked_suite.sh build-nnhaul
 ```
 

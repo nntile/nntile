@@ -54,20 +54,20 @@ NNHAUL_CHUNK_SIZE_MB=1 sh tools/run_chunked_suite.sh build
 NNHAUL_CHUNK_SIZE_MB=2 sh tools/run_chunked_suite.sh build
 ```
 
-Engine tests run at the default chunk class; the nntile group runs at the
-requested class with the documented memory caps.
+Both the engine and nntile groups run at the requested chunk class; the
+memory caps apply only to the nntile group.
 
 ## Tests-only build against an installed prefix
 
 ```bash
 cmake -S . -B build-tests -GNinja -DBUILD_TESTING=ON \
-  -DBUILD_LIBTORCH_NNTILE=OFF -DBUILD_TORCH_NNTILE=OFF \
+  -DBUILD_LIBNNTILE=OFF -DBUILD_LIBTORCH_NNTILE=OFF -DBUILD_TORCH_NNTILE=OFF \
   -DCMAKE_PREFIX_PATH=/path/to/nntile/install
 cmake --build build-tests -j
 ctest --test-dir build-tests
 ```
 
-The test tree adopts the installed CUDA toolkit.
+The test tree links the installed libnntile and adopts its CUDA toolkit.
 
 ## Wheel
 

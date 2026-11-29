@@ -59,6 +59,9 @@ void total_sum_accum(Scalar a, TileGraph::TileNode* lse, TileGraph::TileNode* sr
     if(labels != nullptr && labels->graph() != any->graph()) throw std::invalid_argument("total_sum_accum");
     if(count->graph() != any->graph() || inv_count->graph() != any->graph())
         throw std::invalid_argument("total_sum_accum");
+    if(val->ndim() != 0 || count->ndim() != 0 || inv_count->ndim() != 0)
+        throw std::invalid_argument(
+            "total_sum_accum: val, count and inv_count must be scalars");
     if(val->dtype() != DataType::FP32 || count->dtype() != DataType::INT64 || inv_count->dtype() != DataType::FP32)
         throw std::invalid_argument("total_sum_accum: count INT64, val/inv_count FP32");
     if(lse != nullptr && src != nullptr && lse->dtype() != src->dtype())

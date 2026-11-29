@@ -2,7 +2,8 @@
 #                              (Skoltech), Russia. All rights reserved.
 #
 # @file .github/dependabot.yml
-# Keep action pins, the sandbox base image, and Python deps current.
+# Keep action pins and the sandbox base image current (Python pins live
+# in Dockerfile/pyproject and are updated with the image).
 # GitHub Actions are pinned to commit SHAs; this updates those pins.
 #
 # @version 2.0.0

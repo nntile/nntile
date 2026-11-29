@@ -947,6 +947,38 @@ int main()
                 (double)got2[0].value, (double)val_cuda_mean);
             ++failures;
         }
+        // The lowering emits a separate zero-output finalize task; exercise
+        // it directly on a raw sum + count.
+        float const raw_sum = static_cast<float>(ref_sum * 0.5);
+        CK(cudaMemcpy(vc2.flat, &raw_sum, sizeof(float),
+            cudaMemcpyHostToDevice));
+        CK(cudaMemcpy(d_count, &count_chunked, sizeof(nntile::int64_t),
+            cudaMemcpyHostToDevice));
+        CK(cudaMemset(d_inv, 0, sizeof(float)));
+        nntile::kernel::total_sum_accum::chunked<fp32_t>(s, 0.5,
+            n_labels, 0, ignore,
+            (const fp32_t * const *)lc.table, lc.nchunks,
+            (const fp32_t * const *)sc.table, sc.nchunks,
+            (const nntile::int64_t * const *)labc.table,
+            labc.nchunks, (float * const *)vc2.table, vc2.nchunks,
+            1, elems(sc), 1, 1,
+            d_count, d_inv, true, lh.flat,
+            (const nntile::int64_t *)labc.flat, (float *)vc2.flat, cls);
+        CK(cudaStreamSynchronize(s));
+        float final_val = 0.0f;
+        float final_inv = 0.0f;
+        CK(cudaMemcpy(&final_val, vc2.flat, sizeof(float),
+            cudaMemcpyDeviceToHost));
+        CK(cudaMemcpy(&final_inv, d_inv, sizeof(float),
+            cudaMemcpyDeviceToHost));
+        if(final_inv != 0.5f
+            || std::fabs((double)final_val - ref_mean) > 1e-5)
+        {
+            std::fprintf(stderr,
+                "total_sum_accum finalize: inv %f val %f (ref %f)\n",
+                (double)final_inv, (double)final_val, ref_mean);
+            ++failures;
+        }
         CK(cudaFree(d_count));
         CK(cudaFree(d_inv));
     }

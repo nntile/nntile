@@ -38,11 +38,10 @@ def cross_entropy(
 ) -> torch.Tensor:
     """Cross-entropy on ``device='nntile'`` via libnntile tensor ops.
 
-    ``ignore_index`` is opt-in; ``reduction='mean'`` with an explicit
-    ``ignore_index`` is rejected because the mean denominator must count
-    non-ignored targets. Use ``reduction='sum'`` for that case.
-    With ``reduction='mean'`` and no explicit ``ignore_index``, targets
-    must not contain ``-100``.
+    ``ignore_index`` follows PyTorch: ignored targets contribute neither
+    loss nor gradient. ``reduction='mean'`` divides by the number of
+    non-ignored targets, and an all-ignored target yields a NaN loss with a
+    zero gradient. With no explicit ``ignore_index``, ``-100`` is ignored.
     """
     if input.device.type != "nntile":
         return _ORIGINAL_CROSS_ENTROPY(

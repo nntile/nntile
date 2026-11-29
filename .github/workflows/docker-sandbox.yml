@@ -34,6 +34,7 @@ on:
 permissions:
   contents: read
   packages: write
+  actions: write
 
 concurrency:
   group: sandbox-image-${{ github.ref }}
@@ -90,3 +91,15 @@ jobs:
             DOCKERFILE_SHA=${{ steps.dockerfile.outputs.sha }}
           sbom: true
           provenance: mode=max
+
+  trigger-gpu:
+    name: Dispatch GPU gate against the new image
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: gh workflow run nnhaul.yml
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run nnhaul.yml --ref "${GITHUB_REF_NAME}" -f force=true

@@ -98,9 +98,9 @@ fi
 
 shopt -s nullglob
 for sofile in \
-    "${tmpdir}"/torch_nntile.libs/libnntile*.so \
-    "${tmpdir}"/torch_nntile.libs/libnnhaul*.so \
-    "${tmpdir}"/torch_nntile.libs/libtorch_nntile*.so \
+    "${tmpdir}"/torch_nntile.libs/libnntile*.so* \
+    "${tmpdir}"/torch_nntile.libs/libnnhaul*.so* \
+    "${tmpdir}"/torch_nntile.libs/libtorch_nntile*.so* \
 ; do
     patch_so_rpath "${sofile}"
 done

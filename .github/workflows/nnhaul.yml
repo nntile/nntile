@@ -21,6 +21,11 @@ on:
   push:
     branches: [main, nntile-2.0]
   workflow_dispatch:
+    inputs:
+      force:
+        description: Run even when this push changed the sandbox Dockerfile
+        type: boolean
+        default: false
   # Weekly, just after docker-sandbox.yml rebuilds the image, so base-image
   # drift is exercised even without a code push.
   schedule:
@@ -35,8 +40,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  preflight:
+    name: Dockerfile change check
+    runs-on: ubuntu-24.04
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: check
+        shell: bash
+        run: |
+          run=true
+          if [ "${{ github.event_name }}" = "push" ] \
+              && [ "${{ inputs.force }}" != "true" ]; then
+            if git diff --name-only HEAD^ HEAD | grep -qx Dockerfile; then
+              # docker-sandbox.yml will publish the new image and dispatch
+              # this workflow with force=true afterwards.
+              run=false
+            fi
+          fi
+          echo "run=${run}" >> "${GITHUB_OUTPUT}"
+
   gpu:
     name: NNTile 2.0 GPU
+    needs: preflight
+    if: needs.preflight.outputs.run == 'true'
     runs-on:
       group: cheems
     container:

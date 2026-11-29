@@ -615,6 +615,34 @@ TEST_CASE(
         REQUIRE(count.value == 4);
         REQUIRE(inv == Catch::Approx(0.25f));
         REQUIRE(val == Catch::Approx(mean_ref).epsilon(1e-5));
+
+        // All labels ignored on device: count 0, inv 0, NaN loss.
+        std::vector<nntile::int64_t> none(n_outputs, ignore_index);
+        CUDA_CHECK(cudaMemcpy(d_labels, none.data(),
+            sizeof(nntile::int64_t) * n_outputs, cudaMemcpyHostToDevice),
+            "copy none labels");
+        float val_none = 0.0f;
+        nntile::int64_t count_none{0};
+        float inv_none = 1.0f;
+        CUDA_CHECK(cudaMemcpy(d_val, &val_none, sizeof(float),
+            cudaMemcpyHostToDevice), "copy none val");
+        CUDA_CHECK(cudaMemcpy(d_count, &count_none,
+            sizeof(nntile::int64_t), cudaMemcpyHostToDevice),
+            "copy none count");
+        CUDA_CHECK(cudaMemcpy(d_inv, &inv_none, sizeof(float),
+            cudaMemcpyHostToDevice), "copy none inv");
+        cuda<T>(stream, 1.0, n_labels, n_outputs, ignore_index, d_lse,
+            d_src, d_labels, d_val, d_count, d_inv, true);
+        CUDA_CHECK(cudaStreamSynchronize(stream), "sync all-ignored");
+        CUDA_CHECK(cudaMemcpy(&val_none, d_val, sizeof(float),
+            cudaMemcpyDeviceToHost), "read val");
+        CUDA_CHECK(cudaMemcpy(&count_none, d_count,
+            sizeof(nntile::int64_t), cudaMemcpyDeviceToHost), "read count");
+        CUDA_CHECK(cudaMemcpy(&inv_none, d_inv, sizeof(float),
+            cudaMemcpyDeviceToHost), "read inv");
+        REQUIRE(count_none.value == 0);
+        REQUIRE(inv_none == 0.0f);
+        REQUIRE(std::isnan(val_none));
         CUDA_CHECK(cudaFree(d_lse), "free");
         CUDA_CHECK(cudaFree(d_src), "free");
         CUDA_CHECK(cudaFree(d_labels), "free");
