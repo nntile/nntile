@@ -49,16 +49,31 @@ jobs:
       - id: check
         shell: bash
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EVENT: ${{ github.event_name }}
           FORCE: ${{ inputs.force }}
-          COMMITS: ${{ toJSON(github.event.commits) }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+          REPO: ${{ github.repository }}
         run: |
           run=true
           if [ "${EVENT}" = "push" ] && [ "${FORCE}" != "true" ]; then
-            # The push payload lists every commit's added/modified/removed
-            # paths, so this covers single, multi-commit, new-branch and
-            # force-push ranges without relying on local history.
-            run=$(python3 -c 'import json,os; c=json.loads(os.environ["COMMITS"] or "[]"); print("false" if any("Dockerfile" in (x.get("added",[])+x.get("modified",[])+x.get("removed",[])) for x in c) else "true")')
+            # Match docker-sandbox.yml's paths filter: it looks at the net
+            # before..after diff. A new branch (before all zeros) keeps
+            # run=true; a compare failure also keeps run=true rather than
+            # silently skipping the gate.
+            if [ -n "${BEFORE}" ] && ! printf '%s' "${BEFORE}" \
+                | grep -q '^0*$'; then
+              files=$(gh api \
+                  "repos/${REPO}/compare/${BEFORE}...${AFTER}" \
+                  --jq '.files[].filename' 2>/dev/null) || files=""
+              if [ -n "${files}" ] \
+                  && printf '%s\n' "${files}" | grep -qx Dockerfile; then
+                # docker-sandbox.yml will publish the new image and dispatch
+                # this workflow with force=true afterwards.
+                run=false
+              fi
+            fi
           fi
           echo "run=${run}" >> "${GITHUB_OUTPUT}"
 
