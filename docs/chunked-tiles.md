@@ -104,8 +104,7 @@ delivered as kernel arguments. The power-of-two class keeps the general
 and in-chunk offset are a shift and a mask. There is **no interleaving floor
 and no per-operand chunk-count cap**: a tile's count grows with its size,
 subject to the launch-wide 2^20-slot transport, a 2^31-1-element
-per-launch indexing envelope (the kernels' flat indices are 32-bit), and
-the conv2d 4096-slot cap documented below.
+per-launch indexing envelope (the kernels' flat indices are 32-bit).
 
 The retired chunk-policy knobs — `NNHAUL_CHUNK_SIZES` (the former
 ladder), `NNHAUL_CHUNK_MIN_COUNT`, and `NNHAUL_CHUNK_POLICY` — warn once
@@ -180,7 +179,7 @@ are summarised in the README; in the sources:
 
   4. *Staging (removed)* — the former fallback gathered chunks into a
      contiguous scratch handle, ran the original kernel once and
-     scattered back. No submit path in this tree takes it: the conv2d,
+     scattered back. No submit path in this tree takes it: the
      swap_two_axes and transpose drivers carry chunked/panel kernels, and
      `stage.*` keeps the chunked-handle registry and scratch accounting
      alongside the historical staged helpers. The code comments retain the historical derivation for
@@ -289,8 +288,7 @@ What the suites actually prove:
   outputs, clear). The remaining chunked entries are exercised through the
   graph suites at `NNHAUL_CHUNK_SIZE_MB=1`, which runs the chunked codelet
   path and compares against the CPU references; not every entry has a
-  dedicated bitwise kernel-level A/B yet. The conv2d family is disabled in
-  the default transformers-only scope and `randn` has no independent value
+  dedicated bitwise kernel-level A/B yet. `randn` has no independent value
   reference yet (a known coverage gap).
 - the NNTile core, tile and tensor suites run on the NNHaul backend, and
   run again with `NNHAUL_CHUNK_SIZE_MB=1` so tensors above 1 MiB are
@@ -298,11 +296,8 @@ What the suites actually prove:
 - `chunked_big` and the staged probes drive graph-level multi-chunk
   execution with explicit chunk-count assertions.
 
-What they do not prove: a dedicated chunked kernel exists for every op
-(62 of 69 op families have one, none go through chunk-aware drivers, 7 are
-disabled, and none are unreferenced). The per-op coverage table is
-`tools/chunked_coverage.py`. The conv2d chunked kernels additionally
-cap the three operands' TOTAL chunk count at 4096 (64 GiB at the 16 MiB
-class, 16 GiB at the default 4 MiB class); a larger convolution aborts
-with that census rather than staging a fallback. Chunk size changes
-performance, never the intended values.
+What they do not prove: every one of the 62 op families has a dedicated
+chunked entry point; none go through chunk-aware drivers and none are
+disabled or unreferenced. The per-op coverage table is
+`tools/chunked_coverage.py`. Chunk size changes performance, never the
+intended values.

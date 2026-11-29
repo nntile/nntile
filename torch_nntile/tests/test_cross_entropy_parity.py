@@ -340,6 +340,22 @@ def test_cross_entropy_backward_sum_with_ignore_matches_cpu():
     )
 
 
+def test_cross_entropy_module_mean_with_ignore_index():
+    from torch_nntile.nn import CrossEntropyLoss
+
+    torch.manual_seed(10)
+    logits_cpu = torch.randn(5, 4, dtype=torch.float32)
+    target = torch.tensor([0, 3, 5, 2, 1])
+    module = CrossEntropyLoss(reduction="mean", ignore_index=5)
+    loss_nnt = module(logits_cpu.to("nntile"), target.to("nntile"))
+    loss_cpu = F.cross_entropy(
+        logits_cpu, target, reduction="mean", ignore_index=5
+    )
+    assert torch.allclose(
+        nntile_cpu(loss_nnt.detach()), loss_cpu, rtol=1e-4, atol=1e-4
+    )
+
+
 def test_cross_entropy_rejects_cpu_target():
     logits_nnt = torch.randn(4, 5, dtype=torch.float32).to("nntile")
     target = torch.randint(0, 5, (4,))

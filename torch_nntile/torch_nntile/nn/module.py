@@ -150,11 +150,6 @@ class CrossEntropyLoss(nn.Module):
         super().__init__()
         if reduction not in ("mean", "sum"):
             raise ValueError("reduction must be 'mean' or 'sum'")
-        if reduction == "mean" and ignore_index != -100:
-            raise ValueError(
-                "nntile CrossEntropyLoss: reduction='mean' with "
-                "ignore_index is unsupported; use reduction='sum'"
-            )
         self.reduction = reduction
         self.ignore_index = ignore_index
 

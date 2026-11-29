@@ -48,15 +48,24 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
       - id: check
         shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+          FORCE: ${{ inputs.force }}
         run: |
           run=true
-          if [ "${{ github.event_name }}" = "push" ] \
-              && [ "${{ inputs.force }}" != "true" ]; then
-            if git diff --name-only HEAD^ HEAD | grep -qx Dockerfile; then
+          if [ "${EVENT}" = "push" ] && [ "${FORCE}" != "true" ]; then
+            range="HEAD^ HEAD"
+            if [ -n "${BEFORE}" ] && ! printf '%s' "${BEFORE}" \
+                | grep -q '^0*$'; then
+              range="${BEFORE} ${AFTER}"
+            fi
+            if git diff --name-only ${range} | grep -qx Dockerfile; then
               # docker-sandbox.yml will publish the new image and dispatch
               # this workflow with force=true afterwards.
               run=false
