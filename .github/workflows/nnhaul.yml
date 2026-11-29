@@ -100,6 +100,7 @@ jobs:
           NNHAUL_CHUNK_SIZE_MB=1 sh tools/run_chunked_suite.sh build
 
       - name: torch_nntile product
+        shell: bash
         run: |
           set -eu
           # Install the wheel into a target directory instead of a nested
@@ -111,7 +112,7 @@ jobs:
           PYTHONPATH=/tmp/testenv python3 torch_nntile/tools/smoke_test_wheel.py
           set +e
           (cd torch_nntile && NNTILE_ENABLE_LOCAL_COMPILER=1 PYTHONPATH=/tmp/testenv \
-            python3 -m pytest -q -rs -p no:cacheprovider tests) \
+            NNHAUL_CHUNK_SIZE_MB=1 python3 -m pytest -q -rs -p no:cacheprovider tests) \
             | tee /tmp/pytest.log
           pytest_rc=${PIPESTATUS[0]}
           set -e

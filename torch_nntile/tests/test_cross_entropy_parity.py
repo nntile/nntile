@@ -218,6 +218,41 @@ def test_cross_entropy_mean_with_ignore_multidim_matches_cpu():
     assert torch.count_nonzero(ignored_rows) == 0
 
 
+def test_cross_entropy_mean_ignore_multichunk_matches_cpu():
+    """CI runs this under NNTILE chunk class 1 MiB: operands are multi-chunk."""
+    torch.manual_seed(9)
+    batch, classes = 2048, 1024
+    logits_cpu = torch.randn(
+        batch, classes, dtype=torch.float32, requires_grad=True
+    )
+    target = torch.randint(0, classes, (batch,))
+    target[::3] = -100
+
+    loss_cpu = F.cross_entropy(
+        logits_cpu, target, reduction="mean", ignore_index=-100
+    )
+    loss_cpu.backward()
+    grad_cpu = logits_cpu.grad.detach().clone()
+
+    logits_nnt = logits_cpu.detach().clone().to("nntile").requires_grad_(True)
+    loss_nnt = cross_entropy(
+        logits_nnt,
+        target.to("nntile"),
+        reduction="mean",
+        ignore_index=-100,
+    )
+    loss_nnt.backward()
+
+    assert torch.allclose(
+        nntile_cpu(loss_nnt.detach()), loss_cpu.detach(), rtol=1e-4, atol=1e-4
+    )
+    assert torch.allclose(
+        nntile_cpu(logits_nnt.grad), grad_cpu, rtol=1e-3, atol=1e-3
+    )
+    grad_nnt = nntile_cpu(logits_nnt.grad)
+    assert torch.count_nonzero(grad_nnt[target == -100]) == 0
+
+
 def test_cross_entropy_mean_all_ignored_is_nan_with_zero_grad():
     logits_cpu = torch.randn(3, 4, dtype=torch.float32, requires_grad=True)
     target = torch.full((3,), -100)
