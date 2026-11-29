@@ -64,6 +64,9 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - id: dockerfile
+        name: Hash the Dockerfile
+        run: echo "sha=$(sha256sum Dockerfile | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
       - id: meta
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
@@ -84,6 +87,6 @@ jobs:
           # fail (or silently drop caching). Only push builds export it.
           cache-to: ${{ github.event_name != 'pull_request' && 'type=registry,ref=ghcr.io/nntile/nntile-sandbox:buildcache,mode=max' || '' }}
           build-args: |
-            DOCKERFILE_SHA=${{ hashFiles('Dockerfile') }}
+            DOCKERFILE_SHA=${{ steps.dockerfile.outputs.sha }}
           sbom: true
           provenance: mode=max
