@@ -46,30 +46,19 @@ jobs:
     outputs:
       run: ${{ steps.check.outputs.run }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
       - id: check
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
-          BEFORE: ${{ github.event.before }}
-          AFTER: ${{ github.sha }}
           FORCE: ${{ inputs.force }}
+          COMMITS: ${{ toJSON(github.event.commits) }}
         run: |
           run=true
           if [ "${EVENT}" = "push" ] && [ "${FORCE}" != "true" ]; then
-            range="HEAD^ HEAD"
-            if [ -n "${BEFORE}" ] && ! printf '%s' "${BEFORE}" \
-                | grep -q '^0*$'; then
-              range="${BEFORE} ${AFTER}"
-            fi
-            if git diff --name-only ${range} | grep -qx Dockerfile; then
-              # docker-sandbox.yml will publish the new image and dispatch
-              # this workflow with force=true afterwards.
-              run=false
-            fi
+            # The push payload lists every commit's added/modified/removed
+            # paths, so this covers single, multi-commit, new-branch and
+            # force-push ranges without relying on local history.
+            run=$(python3 -c 'import json,os; c=json.loads(os.environ["COMMITS"] or "[]"); print("false" if any("Dockerfile" in (x.get("added",[])+x.get("modified",[])+x.get("removed",[])) for x in c) else "true")')
           fi
           echo "run=${run}" >> "${GITHUB_OUTPUT}"
 
