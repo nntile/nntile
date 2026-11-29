@@ -4,12 +4,12 @@
  *                              (AIRI), Russia. All rights reserved.
  *
  * NNTile is software framework for fast training of big neural networks on
- * distributed-memory heterogeneous systems based on StarPU runtime system.
+ * distributed-memory heterogeneous systems with GPU acceleration.
  *
  * @file include/nntile/kernel/total_sum_accum/cpu.hh
  * Total sum accumulated of a buffer on CPU
  *
- * @version 1.1.0
+ * @version 2.0.0
  * */
 
 #pragma once
@@ -22,7 +22,8 @@ namespace nntile::kernel::total_sum_accum
 // Compute total sum accumulating from buffers
 template<typename T>
 void cpu(Scalar alpha, Index n_labels, Index n_outputs, Index ignore_index,
-        const T* logsumexp, const T* src, const int64_t* labels, float *val)
+        const T* logsumexp, const T* src, const int64_t* labels, float *val,
+        int64_t *count, float *inv_count, bool mean)
     noexcept;
 
 } // namespace nntile::kernel::total_sum_accum

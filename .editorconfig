@@ -1,0 +1,32 @@
+# @copyright (c) 2026-present Skolkovo Institute of Science and Technology
+#                              (Skoltech), Russia. All rights reserved.
+#
+# @file .editorconfig
+# Editor defaults consistent with .clang-format and the Python linters.
+#
+# @version 2.0.0
+
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.{c,cc,cpp,cu,cuh,h,hh,hpp}]
+indent_style = space
+indent_size = 4
+max_line_length = 79
+
+[*.{py,pyi}]
+indent_style = space
+indent_size = 4
+max_line_length = 79
+
+[*.{yml,yaml,json,cmake,txt}]
+indent_style = space
+indent_size = 4
+
+[*.md]
+trim_trailing_whitespace = false

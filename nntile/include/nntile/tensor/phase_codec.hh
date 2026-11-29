@@ -4,12 +4,12 @@
  *                              (AIRI), Russia. All rights reserved.
  *
  * NNTile is software framework for fast training of big neural networks on
- * distributed-memory heterogeneous systems based on StarPU runtime system.
+ * distributed-memory heterogeneous systems with GPU acceleration.
  *
  * @file include/nntile/tensor/phase_codec.hh
  * TensorGraph phase codec: Flush ``PhaseIR`` JSON ``{nodes, ops}``.
  *
- * @version 1.1.0
+ * @version 2.0.0
  * */
 
 #pragma once
@@ -18,10 +18,6 @@
 #include <nntile/dtype.hh>
 #include <nntile/tensor/graph_decl.hh>
 #include <nntile/tensor/tensor_ref.hh>
-
-#ifdef NNTILE_TORCH_NATIVE_OPS
-#include <nntile/starpu/torch_dispatch.hh>
-#endif
 
 #include <nlohmann/json.hpp>
 
@@ -35,28 +31,11 @@
 namespace nntile::tensor
 {
 
-#ifdef NNTILE_TORCH_NATIVE_OPS
-//! Serialize the packed torch dispatch meta (scalars / iargs / per-slot
-//! layouts) that torch-native ops need on a wire. Only fields that
-//! differ from a default ``starpu::TorchDispatchArgs`` are emitted, so
-//! graphs recorded before the layouts existed decode unchanged.
-nlohmann::json encode_torch_dispatch_attrs(
-    starpu::TorchDispatchArgs const &extra);
 
-//! Inverse of ``encode_torch_dispatch_attrs``. Missing keys decode to a
-//! default ``TorchDispatchArgs``; malformed keys fail closed.
-starpu::TorchDispatchArgs decode_torch_dispatch_attrs(
-    nlohmann::json const &attrs);
-#endif
-
-//! Flush PhaseIR allowlist: v1 six names, classic TensorGraph ops,
-//! and CUDA-only FLASH names. Unknown names fail closed
-//! (``UnknownOp``). Last ``TensorRef`` drop records ``UNREGISTER``.
-//! Torch-native aten kind is ``attrs.kind``.
+//! Flush PhaseIR allowlist: v1 six names plus classic TensorGraph ops.
+//! Unknown names fail closed (``UnknownOp``). Last ``TensorRef`` drop
+//! records ``UNREGISTER``.
 inline constexpr char const *kV1PhaseOps[] = {
-    "TORCH_UNARY",
-    "TORCH_BINARY",
-    "TORCH_TERNARY",
     "GATHER",
     "SCATTER",
     "UNREGISTER",
@@ -71,9 +50,6 @@ inline constexpr char const *kV1PhaseOps[] = {
     "CLEAR",
     "CONCAT",
     "CONTIGUOUS_VIEW",
-    "CONV2D_BWD_INPUT_INPLACE",
-    "CONV2D_BWD_WEIGHT_INPLACE",
-    "CONV2D_INPLACE",
     "COPY",
     "COPY_INTERSECTION",
     "EMBEDDING",
@@ -90,7 +66,6 @@ inline constexpr char const *kV1PhaseOps[] = {
     "HYPOT_INPLACE",
     "HYPOT_SCALAR_INVERSE",
     "INVALIDATE",
-    "LOG_SCALAR",
     "LOGSUMEXP",
     "MASK_SCALAR",
     "MAXSUMEXP",
@@ -104,7 +79,6 @@ inline constexpr char const *kV1PhaseOps[] = {
     "NORM_FIBER_INPLACE",
     "NORM_SLICE",
     "NORM_SLICE_INPLACE",
-    "POW",
     "RANDN",
     "RELU",
     "RELU_BACKWARD",
@@ -121,8 +95,6 @@ inline constexpr char const *kV1PhaseOps[] = {
     "SILU_INPLACE",
     "SOFTMAX",
     "SOFTMAX_INPLACE",
-    "SQRT",
-    "SQRT_INPLACE",
     "SUBTRACT_INDEXED_OUTPUTS",
     "SUM",
     "SUM_FIBER",
@@ -132,8 +104,6 @@ inline constexpr char const *kV1PhaseOps[] = {
     "SWAP_TWO_AXES",
     "TOTAL_SUM_ACCUM",
     "TRANSPOSE",
-    "FLASH_SDPA_BWD_CUDNN",
-    "FLASH_SDPA_FWD_CUDNN",
 };
 
 inline constexpr std::size_t kV1PhaseOpCount =

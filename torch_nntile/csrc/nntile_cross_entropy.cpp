@@ -2,6 +2,7 @@
  *                              (Skoltech), Russia. All rights reserved.
  *
  * @file torch_nntile/csrc/nntile_cross_entropy.cpp
+ * @version 2.0.0
  */
 
 #include "nntile_executor_classic.h"
@@ -80,7 +81,7 @@ std::vector<int64_t> maxsumexp_pytorch_shape(c10::IntArrayRef logits_sizes)
 
 } // namespace
 
-std::tuple<at::Tensor, at::Tensor> cross_entropy_forward(
+std::tuple<at::Tensor, at::Tensor, at::Tensor> cross_entropy_forward(
     const at::Tensor &logits,
     const at::Tensor &target,
     int64_t reduction,
@@ -97,14 +98,19 @@ std::tuple<at::Tensor, at::Tensor> cross_entropy_forward(
         maxsumexp_pytorch_shape(logits.sizes()),
         at::kFloat,
         logits.device());
+    at::Tensor count = empty_metadata_tensor({}, at::kLong, logits.device());
+    at::Tensor inv_count =
+        empty_metadata_tensor({}, at::kFloat, logits.device());
     classic_tensor_cross_entropy_forward_fp32(
         logits,
         target,
         ignore_index,
         reduction_is_mean(reduction),
         loss,
-        maxsumexp);
-    return {loss, maxsumexp};
+        maxsumexp,
+        count,
+        inv_count);
+    return {loss, maxsumexp, inv_count};
 }
 
 at::Tensor cross_entropy_backward(
@@ -112,15 +118,12 @@ at::Tensor cross_entropy_backward(
     const at::Tensor &target,
     const at::Tensor &grad_output,
     const at::Tensor &maxsumexp,
-    int64_t reduction,
+    const at::Tensor &inv_count,
     int64_t ignore_index)
 {
     nntile::GraphFillScope record;
     const auto t0 = std::chrono::steady_clock::now();
     check_cross_entropy_inputs(logits, target);
-    TORCH_CHECK(
-        reduction == 1 || reduction == 2,
-        "nntile cross_entropy supports reduction mean (1) or sum (2) only");
     TORCH_CHECK(
         grad_output.numel() == 1,
         "nntile cross_entropy_backward expects scalar grad_output");
@@ -146,8 +149,8 @@ at::Tensor cross_entropy_backward(
         maxsumexp,
         grad_row,
         grad_logits,
-        ignore_index,
-        reduction_is_mean(reduction));
+        inv_count,
+        ignore_index);
     note_record_ce_bwd(
         std::chrono::duration<double>(
             std::chrono::steady_clock::now() - t0)

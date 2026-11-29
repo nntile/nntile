@@ -2,6 +2,7 @@
  *                              (Skoltech), Russia. All rights reserved.
  *
  * @file torch_nntile/csrc/nntile_module.cpp
+ * @version 2.0.0
  */
 
 #include <torch/extension.h>
@@ -81,22 +82,12 @@ bool buffer_equal_cpu(const at::Tensor &nntile_tensor, const at::Tensor &cpu_ten
 }
 
 void init_context_py(
-    int ncpu,
     int ncuda,
-    int ooc_enabled,
-    const std::string &ooc_path,
-    std::size_t ooc_size,
-    int logger,
     int verbose,
     bool cpu_fallback)
 {
     init_context(
-        ncpu,
         ncuda,
-        ooc_enabled,
-        ooc_path.c_str(),
-        ooc_size,
-        logger,
         verbose,
         cpu_fallback);
 }
@@ -205,47 +196,27 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
     m.def(
         "init_context",
         &torch_nntile::init_context_py,
-        "Configure StarPU workers before the first nntile op",
-        py::arg("ncpu") = -1,
+        "Configure NNHaul workers before the first nntile op",
         py::arg("ncuda") = -1,
-        py::arg("ooc_enabled") = 0,
-        py::arg("ooc_path") = "/tmp/nntile_ooc",
-        py::arg("ooc_size") = 16 * 1024 * 1024,
-        py::arg("logger") = 0,
         py::arg("verbose") = 0,
         py::arg("cpu_fallback") = false);
     m.def(
         "is_cpu_fallback_enabled",
         &torch_nntile::is_cpu_fallback_enabled,
-        "Whether unsupported ops may fall back to CPU");
+        "Always false: CPU fallback was removed in 2.0; unregistered ops "
+        "raise");
     m.def(
         "is_context_initialized",
         &torch_nntile::is_context_initialized,
         "Whether the libnntile context has been created");
     m.def(
-        "uses_nnhaul",
-        &torch_nntile::uses_nnhaul,
-        "True when libnntile runs on the NNHaul runtime backend");
-    m.def(
-        "restrict_cpu",
-        &torch_nntile::restrict_cpu,
-        "Pin codelets to CPU workers (StarPU only; raises on NNHaul, which has none)");
-    m.def(
-        "restrict_cuda",
-        &torch_nntile::restrict_cuda,
-        "Pin codelets to CUDA workers");
-    m.def(
-        "restore_where",
-        &torch_nntile::restore_where,
-        "Restore default StarPU codelet worker placement");
-    m.def(
         "wait_for_all",
         &torch_nntile::wait_for_all,
-        "Block until all submitted StarPU tasks finish");
+        "Block until all submitted tasks finish");
     m.def(
         "shutdown_context",
         &torch_nntile::shutdown_context,
-        "Shut down libnntile / StarPU (safe to call repeatedly)");
+        "Shut down libnntile (safe to call repeatedly)");
     m.def(
         "execute",
         &torch_nntile::execute_pending_graph,
@@ -261,7 +232,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
     m.def(
         "run",
         &torch_nntile::run_graph,
-        "Submit the compiled graph to StarPU (asynchronous; does not wait)");
+        "Submit the compiled graph to NNHaul (asynchronous; does not wait)");
     m.def(
         "reset_graph_session",
         &torch_nntile::reset_graph_session,
@@ -403,7 +374,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
     m.def(
         "cross_entropy_forward",
         &torch_nntile::cross_entropy_forward,
-        "NNTile cross-entropy forward; returns (loss, maxsumexp)",
+        "NNTile cross-entropy forward; returns (loss, maxsumexp, inv_count)",
         py::arg("logits"),
         py::arg("target"),
         py::arg("reduction") = 1,
@@ -411,12 +382,12 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
     m.def(
         "cross_entropy_backward",
         &torch_nntile::cross_entropy_backward,
-        "NNTile cross-entropy backward w.r.t. logits (reuses maxsumexp)",
+        "NNTile cross-entropy backward w.r.t. logits",
         py::arg("logits"),
         py::arg("target"),
         py::arg("grad_output"),
         py::arg("maxsumexp"),
-        py::arg("reduction") = 1,
+        py::arg("inv_count"),
         py::arg("ignore_index") = -100);
     m.def(
         "sgd_step",

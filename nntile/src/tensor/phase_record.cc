@@ -4,21 +4,18 @@
  *                              (AIRI), Russia. All rights reserved.
  *
  * NNTile is software framework for fast training of big neural networks on
- * distributed-memory heterogeneous systems based on StarPU runtime system.
+ * distributed-memory heterogeneous systems with GPU acceleration.
  *
  * @file nntile/src/tensor/phase_record.cc
  * Reconstruct TensorGraph ops from Flush PhaseIR JSON.
  *
- * @version 1.1.0
+ * @version 2.0.0
  * */
 
 #include <nntile/tensor/phase_codec.hh>
 
 #include <nntile/defs.h>
 #include <nntile/tensor.hh>
-#ifdef NNTILE_TORCH_NATIVE_OPS
-#include <nntile/tensor/ops/torch_dispatch.hh>
-#endif
 
 #include <array>
 #include <cstdint>
@@ -490,24 +487,6 @@ void record_phase_op(
             rec.inputs.empty() ? rec.out_id(0) : rec.inputs[0]));
         return;
     }
-    if (name == "SQRT")
-    {
-        if (rec.has_out(0))
-        {
-            sqrt(rec.in_at(0), rec.need(rec.outputs[0]));
-        }
-        else
-        {
-            rec.set_out(0, sqrt(rec.in_at(0)));
-        }
-        return;
-    }
-    if (name == "SQRT_INPLACE")
-    {
-        sqrt_inplace(rec.ensure(
-            rec.inputs.empty() ? rec.out_id(0) : rec.inputs[0]));
-        return;
-    }
     if (name == "ADD")
     {
         Scalar const alpha = attr_scalar(a, "alpha", 1);
@@ -772,15 +751,6 @@ void record_phase_op(
             attr_index(a, "axis", 0));
         return;
     }
-    if (name == "POW")
-    {
-        pow(
-            attr_scalar(a, "alpha", 1),
-            attr_scalar(a, "exp", 1),
-            rec.ensure(
-                rec.inputs.empty() ? rec.out_id(0) : rec.inputs[0]));
-        return;
-    }
     if (name == "HYPOT")
     {
         Scalar const alpha = attr_scalar(a, "alpha", 1);
@@ -995,15 +965,24 @@ void record_phase_op(
     }
     if (name == "TOTAL_SUM_ACCUM")
     {
+        // The 2.0 encoding always carries the count/inv_count outputs. A
+        // pre-mean snapshot cannot be replayed without inventing them.
+        if (rec.inputs.size() < 6)
+        {
+            throw std::runtime_error(
+                "TOTAL_SUM_ACCUM: phase snapshot predates the valid-count "
+                "outputs; re-record the graph with this NNTile version");
+        }
         total_sum_accum(
             attr_scalar(a, "alpha", 1),
             rec.in_at(0),
             rec.in_at(1),
             rec.in_at(2),
-            rec.ensure(rec.inputs.size() > 3
-                ? rec.inputs[3]
-                : rec.out_id(0)),
-            attr_index(a, "ignore_index", -1));
+            rec.ensure(rec.inputs[3]),
+            attr_index(a, "ignore_index", -1),
+            rec.ensure(rec.inputs[4]),
+            rec.ensure(rec.inputs[5]),
+            attr_bool(a, "mean", false));
         return;
     }
     if (name == "NORM")
@@ -1231,54 +1210,6 @@ void record_phase_op(
             attr_int(a, "redux", 0));
         return;
     }
-    if (name == "CONV2D_INPLACE")
-    {
-        conv2d_inplace(
-            attr_scalar(a, "alpha", 1),
-            rec.in_at(0),
-            rec.in_at(1),
-            attr_scalar(a, "beta", 0),
-            rec.ensure(
-                rec.inputs.size() > 2
-                    ? rec.inputs[2]
-                    : rec.out_id(0)),
-            attr_index2(a, "padding", {0, 0}),
-            attr_index2(a, "stride", {1, 1}),
-            attr_index2(a, "dilation", {1, 1}));
-        return;
-    }
-    if (name == "CONV2D_BWD_INPUT_INPLACE")
-    {
-        conv2d_bwd_input_inplace(
-            attr_scalar(a, "alpha", 1),
-            rec.in_at(0),
-            rec.in_at(1),
-            attr_scalar(a, "beta", 0),
-            rec.ensure(
-                rec.inputs.size() > 2
-                    ? rec.inputs[2]
-                    : rec.out_id(0)),
-            attr_index2(a, "padding", {0, 0}),
-            attr_index2(a, "stride", {1, 1}),
-            attr_index2(a, "dilation", {1, 1}));
-        return;
-    }
-    if (name == "CONV2D_BWD_WEIGHT_INPLACE")
-    {
-        conv2d_bwd_weight_inplace(
-            attr_scalar(a, "alpha", 1),
-            rec.in_at(0),
-            rec.in_at(1),
-            attr_scalar(a, "beta", 0),
-            rec.ensure(
-                rec.inputs.size() > 2
-                    ? rec.inputs[2]
-                    : rec.out_id(0)),
-            attr_index2(a, "padding", {0, 0}),
-            attr_index2(a, "stride", {1, 1}),
-            attr_index2(a, "dilation", {1, 1}));
-        return;
-    }
     if (name == "ROPE")
     {
         if (rec.has_out(0))
@@ -1396,153 +1327,6 @@ void record_phase_op(
             attr_scalar(a, "stddev", 1));
         return;
     }
-    if (name == "LOG_SCALAR")
-    {
-        log_scalar(attr_string(a, "name", ""), rec.in_at(0));
-        return;
-    }
-#ifdef NNTILE_USE_FLASH_SDPA
-    if (name == "FLASH_SDPA_FWD_CUDNN")
-    {
-        flash_sdpa_fwd_cudnn(
-            rec.in_at(0),
-            rec.in_at(1),
-            rec.in_at(2),
-            rec.ensure(rec.inputs.size() > 3
-                ? rec.inputs[3]
-                : rec.out_id(0)),
-            rec.in_at(rec.inputs.size() > 4 ? 4 : 3),
-            rec.ensure_out(rec.outputs.size() > 1 ? 1 : 0));
-        return;
-    }
-    if (name == "FLASH_SDPA_BWD_CUDNN")
-    {
-        flash_sdpa_bwd_cudnn(
-            rec.in_at(0),
-            rec.in_at(1),
-            rec.in_at(2),
-            rec.in_at(3),
-            rec.in_at(4),
-            rec.in_at(5),
-            rec.in_at(6),
-            rec.ensure(rec.inputs.size() > 7
-                ? rec.inputs[7]
-                : rec.out_id(0)),
-            rec.ensure(rec.inputs.size() > 8
-                ? rec.inputs[8]
-                : rec.out_id(1)),
-            rec.ensure(rec.inputs.size() > 9
-                ? rec.inputs[9]
-                : rec.out_id(2)));
-        return;
-    }
-#else
-    if (name == "FLASH_SDPA_FWD_CUDNN" ||
-        name == "FLASH_SDPA_BWD_CUDNN")
-    {
-        throw_unknown_op(name);
-    }
-#endif
-#ifdef NNTILE_TORCH_NATIVE_OPS
-    if (name == "TORCH_UNARY" || name == "TORCH_BINARY" ||
-        name == "TORCH_TERNARY")
-    {
-        using nntile::starpu::TorchKind;
-        auto const kind = static_cast<TorchKind>(attr_int(a, "kind", 0));
-        if (name == "TORCH_UNARY")
-        {
-            std::vector<Index> shape = rec.in_at(0)->shape();
-            auto spec = specs.find(rec.out_id(0));
-            if (spec != specs.end() && !spec->second.shape.empty())
-            {
-                shape = spec->second.shape;
-            }
-            auto const extra = decode_torch_dispatch_attrs(a);
-            if (rec.has_out(0))
-            {
-                torch_unary(
-                    kind,
-                    rec.in_at(0),
-                    rec.need(rec.outputs[0]),
-                    extra);
-            }
-            else
-            {
-                rec.set_out(
-                    0,
-                    torch_unary(kind, rec.in_at(0), shape, extra));
-            }
-            return;
-        }
-        if (name == "TORCH_BINARY")
-        {
-            std::vector<Index> shape = rec.in_at(0)->shape();
-            auto spec = specs.find(rec.out_id(0));
-            if (spec != specs.end() && !spec->second.shape.empty())
-            {
-                shape = spec->second.shape;
-            }
-            auto const extra = decode_torch_dispatch_attrs(a);
-            if (rec.has_out(0))
-            {
-                torch_binary(
-                    kind,
-                    rec.in_at(0),
-                    rec.in_at(1),
-                    rec.need(rec.outputs[0]),
-                    extra);
-            }
-            else
-            {
-                rec.set_out(
-                    0,
-                    torch_binary(
-                        kind,
-                        rec.in_at(0),
-                        rec.in_at(1),
-                        shape,
-                        extra));
-            }
-            return;
-        }
-        std::vector<Index> shape = rec.in_at(0)->shape();
-        auto spec = specs.find(rec.out_id(0));
-        if (spec != specs.end() && !spec->second.shape.empty())
-        {
-            shape = spec->second.shape;
-        }
-        auto const extra = decode_torch_dispatch_attrs(a);
-        if (rec.has_out(0))
-        {
-            torch_ternary(
-                kind,
-                rec.in_at(0),
-                rec.in_at(1),
-                rec.in_at(2),
-                rec.need(rec.outputs[0]),
-                extra);
-        }
-        else
-        {
-            rec.set_out(
-                0,
-                torch_ternary(
-                    kind,
-                    rec.in_at(0),
-                    rec.in_at(1),
-                    rec.in_at(2),
-                    shape,
-                    extra));
-        }
-        return;
-    }
-#else
-    if (name == "TORCH_UNARY" || name == "TORCH_BINARY" ||
-        name == "TORCH_TERNARY")
-    {
-        throw_unknown_op(name);
-    }
-#endif
     throw_unknown_op(name);
 }
 

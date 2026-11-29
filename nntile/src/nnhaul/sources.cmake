@@ -1,9 +1,19 @@
+# @copyright (c) 2022-present Skolkovo Institute of Science and Technology
+#                              (Skoltech), Russia. All rights reserved.
+#                 2023-present Artificial Intelligence Research Institute
+#                              (AIRI), Russia. All rights reserved.
+#
+# NNTile is software framework for fast training of big neural networks on
+# distributed-memory heterogeneous systems with GPU acceleration.
+#
+# @file nntile/src/nnhaul/sources.cmake
+# NNTile 2.0 file.
+#
+# @version 2.0.0
+
 set(NNHAUL_CODELET_SRC
     "nnhaul/sync_defer.cc"
     "nnhaul/chunk_gate.cc"
-    "nnhaul/accumulate.cc"
-    "nnhaul/accumulate_hypot.cc"
-    "nnhaul/accumulate_maxsumexp.cc"
     "nnhaul/adam_step.cc"
     "nnhaul/adamw_step.cc"
     "nnhaul/add.cc"
@@ -13,9 +23,6 @@ set(NNHAUL_CODELET_SRC
     "nnhaul/add_slice.cc"
     "nnhaul/add_slice_inplace.cc"
     "nnhaul/clear.cc"
-    "nnhaul/conv2d_bwd_input_inplace.cc"
-    "nnhaul/conv2d_bwd_weight_inplace.cc"
-    "nnhaul/conv2d_inplace.cc"
     "nnhaul/copy.cc"
     "nnhaul/embedding.cc"
     "nnhaul/embedding_backward.cc"
@@ -30,8 +37,6 @@ set(NNHAUL_CODELET_SRC
     "nnhaul/hypot.cc"
     "nnhaul/hypot_inplace.cc"
     "nnhaul/hypot_scalar_inverse.cc"
-    "nnhaul/isfinite.cc"
-    "nnhaul/log_scalar.cc"
     "nnhaul/logsumexp.cc"
     "nnhaul/mask_scalar.cc"
     "nnhaul/maxsumexp.cc"
@@ -45,7 +50,6 @@ set(NNHAUL_CODELET_SRC
     "nnhaul/norm_fiber_inplace.cc"
     "nnhaul/norm_slice.cc"
     "nnhaul/norm_slice_inplace.cc"
-    "nnhaul/pow.cc"
     "nnhaul/randn.cc"
     "nnhaul/relu.cc"
     "nnhaul/relu_backward.cc"
@@ -62,8 +66,6 @@ set(NNHAUL_CODELET_SRC
     "nnhaul/silu_inplace.cc"
     "nnhaul/softmax.cc"
     "nnhaul/softmax_inplace.cc"
-    "nnhaul/sqrt.cc"
-    "nnhaul/sqrt_inplace.cc"
     "nnhaul/stage.cc"
     "nnhaul/subcopy.cc"
     "nnhaul/subtract_indexed_outputs.cc"

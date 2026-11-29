@@ -4,44 +4,25 @@
 #                              (AIRI), Russia. All rights reserved.
 #
 # NNTile is software framework for fast training of big neural networks on
-# distributed-memory heterogeneous systems based on StarPU runtime system.
+# distributed-memory heterogeneous systems with GPU acceleration.
 #
 # @file tests/kernel/CMakeLists.txt
 # Tests for nntile::kernel functions
 #
-# @version 1.1.0
+# @version 2.0.0
 
 # All unit tests without arguments to test executable
 set(TESTS
-    "conv2d_bwd_input_inplace"
-    "conv2d_bwd_weight_inplace"
-    "conv2d_inplace"
     "mask_scalar"
     "norm_fiber_inplace"
     "randn"
     "rope"
     "rope_backward"
-    "scale_inplace"
     "softmax_inplace"
-    "sqrt_inplace"
     "subcopy"
-    "subtract_indexed_outputs"
     "sum_slice"
-    "sumprod_fiber"
     "sumprod_slice"
-    "total_sum_accum"
     "transpose"
-)
-
-# Describe all tests that are not yet implemented
-set(TESTS_NOT_IMPLEMENTED
-    "conv2d_bwd_input_inplace"
-    "conv2d_bwd_weight_inplace"
-    "conv2d_inplace"
-    "scale_inplace"
-    "subtract_indexed_outputs"
-    "sumprod_fiber"
-    "total_sum_accum"
 )
 
 # Setup a target for coverage of kernels
@@ -52,11 +33,9 @@ if(BUILD_COVERAGE)
         GENHTML_ARGS --prefix ${PROJECT_SOURCE_DIR})
 endif()
 
+
 foreach(test IN LISTS TESTS)
     set(labels core)
-    if(test IN_LIST TESTS_NOT_IMPLEMENTED)
-        set(labels "NotImplemented core")
-    endif()
     add_test_set(TARGET_NAME tests_kernel_${test}
         EXEC_NAME test_${test}
         SOURCES ${test}.cc
@@ -69,9 +48,7 @@ foreach(test IN LISTS TESTS)
 endforeach()
 
 set(TESTS_CATCH2
-    "accumulate_attn_output"
     "add"
-    "accumulate_maxsumexp"
     "add_fiber"
     "add_fiber_inplace"
     "scale_fiber"
@@ -99,7 +76,6 @@ set(TESTS_CATCH2
     "norm_fiber"
     "norm_slice_inplace"
     "norm_slice"
-    "pow"
     "multiply_fiber_inplace"
     "multiply_fiber"
     "multiply_inplace"
@@ -109,29 +85,22 @@ set(TESTS_CATCH2
     "relu_backward"
     "relu"
     "scale"
+    "scale_inplace"
     "scale_slice"
     "silu_backward"
     "silu"
     "silu_inplace"
     "softmax"
-    "sqrt"
+    "subtract_indexed_outputs"
     "sum"
     "sum_fiber"
+    "sumprod_fiber"
+    "total_sum_accum"
 )
 
-# CUDA-only tests (only added when CUDA is available)
-if(NNTILE_USE_CUDA AND NNTILE_USE_FLASH_SDPA)
-    list(APPEND TESTS_CATCH2
-        "flash_sdpa_fwd_cudnn"
-        "flash_sdpa_bwd_cudnn"
-    )
-endif()
 
 foreach(test IN LISTS TESTS_CATCH2)
     set(labels core)
-    if(test IN_LIST TESTS_NOT_IMPLEMENTED)
-        set(labels "NotImplemented core")
-    endif()
     if(test STREQUAL "add")
         set(labels "${labels} smoke")
     endif()
@@ -148,3 +117,51 @@ foreach(test IN LISTS TESTS_CATCH2)
         LABELS ${labels}
     )
 endforeach()
+
+# Chunked-versus-contiguous A/B. Backend-agnostic: the chunked entry points
+# compile in both products, so this runs under NNHaul and under NNHaul with
+# CUDA. Not a Catch2 test, so it needs no fixture framework.
+if(NNTILE_USE_CUDA)
+    add_test_set(TARGET_NAME tests_kernel_chunked_ab
+        SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/chunked_ab.cc
+        LINK_LIBRARIES
+            nntile::nntile
+            CUDA::cudart
+        LABELS "SUBSYSTEM_KERNEL;NNHAUL"
+    )
+endif()
+
+# The same A/B for the chunked entry points that the small wrapper tests
+# never reach with more than one chunk: unary, in-place, reduction,
+# per-fiber max and softmax, all over 10 class pieces plus a tail.
+if(NNTILE_USE_CUDA)
+    add_test_set(TARGET_NAME tests_kernel_chunked_ops
+        SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/chunked_ops.cc
+        LINK_LIBRARIES
+            nntile::nntile
+            CUDA::cudart
+        LABELS "SUBSYSTEM_KERNEL;NNHAUL"
+    )
+endif()
+
+# The probe that the suite's chunk-class environment actually reached the
+# kernel-side class. A 1 MiB suite leg is meaningless without it.
+if(NNTILE_USE_CUDA)
+    add_test_set(TARGET_NAME tests_kernel_chunk_class_probe
+        SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/chunk_class_probe.cc
+        LINK_LIBRARIES
+            nntile::nntile
+            CUDA::cudart
+        LABELS "SUBSYSTEM_KERNEL;NNHAUL"
+    )
+endif()
+
+# Manual benchmark: one-launch chunked GeLU vs one contiguous launch per
+# chunk. Not registered with ctest; run by hand on a GPU.
+if(NNTILE_USE_CUDA)
+    add_executable(gelu_chunk_benchmark
+        ${CMAKE_CURRENT_SOURCE_DIR}/gelu_chunk_benchmark.cc)
+    target_link_libraries(gelu_chunk_benchmark PRIVATE
+        nntile::nntile
+        CUDA::cudart)
+endif()

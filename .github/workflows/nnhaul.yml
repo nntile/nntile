@@ -1,0 +1,196 @@
+# @copyright (c) 2026-present Skolkovo Institute of Science and Technology
+#                              (Skoltech), Russia. All rights reserved.
+#
+# @file .github/workflows/nnhaul.yml
+# NNTile 2.0 GPU gate. The jobs run INSIDE the published sandbox image via
+# GitHub container jobs, so the runner only needs Docker with the NVIDIA
+# default runtime; CUDA, cuDNN-free toolkit, PyTorch and transformers are
+# already in the image.
+#
+# The image is rebuilt by docker-sandbox.yml when its Dockerfile changes;
+# jobs use the branch tag. GPU work is deliberately NOT triggered by
+# pull_request: nntile/nntile is public and the runner group is shared with
+# private projects, so a fork PR could add a workflow that requests the
+# group. GPU runs only on pushes to product branches and workflow_dispatch.
+#
+# @version 2.0.0
+
+name: NNTile 2.0 GPU
+
+on:
+  push:
+    branches: [main, nntile-2.0]
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Run even when this push changed the sandbox Dockerfile
+        type: boolean
+        default: false
+  # Weekly, just after docker-sandbox.yml rebuilds the image, so base-image
+  # drift is exercised even without a code push.
+  schedule:
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: nntile-2.0-gpu-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preflight:
+    name: Dockerfile change check
+    runs-on: ubuntu-24.04
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: check
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          FORCE: ${{ inputs.force }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          run=true
+          if [ "${EVENT}" = "push" ] && [ "${FORCE}" != "true" ]; then
+            # Two-dot BEFORE..AFTER, matching docker-sandbox.yml's paths
+            # filter. A new branch or an unreachable old tip keeps run=true
+            # (never silently skip).
+            if [ -n "${BEFORE}" ] && ! printf '%s' "${BEFORE}" \
+                | grep -q '^0*$'; then
+              git fetch --no-tags --depth=1 origin "${BEFORE}" >/dev/null 2>&1 \
+                || true
+              if git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+                if git diff --name-only "${BEFORE}" "${AFTER}" \
+                    | grep -qx Dockerfile; then
+                  # docker-sandbox.yml will publish the new image and
+                  # dispatch this workflow with force=true afterwards.
+                  run=false
+                fi
+              fi
+            fi
+          fi
+          echo "run=${run}" >> "${GITHUB_OUTPUT}"
+
+  gpu:
+    name: NNTile 2.0 GPU
+    needs: preflight
+    if: needs.preflight.outputs.run == 'true'
+    runs-on:
+      group: cheems
+    container:
+      image: ghcr.io/nntile/nntile-sandbox:${{ github.ref_name }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      # The Cheems runners execute as uid 2004; container jobs mount /__w
+      # with that owner, so the container user must match it.
+      options: >-
+        --pull=always
+        --user 2004:2004
+        --read-only
+        --tmpfs /tmp:rw,exec,nosuid,nodev,size=24g
+        --cap-drop=ALL
+        --security-opt=no-new-privileges
+    env:
+      HOME: /tmp
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # One configure and one build for every consumer below: the C++ suites,
+      # the libtorch bridge, and the pip wheel share the same nntile/NNHaul
+      # objects. Chunk class is a runtime variable, so both classes reuse
+      # these binaries.
+      - name: image matches this Dockerfile
+        run: |
+          set -eu
+          expected=$(sha256sum Dockerfile | cut -d' ' -f1)
+          actual=$(cat /etc/nntile-dockerfile-sha)
+          if [ "${actual}" != "${expected}" ]; then
+            echo "::error::sandbox image was built from a different Dockerfile (image ${actual}, tree ${expected}); wait for docker-sandbox.yml and rerun"
+            exit 1
+          fi
+
+      - name: configure and build
+        run: |
+          set -eu
+          TORCH_PREFIX=$(python3 -c "import torch; print(torch.utils.cmake_prefix_path)")
+          NVRTC=$(ls /opt/venv/lib/python*/site-packages/nvidia/cuda_nvrtc/lib/libnvrtc.so.12)
+          cmake -S . -B build -GNinja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DBUILD_LIBTORCH_NNTILE=OFF \
+            -DBUILD_TESTING=ON \
+            -DNNHAUL_BUILD_TESTS=ON \
+            -DCMAKE_PREFIX_PATH="/opt/deps;$TORCH_PREFIX" \
+            -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc \
+            -DCUDA_nvrtc_LIBRARY="$NVRTC" \
+            -DPython3_EXECUTABLE="$(command -v python3)" \
+            -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build -j8
+
+      - name: C++ suites at 1 MiB
+        run: |
+          set -eu
+          # 1 MiB forces every non-trivial tile to be multi-chunk; this is the
+          # CI gate. The suite remains runnable at other classes locally.
+          NNHAUL_CHUNK_SIZE_MB=1 sh tools/run_chunked_suite.sh build
+
+      - name: torch_nntile product
+        shell: bash
+        run: |
+          set -eu
+          # Install the wheel into a target directory instead of a nested
+          # venv: /opt/venv already provides torch, and a venv created from
+          # /opt/venv/bin/python would resolve its base to the managed
+          # interpreter, hiding torch's site-packages.
+          python3 -m pip install --no-deps --target /tmp/testenv \
+            build/wheelhouse/torch_nntile-*.whl
+          PYTHONPATH=/tmp/testenv python3 torch_nntile/tools/smoke_test_wheel.py
+          set +e
+          (cd torch_nntile && NNTILE_ENABLE_LOCAL_COMPILER=1 PYTHONPATH=/tmp/testenv \
+            NNHAUL_CHUNK_SIZE_MB=1 python3 -m pytest -q -rs -p no:cacheprovider tests) \
+            | tee /tmp/pytest.log
+          pytest_rc=${PIPESTATUS[0]}
+          set -e
+          if [ "${pytest_rc}" -ne 0 ]; then
+            exit "${pytest_rc}"
+          fi
+          # The product build must run every selected test: a skip here means
+          # a core dependency or kernel family silently disappeared.
+          if grep -q "SKIPPED" /tmp/pytest.log; then
+            echo "::error::product pytest run contains skipped tests (see -rs output above)"
+            exit 1
+          fi
+          cd /tmp
+          start=$(date +%s)
+          NNTILE_ENABLE_LOCAL_COMPILER=1 PYTHONPATH=/tmp/testenv python3 \
+            "$GITHUB_WORKSPACE/torch_nntile/examples/train_gpt2.py" train \
+            --config "$GITHUB_WORKSPACE/torch_nntile/examples/gpt2_hf_tiny_config.json" \
+            --seed 0 --seq-len 32 --batch-size 2 --max-sequences 4 \
+            --epochs 1 --no-save-checkpoint --output-dir /tmp/gpt2-smoke \
+            --ncuda 1 --pipelined-issue > /tmp/gpt2-smoke.log 2>&1
+          elapsed=$(( $(date +%s) - start ))
+          cat /tmp/gpt2-smoke.log
+          echo "GPT-2 smoke wall time: ${elapsed}s"
+          grep -q "final loss=" /tmp/gpt2-smoke.log
+          if grep -qiE "final loss=(nan|inf)" /tmp/gpt2-smoke.log; then
+            echo "GPT-2 smoke produced a non-finite loss" >&2
+            exit 1
+          fi
+          # Coarse regression budget: the tiny run takes ~10-15 s on the
+          # Cheems runner. 180 s catches order-of-magnitude slowdowns
+          # without failing on ordinary machine noise.
+          if [ "${elapsed}" -gt 180 ]; then
+            echo "GPT-2 smoke regression: ${elapsed}s > 180s" >&2
+            exit 1
+          fi

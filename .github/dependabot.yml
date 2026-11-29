@@ -1,0 +1,24 @@
+# @copyright (c) 2026-present Skolkovo Institute of Science and Technology
+#                              (Skoltech), Russia. All rights reserved.
+#
+# @file .github/dependabot.yml
+# Keep action pins and the sandbox base image current (Python pins live
+# in Dockerfile/pyproject and are updated with the image).
+# GitHub Actions are pinned to commit SHAs; this updates those pins.
+#
+# @version 2.0.0
+
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly

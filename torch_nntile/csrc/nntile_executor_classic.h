@@ -3,6 +3,7 @@
  *
  * @file torch_nntile/csrc/nntile_executor_classic.h
  * Classic nntile::kernel TensorGraph executor (torch_nntile.nn path).
+ * @version 2.0.0
  */
 
 #pragma once
@@ -171,7 +172,9 @@ void classic_tensor_cross_entropy_forward_fp32(
     std::int64_t ignore_index,
     bool mean_reduction,
     at::Tensor &loss,
-    at::Tensor &maxsumexp);
+    at::Tensor &maxsumexp,
+    at::Tensor &count,
+    at::Tensor &inv_count);
 
 void classic_tensor_cross_entropy_backward_fp32(
     const at::Tensor &logits,
@@ -180,8 +183,8 @@ void classic_tensor_cross_entropy_backward_fp32(
     const at::Tensor &maxsumexp,
     at::Tensor &grad_row,
     at::Tensor &grad_logits,
-    std::int64_t ignore_index,
-    bool mean_reduction);
+    const at::Tensor &inv_count,
+    std::int64_t ignore_index);
 
 void classic_tensor_sgd_step_fp32(
     int64_t num_iter,

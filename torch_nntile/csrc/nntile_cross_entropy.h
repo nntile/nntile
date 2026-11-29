@@ -2,6 +2,7 @@
  *                              (Skoltech), Russia. All rights reserved.
  *
  * @file torch_nntile/csrc/nntile_cross_entropy.h
+ * @version 2.0.0
  */
 
 #pragma once
@@ -13,8 +14,8 @@
 namespace torch_nntile
 {
 
-//! Returns (loss, maxsumexp) so backward can reuse maxsumexp.
-std::tuple<at::Tensor, at::Tensor> cross_entropy_forward(
+//! Returns (loss, maxsumexp, inv_count) for backward.
+std::tuple<at::Tensor, at::Tensor, at::Tensor> cross_entropy_forward(
     const at::Tensor &logits,
     const at::Tensor &target,
     int64_t reduction,
@@ -25,7 +26,7 @@ at::Tensor cross_entropy_backward(
     const at::Tensor &target,
     const at::Tensor &grad_output,
     const at::Tensor &maxsumexp,
-    int64_t reduction,
+    const at::Tensor &inv_count,
     int64_t ignore_index);
 
 } // namespace torch_nntile

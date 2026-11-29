@@ -2,6 +2,7 @@
  *                              (Skoltech), Russia. All rights reserved.
  *
  * @file torch_nntile/csrc/nntile_executor.cpp
+ * @version 2.0.0
  */
 
 #include "nntile_executor.h"
@@ -14,6 +15,7 @@
 
 #include <nntile/defs.h>
 
+#include <ATen/ATen.h>
 #include <ATen/Tensor.h>
 #include <ATen/ops/arange.h>
 #include <ATen/ops/le.h>
@@ -87,6 +89,7 @@
 
 namespace torch_nntile
 {
+
 
 namespace
 {
@@ -628,7 +631,7 @@ void classic_tensor_relu_backward_fp32(
         nntile::DataType::FP32,
         mark_as_input_for_operand(dx));
 
-    // alpha=1, beta=0: overwrite dx (STARPU_W), no separate clear().
+    // alpha=1, beta=0: overwrite dx (ACCESS_W), no separate clear().
     nntile::tensor::relu_backward(
         nntile::Scalar{1.0}, x_node, dy_node, nntile::Scalar{0.0}, dx_node);
     register_data_node(dx, dx_node);
@@ -688,7 +691,7 @@ void classic_tensor_silu_backward_fp32(
         nntile::DataType::FP32,
         mark_as_input_for_operand(dx));
 
-    // alpha=1, beta=0: overwrite dx (STARPU_W), no separate clear().
+    // alpha=1, beta=0: overwrite dx (ACCESS_W), no separate clear().
     nntile::tensor::silu_backward(
         nntile::Scalar{1.0}, x_node, dy_node, nntile::Scalar{0.0}, dx_node);
     register_data_node(dx, dx_node);
@@ -767,7 +770,7 @@ void classic_tensor_gelu_backward_fp32(
         nntile::DataType::FP32,
         mark_as_input_for_operand(dx));
 
-    // alpha=1, beta=0: overwrite dx (STARPU_W), no separate clear().
+    // alpha=1, beta=0: overwrite dx (ACCESS_W), no separate clear().
     if (approximate_tanh)
     {
         nntile::tensor::gelutanh_backward(
@@ -921,7 +924,7 @@ void classic_tensor_linear_grad_bias_fp32(
         {out_features},
         nntile::DataType::FP32,
         mark_as_input_for_operand(grad_bias));
-    // beta=0: overwrite grad_bias (STARPU_W), no separate clear().
+    // beta=0: overwrite grad_bias (ACCESS_W), no separate clear().
     nntile::tensor::sum_fiber(
         grad_out_node,
         grad_bias_node,
@@ -1000,7 +1003,7 @@ void classic_tensor_sum_fiber_fp32(
         dst_graph,
         nntile::DataType::FP32,
         mark_as_input_for_operand(dst));
-    // beta=0: overwrite dst (STARPU_W), no separate clear().
+    // beta=0: overwrite dst (ACCESS_W), no separate clear().
     nntile::tensor::sum_fiber(
         src_node,
         dst_node,
@@ -1040,26 +1043,6 @@ nntile::Index class_graph_axis(c10::IntArrayRef pytorch_logits_shape)
     return static_cast<nntile::Index>(pytorch_logits_shape.size()) - 1;
 }
 
-float cross_entropy_scale(
-    c10::IntArrayRef labels_shape,
-    bool mean_reduction)
-{
-    if (!mean_reduction)
-    {
-        return 1.0f;
-    }
-    nntile::Index total = 1;
-    for (const auto dim : labels_shape)
-    {
-        total *= static_cast<nntile::Index>(dim);
-    }
-    if (total <= 0)
-    {
-        total = 1;
-    }
-    return 1.0f / static_cast<float>(total);
-}
-
 } // namespace
 
 void classic_tensor_cross_entropy_forward_fp32(
@@ -1068,7 +1051,9 @@ void classic_tensor_cross_entropy_forward_fp32(
     std::int64_t ignore_index,
     bool mean_reduction,
     at::Tensor &loss,
-    at::Tensor &maxsumexp)
+    at::Tensor &maxsumexp,
+    at::Tensor &count,
+    at::Tensor &inv_count)
 {
     const std::vector<nntile::Index> logits_graph =
         pytorch_shape_to_graph(logits.sizes());
@@ -1077,8 +1062,6 @@ void classic_tensor_cross_entropy_forward_fp32(
     const nntile::Index class_axis = class_graph_axis(logits.sizes());
     const std::vector<nntile::Index> maxsumexp_graph =
         maxsumexp_graph_shape(logits_graph, class_axis);
-    const float scale = cross_entropy_scale(labels.sizes(), mean_reduction);
-
     auto *logits_node = get_or_create_data_node(
         logits,
         logits_graph,
@@ -1099,12 +1082,22 @@ void classic_tensor_cross_entropy_forward_fp32(
         maxsumexp_graph,
         nntile::DataType::FP32,
         false);
+    auto *count_node = get_or_create_data_node(
+        count,
+        {},
+        nntile::DataType::INT64,
+        false);
+    auto *inv_count_node = get_or_create_data_node(
+        inv_count,
+        {},
+        nntile::DataType::FP32,
+        false);
 
     auto &graph = *logits_node->graph();
     auto *logsumexp_node =
         graph.emplace_data(labels_graph, nntile::DataType::FP32)->set_name("logsumexp");
 
-    // beta=0: overwrite maxsumexp (STARPU_W), no separate clear().
+    // beta=0: overwrite maxsumexp (ACCESS_W), no separate clear().
     nntile::tensor::maxsumexp(
         logits_node,
         maxsumexp_node,
@@ -1113,16 +1106,24 @@ void classic_tensor_cross_entropy_forward_fp32(
         kRedux);
     nntile::tensor::logsumexp(maxsumexp_node, logsumexp_node);
     nntile::tensor::clear(loss_node);
+    nntile::tensor::clear(count_node);
+    nntile::tensor::clear(inv_count_node);
+    // The count of valid labels comes from the same pass; total_sum_accum
+    // divides the sum by it when mean_reduction is set.
     nntile::tensor::total_sum_accum(
-        static_cast<nntile::Scalar>(scale),
+        static_cast<nntile::Scalar>(1.0),
         logsumexp_node,
         logits_node,
         labels_node,
         loss_node,
-        static_cast<nntile::Index>(ignore_index));
+        static_cast<nntile::Index>(ignore_index),
+        count_node,
+        inv_count_node,
+        mean_reduction);
 
     register_data_node(loss, loss_node);
     register_data_node(maxsumexp, maxsumexp_node);
+    register_data_node(inv_count, inv_count_node);
 }
 
 void classic_tensor_cross_entropy_backward_fp32(
@@ -1132,16 +1133,14 @@ void classic_tensor_cross_entropy_backward_fp32(
     const at::Tensor &maxsumexp,
     at::Tensor &grad_row,
     at::Tensor &grad_logits,
-    std::int64_t ignore_index,
-    bool mean_reduction)
+    const at::Tensor &inv_count,
+    std::int64_t ignore_index)
 {
     const std::vector<nntile::Index> logits_graph =
         pytorch_shape_to_graph(logits.sizes());
     const std::vector<nntile::Index> labels_graph =
         pytorch_shape_to_graph(labels.sizes());
     const nntile::Index class_axis = class_graph_axis(logits.sizes());
-    const float ce_scale = cross_entropy_scale(labels.sizes(), mean_reduction);
-
     auto *logits_node = get_or_create_data_node(
         logits,
         logits_graph,
@@ -1177,63 +1176,64 @@ void classic_tensor_cross_entropy_backward_fp32(
         logits_graph,
         nntile::DataType::FP32,
         false);
+    auto *inv_count_node = get_or_create_data_node(
+        inv_count,
+        {},
+        nntile::DataType::FP32,
+        false);
 
-    // Unit / constant scalar grad_output: fold into softmax/subtract scale and
-    // skip broadcast + multiply_slice (autograd ones_like path).
-    const bool fold_constant_grad = grad_output_node->has_constant_value();
-    const float grad_scale = fold_constant_grad
-        ? static_cast<float>(grad_output_node->constant_value())
-        : 1.0f;
-    const float effective_scale = ce_scale * grad_scale;
+    // grad = (grad_output / count) * (softmax - onehot). The division is a
+    // device scalar (inv_count comes from forward), so it cannot be folded
+    // into the host-scalar alpha of softmax/subtract; combine the two
+    // scalars, then broadcast the result over every class row.
+    auto &graph = *logits_node->graph();
+    auto *grad_scale_node = nntile::tensor::multiply(
+        grad_output_node, inv_count_node, static_cast<nntile::Scalar>(1.0));
 
-    // softmax writes grad_logits with STARPU_W; no separate clear().
+    // softmax writes grad_logits with ACCESS_W; no separate clear().
     nntile::tensor::softmax(
         maxsumexp_node,
         logits_node,
         grad_logits_node,
-        static_cast<nntile::Scalar>(effective_scale),
+        static_cast<nntile::Scalar>(1.0),
         class_axis);
     nntile::tensor::subtract_indexed_outputs(
-        static_cast<nntile::Scalar>(effective_scale),
+        static_cast<nntile::Scalar>(1.0),
         labels_node,
         grad_logits_node,
         static_cast<nntile::Index>(ignore_index));
 
-    if (!fold_constant_grad)
+    auto *grad_row_node = get_or_create_data_node(
+        grad_row,
+        labels_graph,
+        nntile::DataType::FP32,
+        false);
+    nntile::TensorGraph::TensorNode *src_node = grad_scale_node;
+    for (std::size_t dim = 0; dim < labels_graph.size(); ++dim)
     {
-        auto *grad_row_node = get_or_create_data_node(
-            grad_row,
-            labels_graph,
-            nntile::DataType::FP32,
-            false);
-        auto &graph = *logits_node->graph();
-        nntile::TensorGraph::TensorNode *src_node = grad_output_node;
-        for (std::size_t dim = 0; dim < labels_graph.size(); ++dim)
+        nntile::TensorGraph::TensorNode *dst_node = grad_row_node;
+        if (dim + 1 < labels_graph.size())
         {
-            nntile::TensorGraph::TensorNode *dst_node = grad_row_node;
-            if (dim + 1 < labels_graph.size())
-            {
-                std::vector<nntile::Index> dst_shape(
-                    labels_graph.begin(),
-                    labels_graph.begin() +
-                        static_cast<std::ptrdiff_t>(dim) + 1);
-                dst_node = graph.emplace_data(dst_shape, nntile::DataType::FP32)
-                               ->set_name("grad_output_broadcast");
-            }
-            nntile::tensor::scale_slice(
-                static_cast<nntile::Scalar>(1.0),
-                src_node,
-                dst_node,
-                static_cast<nntile::Index>(dim));
-            src_node = dst_node;
+            std::vector<nntile::Index> dst_shape(
+                labels_graph.begin(),
+                labels_graph.begin() +
+                    static_cast<std::ptrdiff_t>(dim) + 1);
+            dst_node = graph.emplace_data(dst_shape, nntile::DataType::FP32)
+                           ->set_name("grad_output_broadcast");
         }
-        nntile::tensor::multiply_slice(
+        nntile::tensor::scale_slice(
             static_cast<nntile::Scalar>(1.0),
-            grad_row_node,
-            grad_logits_node,
-            class_axis);
-        register_data_node(grad_row, grad_row_node);
+            src_node,
+            dst_node,
+            static_cast<nntile::Index>(dim));
+        src_node = dst_node;
     }
+    nntile::tensor::multiply_slice(
+        static_cast<nntile::Scalar>(1.0),
+        grad_row_node,
+        grad_logits_node,
+        class_axis);
+    register_data_node(grad_row, grad_row_node);
 
     register_data_node(grad_logits, grad_logits_node);
 }
@@ -1265,7 +1265,7 @@ void classic_tensor_softmax_fp32(
         graph.emplace_data(maxsumexp_graph, nntile::DataType::FP32)
             ->set_name("maxsumexp");
 
-    // beta=0: overwrite maxsumexp (STARPU_W), no separate clear().
+    // beta=0: overwrite maxsumexp (ACCESS_W), no separate clear().
     nntile::tensor::maxsumexp(
         src_node,
         maxsumexp_node,
@@ -1369,7 +1369,7 @@ void broadcast_slice_to_keepdim(
     nntile::TensorGraph::TensorNode *keepdim_node,
     nntile::Index axis)
 {
-    // scale_slice writes keepdim with STARPU_W; no separate clear().
+    // scale_slice writes keepdim with ACCESS_W; no separate clear().
     nntile::tensor::scale_slice(
         static_cast<nntile::Scalar>(1.0),
         slice_node,
@@ -1642,7 +1642,7 @@ void classic_tensor_layer_norm_backward_fp32(
             {norm_len},
             nntile::DataType::FP32,
             mark_as_input_for_operand(*grad_bias));
-        // beta=0: overwrite grad_bias (STARPU_W), no separate clear().
+        // beta=0: overwrite grad_bias (ACCESS_W), no separate clear().
         nntile::tensor::sum_fiber(
             grad_out_node,
             grad_bias_node,
@@ -1676,7 +1676,7 @@ void classic_tensor_layer_norm_backward_fp32(
             {norm_len},
             nntile::DataType::FP32,
             mark_as_input_for_operand(*grad_weight));
-        // beta=0: overwrite grad_weight (STARPU_W), no separate clear().
+        // beta=0: overwrite grad_weight (ACCESS_W), no separate clear().
         nntile::tensor::sumprod_fiber(
             grad_out_node,
             x_hat,
@@ -1881,7 +1881,7 @@ void classic_tensor_rms_norm_backward_fp32(
             {norm_len},
             nntile::DataType::FP32,
             mark_as_input_for_operand(*grad_weight));
-        // beta=0: overwrite grad_weight (STARPU_W), no separate clear().
+        // beta=0: overwrite grad_weight (ACCESS_W), no separate clear().
         nntile::tensor::sumprod_fiber(
             grad_out_node,
             normalized,
@@ -2059,7 +2059,7 @@ void classic_tensor_mse_loss_fp32(
 
     nntile::TensorGraph &graph = *x_node->graph();
     auto *norm_node = make_graph_tensor(graph, {}, "mse_norm");
-    // beta=0: overwrite norm (STARPU_W), no separate clear().
+    // beta=0: overwrite norm (ACCESS_W), no separate clear().
     nntile::tensor::norm(
         x_node,
         norm_node,
@@ -2212,7 +2212,7 @@ void classic_tensor_norm_fp32(
         nntile::DataType::FP32,
         mark_as_input_for_operand(out));
 
-    // beta=0: overwrite out (STARPU_W), no separate clear().
+    // beta=0: overwrite out (ACCESS_W), no separate clear().
     nntile::tensor::norm(
         x_node,
         out_node,
@@ -2251,7 +2251,7 @@ void classic_tensor_norm_slice_fp32(
         nntile::TensorGraph &graph = *x_node->graph();
         auto *reduced = make_graph_tensor(graph, reduced_graph, "norm_red");
         auto *base = make_graph_tensor(graph, reduced_graph, "norm_base");
-        // Dummy src2 for hypot(beta*src2, ...); still STARPU_R even when beta=0.
+        // Dummy src2 for hypot(beta*src2, ...); still ACCESS_R even when beta=0.
         nntile::tensor::clear(base);
         nntile::tensor::norm_slice(
             static_cast<nntile::Scalar>(1.0),
@@ -2273,7 +2273,7 @@ void classic_tensor_norm_slice_fp32(
             mark_as_input_for_operand(out));
         nntile::TensorGraph &graph = *x_node->graph();
         auto *base = make_graph_tensor(graph, reduced_graph, "norm_base");
-        // Dummy src2 for hypot(beta*src2, ...); still STARPU_R even when beta=0.
+        // Dummy src2 for hypot(beta*src2, ...); still ACCESS_R even when beta=0.
         nntile::tensor::clear(base);
         nntile::tensor::norm_slice(
             static_cast<nntile::Scalar>(1.0),
@@ -2447,7 +2447,7 @@ void classic_tensor_sum_dimlist_fp32(
                     mark_as_input_for_operand(out));
                 auto *reduced_node =
                     make_graph_tensor(graph, reduced, "sum_red");
-                // beta=0: overwrite reduced (STARPU_W), no separate clear().
+                // beta=0: overwrite reduced (ACCESS_W), no separate clear().
                 nntile::tensor::sum_slice(
                     cur_node,
                     reduced_node,
@@ -2468,7 +2468,7 @@ void classic_tensor_sum_dimlist_fp32(
                     reduced,
                     nntile::DataType::FP32,
                     mark_as_input_for_operand(out));
-                // beta=0: overwrite out (STARPU_W), no separate clear().
+                // beta=0: overwrite out (ACCESS_W), no separate clear().
                 nntile::tensor::sum_slice(
                     cur_node,
                     out_node,
@@ -2489,7 +2489,7 @@ void classic_tensor_sum_dimlist_fp32(
                 make_graph_tensor(graph, keepdim_shape, "sum_tmp");
             auto *reduced_node =
                 make_graph_tensor(graph, reduced, "sum_red");
-            // beta=0: overwrite reduced (STARPU_W), no separate clear().
+            // beta=0: overwrite reduced (ACCESS_W), no separate clear().
             nntile::tensor::sum_slice(
                 cur_node,
                 reduced_node,
@@ -2507,7 +2507,7 @@ void classic_tensor_sum_dimlist_fp32(
         }
 
         auto *next = make_graph_tensor(graph, reduced, "sum_tmp");
-        // beta=0: overwrite next (STARPU_W), no separate clear().
+        // beta=0: overwrite next (ACCESS_W), no separate clear().
         nntile::tensor::sum_slice(
             cur_node,
             next,
@@ -2877,7 +2877,7 @@ nntile::TensorRef compute_sdpa_attn(
         nntile::TensorRef maxsumexp = make_sdpa_temp_tensor(
             graph, maxsumexp_shape, "sdpa_maxsumexp");
         const nntile::Index attn_axis = q_ndim - 1;
-        // beta=0: overwrite maxsumexp (STARPU_W), no separate clear().
+        // beta=0: overwrite maxsumexp (ACCESS_W), no separate clear().
         nntile::tensor::maxsumexp(
             attn,
             maxsumexp,
@@ -3155,7 +3155,6 @@ void classic_tensor_sdpa_backward_fp32(
     register_grad_alias_for_host_copy(grad_v_alias, grad_v_node);
 }
 
-#ifndef NNTILE_TORCH_NATIVE_OPS
 
 namespace
 {
@@ -3181,13 +3180,13 @@ void classic_copy_same_shape(
     register_data_node(dst, out_node);
 }
 
-[[noreturn]] void torch_native_required(char const *op)
+[[noreturn]] void unsupported_classic_op(char const *op)
 {
     TORCH_CHECK(
         false,
-        "classic-only build (NNTILE_TORCH_NATIVE_OPS=OFF) has no ",
+        "torch_dispatch op ",
         op,
-        "; this path needs torch-native StarPU kernels");
+        " is not implemented by the classic nntile kernel stack");
 }
 
 } // namespace
@@ -3207,62 +3206,9 @@ void tensor_copy_i64(const at::Tensor &src, at::Tensor &dst)
     classic_copy_same_shape(src, dst, nntile::DataType::INT64);
 }
 
-void tensor_copy_into_view_fp32(
-    const at::Tensor &src,
-    at::Tensor &dst)
+void tensor_copy_bool(const at::Tensor &src, at::Tensor &dst)
 {
-    (void)src;
-    (void)dst;
-    torch_native_required("copy-into-view fp32");
-}
-
-void tensor_copy_into_view_i64(
-    const at::Tensor &src,
-    at::Tensor &dst)
-{
-    (void)src;
-    (void)dst;
-    torch_native_required("copy-into-view i64");
-}
-
-void tensor_fill_i64(at::Tensor &self, int64_t value)
-{
-    (void)self;
-    (void)value;
-    torch_native_required("fill i64");
-}
-
-void tensor_fill_bool(at::Tensor &self, bool value)
-{
-    (void)self;
-    (void)value;
-    torch_native_required("fill bool");
-}
-
-void tensor_arange_fp32(
-    at::Tensor &out,
-    float start,
-    float end,
-    float step)
-{
-    (void)out;
-    (void)start;
-    (void)end;
-    (void)step;
-    torch_native_required("arange fp32");
-}
-
-void tensor_arange_i64(
-    at::Tensor &out,
-    int64_t start,
-    int64_t end,
-    int64_t step)
-{
-    (void)out;
-    (void)start;
-    (void)end;
-    (void)step;
-    torch_native_required("arange i64");
+    classic_copy_same_shape(src, dst, nntile::DataType::BOOL);
 }
 
 void tensor_norm_fp32(const at::Tensor &x, at::Tensor &out)
@@ -3279,7 +3225,5 @@ void tensor_norm_slice_fp32(
     classic_tensor_norm_slice_fp32(x, out, axis, keepdim);
 }
 
-#endif // !NNTILE_TORCH_NATIVE_OPS
 
 } // namespace torch_nntile
-

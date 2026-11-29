@@ -1,0 +1,108 @@
+# @copyright (c) 2022-present Skolkovo Institute of Science and Technology
+#                              (Skoltech), Russia. All rights reserved.
+#                 2023-present Artificial Intelligence Research Institute
+#                              (AIRI), Russia. All rights reserved.
+#
+# NNTile is software framework for fast training of big neural networks on
+# distributed-memory heterogeneous systems with GPU acceleration.
+#
+# @file .github/workflows/docker-sandbox.yml
+# Build/publish the NNTile 2.0 sandbox image. The image is rebuilt only when
+# its Dockerfile (or this workflow) changes, on the product branches, and
+# weekly; CI jobs pull the branch tag instead of installing CUDA/torch.
+#
+# @version 2.0.0
+
+name: Sandbox image
+
+on:
+  push:
+    branches: [main, nntile-2.0]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - .github/workflows/docker-sandbox.yml
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - .github/workflows/docker-sandbox.yml
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: read
+  packages: write
+  actions: write
+
+concurrency:
+  group: sandbox-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ghcr.io/nntile/nntile-sandbox
+    # A pull_request from a product branch is the same commit that also
+    # triggers the push build above; skip the duplicate (the PR diff always
+    # touches Dockerfile relative to the release base, so the paths filter
+    # would otherwise match every push).
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository ||
+      (github.event.pull_request.head.ref != 'main' &&
+       github.event.pull_request.head.ref != 'nntile-2.0')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: dockerfile
+        name: Hash the Dockerfile
+        run: echo "sha=$(sha256sum Dockerfile | cut -d' ' -f1)" >> "${GITHUB_OUTPUT}"
+      - id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
+        with:
+          images: ghcr.io/nntile/nntile-sandbox
+          tags: |
+            type=sha
+            type=ref,event=branch
+            type=raw,value=latest,enable={{is_default_branch}}
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          target: sandbox
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=registry,ref=ghcr.io/nntile/nntile-sandbox:buildcache
+          # PRs do not log in to ghcr, so exporting the registry cache would
+          # fail (or silently drop caching). Only push builds export it.
+          cache-to: ${{ github.event_name != 'pull_request' && 'type=registry,ref=ghcr.io/nntile/nntile-sandbox:buildcache,mode=max' || '' }}
+          build-args: |
+            DOCKERFILE_SHA=${{ steps.dockerfile.outputs.sha }}
+          sbom: true
+          provenance: mode=max
+
+  trigger-gpu:
+    name: Dispatch GPU gate against the new image
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: gh workflow run nnhaul.yml
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run nnhaul.yml --ref "${GITHUB_REF_NAME}" -f force=true

@@ -4,12 +4,12 @@
  *                              (AIRI), Russia. All rights reserved.
  *
  * NNTile is software framework for fast training of big neural networks on
- * distributed-memory heterogeneous systems based on StarPU runtime system.
+ * distributed-memory heterogeneous systems with GPU acceleration.
  *
  * @file nntile/src/remote_tile_codec.cc
  * Encode / apply classic TILE_* ops on the Unix-socket driver.
  *
- * @version 1.1.0
+ * @version 2.0.0
  * */
 
 #include <nntile/remote_tile_codec.hh>
@@ -18,9 +18,6 @@
 #include <nntile/tile/graph_ops.hh>
 #include <nntile/tile/ops/swap_two_axes.hh>
 #include <nntile/tensor/phase_codec.hh>
-#ifdef NNTILE_TORCH_NATIVE_OPS
-#include <nntile/tile/ops/torch_dispatch.hh>
-#endif
 
 #include <cstdint>
 #include <stdexcept>
@@ -88,67 +85,6 @@ TileGraph::TileNode *arg(
         graph, ids.at(i).get<TileGraph::NodeId>());
 }
 
-#ifdef NNTILE_TORCH_NATIVE_OPS
-nlohmann::json encode_torch_extra(
-    starpu::TorchKind kind,
-    starpu::TorchDispatchArgs const &extra)
-{
-    nlohmann::json attrs = nlohmann::json::object();
-    attrs["kind"] = static_cast<std::int32_t>(kind);
-    attrs["n_in"] = extra.n_in;
-    attrs["n_out"] = extra.n_out;
-    nlohmann::json scalars = nlohmann::json::array();
-    for (int i = 0; i < 4; ++i)
-    {
-        scalars.push_back(extra.scalars[i]);
-    }
-    attrs["scalars"] = std::move(scalars);
-    nlohmann::json iargs = nlohmann::json::array();
-    for (int i = 0; i < 16; ++i)
-    {
-        iargs.push_back(extra.iargs[i]);
-    }
-    attrs["iargs"] = std::move(iargs);
-    // Packed view layouts ride in the same shape the PhaseIR codec
-    // uses; without them the receiving side falls back to contiguous
-    // full-tile metas and silently mis-executes transposed views.
-    nlohmann::json layout_attrs =
-        tensor::encode_torch_dispatch_attrs(extra);
-    if (layout_attrs.contains("layouts"))
-    {
-        attrs["layouts"] = layout_attrs.at("layouts");
-    }
-    return attrs;
-}
-
-starpu::TorchDispatchArgs decode_torch_extra(
-    nlohmann::json const &attrs)
-{
-    starpu::TorchDispatchArgs extra =
-        tensor::decode_torch_dispatch_attrs(attrs);
-    extra.kind = static_cast<starpu::TorchKind>(
-        attrs.value("kind", 0));
-    extra.n_in = static_cast<Index>(attrs.value("n_in", 0));
-    extra.n_out = static_cast<Index>(attrs.value("n_out", 1));
-    if (attrs.contains("scalars") && attrs["scalars"].is_array())
-    {
-        auto const &s = attrs["scalars"];
-        for (size_t i = 0; i < s.size() && i < 4; ++i)
-        {
-            extra.scalars[i] = s.at(i).get<Scalar>();
-        }
-    }
-    if (attrs.contains("iargs") && attrs["iargs"].is_array())
-    {
-        auto const &a = attrs["iargs"];
-        for (size_t i = 0; i < a.size() && i < 16; ++i)
-        {
-            extra.iargs[i] = a.at(i).get<Index>();
-        }
-    }
-    return extra;
-}
-#endif
 
 } // namespace
 
@@ -357,14 +293,6 @@ nlohmann::json encode_tile_op_attrs(
             op, "TILE_MULTIPLY_FIBER_INPLACE");
         attrs["alpha"] = node.alpha;
         attrs["axis"] = node.axis;
-        return attrs;
-    }
-    if (name == "TILE_POW")
-    {
-        auto const &node = cast_op<tile::TilePowOp>(
-            op, "TILE_POW");
-        attrs["alpha"] = node.alpha;
-        attrs["exp"] = node.exp;
         return attrs;
     }
     if (name == "TILE_HYPOT")
@@ -624,6 +552,8 @@ nlohmann::json encode_tile_op_attrs(
             op, "TILE_TOTAL_SUM_ACCUM");
         attrs["alpha"] = node.alpha;
         attrs["ignore_index"] = node.ignore_index;
+        attrs["mean"] = node.mean;
+        attrs["finalize"] = node.finalize;
         return attrs;
     }
     if (name == "TILE_ADAM_STEP")
@@ -673,110 +603,6 @@ nlohmann::json encode_tile_op_attrs(
         attrs["stddev"] = node.stddev;
         return attrs;
     }
-    if (name == "TILE_LOG_SCALAR")
-    {
-        auto const &node = cast_op<tile::TileLogScalarOp>(
-            op, "TILE_LOG_SCALAR");
-        attrs["name"] = node.name;
-        return attrs;
-    }
-    if (name == "TILE_CONV2D_INPLACE")
-    {
-        auto const &node = cast_op<tile::TileConv2dInplaceOp>(
-            op, "TILE_CONV2D_INPLACE");
-        attrs["src1_m"] = node.src1_m;
-        attrs["src1_n"] = node.src1_n;
-        attrs["src1_channels"] = node.src1_channels;
-        attrs["batch"] = node.batch;
-        attrs["src2_m"] = node.src2_m;
-        attrs["src2_n"] = node.src2_n;
-        attrs["dilation_m"] = node.dilation_m;
-        attrs["dilation_n"] = node.dilation_n;
-        attrs["dst_channels"] = node.dst_channels;
-        attrs["offset_m"] = node.offset_m;
-        attrs["offset_n"] = node.offset_n;
-        attrs["dst_m"] = node.dst_m;
-        attrs["dst_n"] = node.dst_n;
-        attrs["stride_m"] = node.stride_m;
-        attrs["stride_n"] = node.stride_n;
-        attrs["alpha"] = node.alpha;
-        attrs["beta"] = node.beta;
-        return attrs;
-    }
-    if (name == "TILE_CONV2D_BWD_INPUT_INPLACE")
-    {
-        auto const &node = cast_op<tile::TileConv2dBwdInputInplaceOp>(
-            op, "TILE_CONV2D_BWD_INPUT_INPLACE");
-        attrs["src1_m"] = node.src1_m;
-        attrs["src1_n"] = node.src1_n;
-        attrs["stride_m"] = node.stride_m;
-        attrs["stride_n"] = node.stride_n;
-        attrs["src1_channels"] = node.src1_channels;
-        attrs["batch"] = node.batch;
-        attrs["src2_m"] = node.src2_m;
-        attrs["src2_n"] = node.src2_n;
-        attrs["dilation_m"] = node.dilation_m;
-        attrs["dilation_n"] = node.dilation_n;
-        attrs["dst_channels"] = node.dst_channels;
-        attrs["offset_m"] = node.offset_m;
-        attrs["offset_n"] = node.offset_n;
-        attrs["dst_m"] = node.dst_m;
-        attrs["dst_n"] = node.dst_n;
-        attrs["alpha"] = node.alpha;
-        attrs["beta"] = node.beta;
-        return attrs;
-    }
-    if (name == "TILE_CONV2D_BWD_WEIGHT_INPLACE")
-    {
-        auto const &node = cast_op<tile::TileConv2dBwdWeightInplaceOp>(
-            op, "TILE_CONV2D_BWD_WEIGHT_INPLACE");
-        attrs["src1_m"] = node.src1_m;
-        attrs["src1_n"] = node.src1_n;
-        attrs["src1_channels"] = node.src1_channels;
-        attrs["batch"] = node.batch;
-        attrs["src2_m"] = node.src2_m;
-        attrs["src2_n"] = node.src2_n;
-        attrs["stride_m"] = node.stride_m;
-        attrs["stride_n"] = node.stride_n;
-        attrs["src2_channels"] = node.src2_channels;
-        attrs["offset_m"] = node.offset_m;
-        attrs["offset_n"] = node.offset_n;
-        attrs["dst_m"] = node.dst_m;
-        attrs["dst_n"] = node.dst_n;
-        attrs["dilation_m"] = node.dilation_m;
-        attrs["dilation_n"] = node.dilation_n;
-        attrs["alpha"] = node.alpha;
-        attrs["beta"] = node.beta;
-        return attrs;
-    }
-#ifdef NNTILE_USE_FLASH_SDPA
-    if (name == "TILE_FLASH_SDPA_FWD_CUDNN" ||
-        name == "TILE_FLASH_SDPA_BWD_CUDNN")
-    {
-        return attrs;
-    }
-#endif
-#ifdef NNTILE_TORCH_NATIVE_OPS
-    if (name == "TILE_TORCH_UNARY")
-    {
-        auto const &u = cast_op<tile::TileTorchUnaryOp>(
-            op, "TILE_TORCH_UNARY");
-        return encode_torch_extra(u.kind, u.extra);
-    }
-    if (name == "TILE_TORCH_BINARY")
-    {
-        auto const &b = cast_op<tile::TileTorchBinaryOp>(
-            op, "TILE_TORCH_BINARY");
-        return encode_torch_extra(b.kind, b.extra);
-    }
-    if (name == "TILE_TORCH_TERNARY")
-    {
-        auto const &t =
-            cast_op<tile::TileTorchTernaryOp>(
-                op, "TILE_TORCH_TERNARY");
-        return encode_torch_extra(t.kind, t.extra);
-    }
-#endif
     throw std::runtime_error("UnknownOp: " + name);
 }
 
@@ -972,16 +798,6 @@ void apply_tile_op(TileGraph &graph, nlohmann::json const &op)
         );
         return;
     }
-    if (name == "TILE_SQRT")
-    {
-        auto *src = arg(graph, inputs, 0, "TILE_SQRT inputs");
-        auto *dst = arg(graph, outputs, 0, "TILE_SQRT outputs");
-        tile::sqrt(
-            src,
-            dst
-        );
-        return;
-    }
     if (name == "TILE_COPY")
     {
         auto *src = arg(graph, inputs, 0, "TILE_COPY inputs");
@@ -1040,14 +856,6 @@ void apply_tile_op(TileGraph &graph, nlohmann::json const &op)
     {
         auto *dst = arg(graph, inputs, 0, "TILE_SILU_INPLACE inputs");
         tile::silu_inplace(
-            dst
-        );
-        return;
-    }
-    if (name == "TILE_SQRT_INPLACE")
-    {
-        auto *dst = arg(graph, inputs, 0, "TILE_SQRT_INPLACE inputs");
-        tile::sqrt_inplace(
             dst
         );
         return;
@@ -1174,16 +982,6 @@ void apply_tile_op(TileGraph &graph, nlohmann::json const &op)
             s,
             d,
             attr_i(attrs, "axis", 0)
-        );
-        return;
-    }
-    if (name == "TILE_POW")
-    {
-        auto *a = arg(graph, inputs, 0, "TILE_POW inputs");
-        tile::pow(
-            attr_s(attrs, "alpha", 1.0f),
-            attr_s(attrs, "exp", 1.0f),
-            a
         );
         return;
     }
@@ -1590,17 +1388,46 @@ void apply_tile_op(TileGraph &graph, nlohmann::json const &op)
     }
     if (name == "TILE_TOTAL_SUM_ACCUM")
     {
+        bool const finalize = attr_b(attrs, "finalize", false);
+        if (finalize)
+        {
+            // The finalize task carries only the accumulator scalars.
+            auto *val = arg(graph, inputs, 0, "TILE_TOTAL_SUM_ACCUM inputs");
+            auto *count = arg(graph, inputs, 1,
+                "TILE_TOTAL_SUM_ACCUM inputs");
+            auto *inv_count = arg(graph, outputs, 1,
+                "TILE_TOTAL_SUM_ACCUM outputs");
+            tile::total_sum_accum(
+                attr_s(attrs, "alpha", 1.0f),
+                nullptr,
+                nullptr,
+                nullptr,
+                val,
+                count,
+                inv_count,
+                attr_i(attrs, "ignore_index", 0),
+                attr_b(attrs, "mean", false),
+                true
+            );
+            return;
+        }
         auto *lse = arg(graph, inputs, 0, "TILE_TOTAL_SUM_ACCUM inputs");
         auto *src = arg(graph, inputs, 1, "TILE_TOTAL_SUM_ACCUM inputs");
         auto *labels = arg(graph, inputs, 2, "TILE_TOTAL_SUM_ACCUM inputs");
         auto *val = arg(graph, inputs, 3, "TILE_TOTAL_SUM_ACCUM inputs");
+        auto *count = arg(graph, inputs, 4, "TILE_TOTAL_SUM_ACCUM inputs");
+        auto *inv_count = arg(graph, inputs, 5, "TILE_TOTAL_SUM_ACCUM inputs");
         tile::total_sum_accum(
             attr_s(attrs, "alpha", 1.0f),
             lse,
             src,
             labels,
             val,
-            attr_i(attrs, "ignore_index", 0)
+            count,
+            inv_count,
+            attr_i(attrs, "ignore_index", 0),
+            attr_b(attrs, "mean", false),
+            false
         );
         return;
     }
@@ -1684,214 +1511,6 @@ void apply_tile_op(TileGraph &graph, nlohmann::json const &op)
         );
         return;
     }
-    if (name == "TILE_LOG_SCALAR")
-    {
-        auto *value = arg(graph, inputs, 0, "TILE_LOG_SCALAR inputs");
-        tile::log_scalar(
-            attrs.value("name", std::string()), value);
-        return;
-    }
-    if (name == "TILE_CONV2D_INPLACE")
-    {
-        auto *src1 = arg(graph, inputs, 0, "TILE_CONV2D_INPLACE inputs");
-        auto *src2 = arg(graph, inputs, 1, "TILE_CONV2D_INPLACE inputs");
-        auto *dst = arg(graph, inputs, 2, "TILE_CONV2D_INPLACE inputs");
-        tile::conv2d_inplace(
-            attr_i(attrs, "src1_m", 0),
-            attr_i(attrs, "src1_n", 0),
-            attr_i(attrs, "src1_channels", 0),
-            attr_i(attrs, "batch", 0),
-            attr_i(attrs, "src2_m", 0),
-            attr_i(attrs, "src2_n", 0),
-            attr_i(attrs, "dilation_m", 0),
-            attr_i(attrs, "dilation_n", 0),
-            attr_i(attrs, "dst_channels", 0),
-            attr_i(attrs, "offset_m", 0),
-            attr_i(attrs, "offset_n", 0),
-            attr_s(attrs, "alpha", 1.0f),
-            src1,
-            src2,
-            attr_i(attrs, "dst_m", 0),
-            attr_i(attrs, "dst_n", 0),
-            attr_i(attrs, "stride_m", 0),
-            attr_i(attrs, "stride_n", 0),
-            attr_s(attrs, "beta", 0.0f),
-            dst
-        );
-        return;
-    }
-    if (name == "TILE_CONV2D_BWD_INPUT_INPLACE")
-    {
-        auto *src1 = arg(
-            graph,
-            inputs,
-            0,
-            "TILE_CONV2D_BWD_INPUT_INPLACE inputs");
-        auto *src2 = arg(
-            graph,
-            inputs,
-            1,
-            "TILE_CONV2D_BWD_INPUT_INPLACE inputs");
-        auto *dst = arg(
-            graph,
-            inputs,
-            2,
-            "TILE_CONV2D_BWD_INPUT_INPLACE inputs");
-        tile::conv2d_bwd_input_inplace(
-            attr_i(attrs, "src1_m", 0),
-            attr_i(attrs, "src1_n", 0),
-            attr_i(attrs, "stride_m", 0),
-            attr_i(attrs, "stride_n", 0),
-            attr_i(attrs, "src1_channels", 0),
-            attr_i(attrs, "batch", 0),
-            attr_i(attrs, "src2_m", 0),
-            attr_i(attrs, "src2_n", 0),
-            attr_i(attrs, "dilation_m", 0),
-            attr_i(attrs, "dilation_n", 0),
-            attr_i(attrs, "dst_channels", 0),
-            attr_i(attrs, "offset_m", 0),
-            attr_i(attrs, "offset_n", 0),
-            attr_s(attrs, "alpha", 1.0f),
-            src1,
-            src2,
-            attr_i(attrs, "dst_m", 0),
-            attr_i(attrs, "dst_n", 0),
-            attr_s(attrs, "beta", 0.0f),
-            dst
-        );
-        return;
-    }
-    if (name == "TILE_CONV2D_BWD_WEIGHT_INPLACE")
-    {
-        auto *src1 = arg(
-            graph,
-            inputs,
-            0,
-            "TILE_CONV2D_BWD_WEIGHT_INPLACE inputs");
-        auto *src2 = arg(
-            graph,
-            inputs,
-            1,
-            "TILE_CONV2D_BWD_WEIGHT_INPLACE inputs");
-        auto *dst = arg(
-            graph,
-            inputs,
-            2,
-            "TILE_CONV2D_BWD_WEIGHT_INPLACE inputs");
-        tile::conv2d_bwd_weight_inplace(
-            attr_i(attrs, "src1_m", 0),
-            attr_i(attrs, "src1_n", 0),
-            attr_i(attrs, "src1_channels", 0),
-            attr_i(attrs, "batch", 0),
-            attr_i(attrs, "src2_m", 0),
-            attr_i(attrs, "src2_n", 0),
-            attr_i(attrs, "stride_m", 0),
-            attr_i(attrs, "stride_n", 0),
-            attr_i(attrs, "src2_channels", 0),
-            attr_i(attrs, "offset_m", 0),
-            attr_i(attrs, "offset_n", 0),
-            attr_s(attrs, "alpha", 1.0f),
-            src1,
-            src2,
-            attr_i(attrs, "dst_m", 0),
-            attr_i(attrs, "dst_n", 0),
-            attr_i(attrs, "dilation_m", 0),
-            attr_i(attrs, "dilation_n", 0),
-            attr_s(attrs, "beta", 0.0f),
-            dst
-        );
-        return;
-    }
-#ifdef NNTILE_USE_FLASH_SDPA
-    if (name == "TILE_FLASH_SDPA_FWD_CUDNN")
-    {
-        auto *K = arg(graph, inputs, 0, "TILE_FLASH_SDPA_FWD_CUDNN inputs");
-        auto *Q = arg(graph, inputs, 1, "TILE_FLASH_SDPA_FWD_CUDNN inputs");
-        auto *mask = arg(graph, inputs, 2, "TILE_FLASH_SDPA_FWD_CUDNN inputs");
-        auto *lse = arg(graph, inputs, 3, "TILE_FLASH_SDPA_FWD_CUDNN inputs");
-        auto *V = arg(graph, inputs, 4, "TILE_FLASH_SDPA_FWD_CUDNN inputs");
-        auto *A = arg(graph, inputs, 5, "TILE_FLASH_SDPA_FWD_CUDNN inputs");
-        tile::flash_sdpa_fwd_cudnn(
-            K,
-            Q,
-            mask,
-            lse,
-            V,
-            A
-        );
-        return;
-    }
-    if (name == "TILE_FLASH_SDPA_BWD_CUDNN")
-    {
-        auto *K = arg(graph, inputs, 0, "TILE_FLASH_SDPA_BWD_CUDNN inputs");
-        auto *Q = arg(graph, inputs, 1, "TILE_FLASH_SDPA_BWD_CUDNN inputs");
-        auto *V = arg(graph, inputs, 2, "TILE_FLASH_SDPA_BWD_CUDNN inputs");
-        auto *A = arg(graph, inputs, 3, "TILE_FLASH_SDPA_BWD_CUDNN inputs");
-        auto *dA = arg(graph, inputs, 4, "TILE_FLASH_SDPA_BWD_CUDNN inputs");
-        auto *mask = arg(graph, inputs, 5, "TILE_FLASH_SDPA_BWD_CUDNN inputs");
-        auto *lse = arg(graph, inputs, 6, "TILE_FLASH_SDPA_BWD_CUDNN inputs");
-        auto *dK = arg(graph, inputs, 7, "TILE_FLASH_SDPA_BWD_CUDNN inputs");
-        auto *dQ = arg(graph, inputs, 8, "TILE_FLASH_SDPA_BWD_CUDNN inputs");
-        auto *dV = arg(graph, inputs, 9, "TILE_FLASH_SDPA_BWD_CUDNN inputs");
-        tile::flash_sdpa_bwd_cudnn(
-            K,
-            Q,
-            V,
-            A,
-            dA,
-            mask,
-            lse,
-            dK,
-            dQ,
-            dV
-        );
-        return;
-    }
-#endif
-#ifdef NNTILE_TORCH_NATIVE_OPS
-    if (name == "TILE_TORCH_UNARY")
-    {
-        auto extra = decode_torch_extra(attrs);
-        extra.kind = static_cast<starpu::TorchKind>(
-            attrs.value("kind", 0));
-        tile::torch_unary(
-            extra.kind,
-            arg(graph, inputs, 0, "TILE_TORCH_UNARY inputs"),
-            arg(graph, outputs, 0, "TILE_TORCH_UNARY outputs"),
-            extra
-        );
-        return;
-    }
-    if (name == "TILE_TORCH_BINARY")
-    {
-        auto extra = decode_torch_extra(attrs);
-        extra.kind = static_cast<starpu::TorchKind>(
-            attrs.value("kind", 0));
-        tile::torch_binary(
-            extra.kind,
-            arg(graph, inputs, 0, "TILE_TORCH_BINARY inputs"),
-            arg(graph, inputs, 1, "TILE_TORCH_BINARY inputs"),
-            arg(graph, outputs, 0, "TILE_TORCH_BINARY outputs"),
-            extra
-        );
-        return;
-    }
-    if (name == "TILE_TORCH_TERNARY")
-    {
-        auto extra = decode_torch_extra(attrs);
-        extra.kind = static_cast<starpu::TorchKind>(
-            attrs.value("kind", 0));
-        tile::torch_ternary(
-            extra.kind,
-            arg(graph, inputs, 0, "TILE_TORCH_TERNARY inputs"),
-            arg(graph, inputs, 1, "TILE_TORCH_TERNARY inputs"),
-            arg(graph, inputs, 2, "TILE_TORCH_TERNARY inputs"),
-            arg(graph, outputs, 0, "TILE_TORCH_TERNARY outputs"),
-            extra
-        );
-        return;
-    }
-#endif
     throw std::runtime_error("UnknownOp: " + name);
 }
 

@@ -3,6 +3,7 @@
  *
  * @file torch_nntile/include/torch_nntile/runtime.hh
  * Public runtime API for libtorch_nntile (context + TensorGraph).
+ * @version 2.0.0
  */
 
 #pragma once
@@ -15,14 +16,12 @@ namespace torch_nntile
 //! Whether linked libnntile was compiled with ``NNTILE_USE_CUDA``.
 bool built_with_cuda();
 
-//! Unregistered aten ops raise; ``cpu_fallback=true`` is explicit opt-in.
+//! Unregistered aten ops always raise. ``cpu_fallback`` is kept for source
+//! compatibility and must be false; true is rejected. ``ncpu`` and the disk
+//! out-of-core arguments no longer exist: 2.0 creates one CUDA worker and no
+//! CPU worker.
 void init_context(
-    int ncpu = -1,
     int ncuda = -1,
-    int ooc_enabled = 0,
-    char const *ooc_path = "/tmp/nntile_ooc",
-    std::size_t ooc_size = 16 * 1024 * 1024,
-    int logger = 0,
     int verbose = 0,
     bool cpu_fallback = false,
     std::size_t cpu_cap_bytes = 0,
@@ -32,16 +31,10 @@ bool is_context_initialized();
 
 bool is_cpu_fallback_enabled();
 
-void restrict_cpu();
-
-void restrict_cuda();
-
-void restore_where();
-
-//! Block until submitted StarPU tasks finish.
+//! Block until submitted tasks finish.
 void wait_for_all();
 
-//! Shut down libnntile / StarPU (safe to call repeatedly).
+//! Shut down libnntile (safe to call repeatedly).
 void shutdown_context();
 
 bool has_pending_graph();
@@ -49,7 +42,7 @@ bool has_pending_graph();
 //! Lower and compile the pending TensorGraph.
 void compile_graph();
 
-//! Submit the compiled graph to StarPU (does not wait).
+//! Submit the compiled graph to NNHaul (does not wait).
 void run_graph();
 
 void reset_graph_session();

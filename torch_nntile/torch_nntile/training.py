@@ -3,6 +3,7 @@
 #
 # @file torch_nntile/torch_nntile/training.py
 # Training helpers for models on device="nntile".
+# @version 2.0.0
 
 """Utilities for training on the nntile device.
 
@@ -11,9 +12,9 @@ Cross-entropy uses libnntile tensor ops (``maxsumexp``, ``logsumexp``,
 have the class dimension last (``[..., C]``); labels match logits without that
 axis. Forward returns ``maxsumexp`` for reuse in backward. Inference /
 ``no_grad`` bypasses the autograd ``Function`` and drops ``maxsumexp``
-immediately. When ``grad_output`` is a constant unit scalar (autograd
-``ones_like(loss)``), backward folds that scale into softmax/subtract and
-skips broadcast ``scale_slice`` / ``multiply_slice``.
+immediately. Backward combines ``grad_output`` with the ``inv_count`` saved
+by forward on device, then broadcasts that scalar through
+``scale_slice`` / ``multiply_slice``; there is no host-folded fast path.
 
 SGD uses the fused ``tensor::sgd_step`` kernel (momentum, weight decay,
 Nesterov), mirroring ``nntile::optim::SGD`` in the main package.
@@ -47,26 +48,25 @@ class _NntileCrossEntropy(torch.autograd.Function):
         reduction: int,
         ignore_index: int,
     ) -> torch.Tensor:
-        loss, maxsumexp = _C.cross_entropy_forward(
+        loss, maxsumexp, inv_count = _C.cross_entropy_forward(
             logits, target, reduction, ignore_index
         )
         # Always save here: PyTorch disables grad mode inside Function.forward,
         # so do not gate on ``is_grad_enabled()``. The inference path bypasses
         # this Function entirely (see ``cross_entropy``).
-        ctx.save_for_backward(logits, target, maxsumexp)
-        ctx.reduction = int(reduction)
+        ctx.save_for_backward(logits, target, maxsumexp, inv_count)
         ctx.ignore_index = int(ignore_index)
         return loss
 
     @staticmethod
     def backward(ctx, grad_output: torch.Tensor):
-        logits, target, maxsumexp = ctx.saved_tensors
+        logits, target, maxsumexp, inv_count = ctx.saved_tensors
         grad_logits = _C.cross_entropy_backward(
             logits,
             target,
             grad_output,
             maxsumexp,
-            ctx.reduction,
+            inv_count,
             ctx.ignore_index,
         )
         return grad_logits, None, None, None
@@ -125,14 +125,20 @@ def cross_entropy(
     target: torch.Tensor,
     *,
     reduction: str = "mean",
-    ignore_index: int = -100,
+    ignore_index: int | None = None,
 ) -> torch.Tensor:
     """Cross-entropy on ``device='nntile'`` via libnntile tensor ops.
 
     ``logits`` and ``target`` must both be on ``device='nntile'``.
     ``logits`` shape ``[..., C]`` (class dim last). ``target`` is int64 with
     shape matching logits without ``C``. Supports ``reduction='mean'`` or
-    ``'sum'`` and ``ignore_index`` (default ``-100``).
+    ``'sum'``.
+
+    ``ignore_index`` follows PyTorch: targets equal to it contribute neither
+    loss nor gradient. ``reduction='mean'`` divides by the number of
+    non-ignored targets (not by ``numel``), so an explicit ``ignore_index``
+    works for mean as well. If every target is ignored the loss is ``nan``
+    and the gradient is zero, matching torch.
 
     Under ``torch.no_grad()`` (or when ``logits`` does not require grad),
     skips the autograd ``Function`` and drops ``maxsumexp`` immediately.
@@ -143,8 +149,12 @@ def cross_entropy(
         raise ValueError("cross_entropy expects nntile logits")
     if reduction == "mean":
         reduction_enum = _REDUCTION_MEAN
+        if ignore_index is None:
+            ignore_index = -100
     elif reduction == "sum":
         reduction_enum = _REDUCTION_SUM
+        if ignore_index is None:
+            ignore_index = -100
     else:
         raise ValueError("nntile cross_entropy supports reduction 'mean' or 'sum'")
     if target.device.type != "nntile":
@@ -154,10 +164,10 @@ def cross_entropy(
     if not target.is_contiguous():
         target = target.contiguous()
     if not torch.is_grad_enabled() or not logits.requires_grad:
-        loss, maxsumexp = _C.cross_entropy_forward(
+        loss, maxsumexp, inv_count = _C.cross_entropy_forward(
             logits, target, reduction_enum, ignore_index
         )
-        del maxsumexp
+        del maxsumexp, inv_count
         return loss
     return _NntileCrossEntropy.apply(
         logits, target, reduction_enum, ignore_index

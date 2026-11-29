@@ -1,6 +1,19 @@
+# @copyright (c) 2022-present Skolkovo Institute of Science and Technology
+#                              (Skoltech), Russia. All rights reserved.
+#                 2023-present Artificial Intelligence Research Institute
+#                              (AIRI), Russia. All rights reserved.
+#
+# NNTile is software framework for fast training of big neural networks on
+# distributed-memory heterogeneous systems with GPU acceleration.
+#
+# @file .pre-commit-config.yaml
+# NNTile 2.0 file.
+#
+# @version 2.0.0
+
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v4.5.0
+    rev: c4a0b883114b00d8d76b479c820ce7950211c99b  # v4.5.0
     hooks:
       - id: check-ast
       - id: check-merge-conflict
@@ -11,11 +24,11 @@ repos:
       - id: debug-statements
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.4.8
+    rev: 99e5311c54112fde9d58021fe477b3ba7aab20d4  # v0.4.8
     hooks:
     - id: ruff
 
   - repo: https://github.com/pycqa/isort
-    rev: 5.13.2
+    rev: c655831799765e9593989ee12faba13b6ca391a5  # 5.13.2
     hooks:
       - id: isort
