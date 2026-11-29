@@ -169,6 +169,55 @@ def test_cross_entropy_mean_with_ignore_index_matches_cpu():
     assert torch.count_nonzero(grad_nnt[ignored]) == 0
 
 
+def test_cross_entropy_mean_with_ignore_multidim_matches_cpu():
+    """3D labels with ignored entries: forward and gradient parity."""
+    torch.manual_seed(6)
+    b1, b2, classes = 3, 4, 5
+    logits_pytorch = torch.randn(
+        b1, classes, b2, dtype=torch.float32, requires_grad=True
+    )
+    target = torch.tensor(
+        [
+            [0, 1, -100, 2],
+            [3, -100, 4, 0],
+            [1, 2, 3, -100],
+        ]
+    )
+
+    loss_cpu = F.cross_entropy(
+        logits_pytorch, target, reduction="mean", ignore_index=-100
+    )
+    loss_cpu.backward()
+    grad_cpu = logits_pytorch.grad.detach()
+
+    logits_nnt = (
+        logits_pytorch.detach()
+        .permute(0, 2, 1)
+        .contiguous()
+        .to("nntile")
+        .requires_grad_(True)
+    )
+    loss_nnt = cross_entropy(
+        logits_nnt,
+        target.to("nntile"),
+        reduction="mean",
+        ignore_index=-100,
+    )
+    loss_nnt.backward()
+    grad_nnt = nntile_cpu(logits_nnt.grad).permute(0, 2, 1).contiguous()
+
+    assert torch.allclose(
+        nntile_cpu(loss_nnt.detach()),
+        loss_cpu.detach(),
+        rtol=1e-4,
+        atol=1e-4,
+    )
+    assert torch.allclose(grad_nnt, grad_cpu, rtol=1e-4, atol=1e-4)
+    # grad_nnt is (b1, C, b2); the label mask is (b1, b2).
+    ignored_rows = grad_nnt.permute(0, 2, 1)[target == -100]
+    assert torch.count_nonzero(ignored_rows) == 0
+
+
 def test_cross_entropy_mean_all_ignored_is_nan_with_zero_grad():
     logits_cpu = torch.randn(3, 4, dtype=torch.float32, requires_grad=True)
     target = torch.full((3,), -100)

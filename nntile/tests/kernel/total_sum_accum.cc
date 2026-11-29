@@ -486,3 +486,124 @@ TEMPLATE_TEST_CASE(
     }
 #endif // NNTILE_USE_CUDA
 }
+
+// Mean reduction: the same pass accumulates the valid-label count and the
+// finalize step divides by it. All-ignored targets mirror torch's 0/0: nan
+// loss and zero gradient weight.
+TEST_CASE(
+    "TotalSumAccum mean counts valid labels",
+    "[total_sum_accum][mean]"
+)
+{
+    using T = fp32_t;
+    constexpr Index n_labels = 4;
+    constexpr Index n_outputs = 5;
+    constexpr Index ignore_index = -100;
+    std::vector<T> lse(n_outputs);
+    std::vector<T> src(n_labels * n_outputs);
+    std::vector<nntile::int64_t> labels = {0, 1, ignore_index, 2, 1};
+    for(Index i = 0; i < n_outputs; ++i)
+    {
+        lse[i] = T(0.1f * static_cast<float>(i + 1));
+        for(Index l = 0; l < n_labels; ++l)
+        {
+            src[l + i * n_labels] = T(
+                0.01f * static_cast<float>(l + 1 + i));
+        }
+    }
+    // 4 of 5 labels are valid.
+    double sum = 0.0;
+    for(Index i = 0; i < n_outputs; ++i)
+    {
+        if(labels[i].value != ignore_index)
+        {
+            sum += static_cast<double>(lse[i].value)
+                - static_cast<double>(
+                    src[labels[i].value + i * n_labels].value);
+        }
+    }
+    float const mean_ref = static_cast<float>(sum / 4.0);
+
+    SECTION("cpu")
+    {
+        float val = 0.0f;
+        nntile::int64_t count{0};
+        float inv = 0.0f;
+        cpu<T>(1.0, n_labels, n_outputs, ignore_index, lse.data(),
+            src.data(), labels.data(), &val, &count, &inv, true);
+        REQUIRE(count.value == 4);
+        REQUIRE(inv == Catch::Approx(0.25f));
+        REQUIRE(val == Catch::Approx(mean_ref).epsilon(1e-5));
+
+        // All labels ignored: no valid count, nan loss, zero weight.
+        std::vector<nntile::int64_t> none(n_outputs, ignore_index);
+        float val_none = 0.0f;
+        nntile::int64_t count_none{0};
+        float inv_none = 1.0f;
+        cpu<T>(1.0, n_labels, n_outputs, ignore_index, lse.data(),
+            src.data(), none.data(), &val_none, &count_none, &inv_none,
+            true);
+        REQUIRE(count_none.value == 0);
+        REQUIRE(inv_none == 0.0f);
+        REQUIRE(std::isnan(val_none));
+    }
+
+#ifdef NNTILE_USE_CUDA
+    SECTION("cuda")
+    {
+        cudaStream_t stream;
+        CUDA_CHECK(cudaStreamCreate(&stream), "cudaStreamCreate");
+        T *d_lse = nullptr;
+        T *d_src = nullptr;
+        nntile::int64_t *d_labels = nullptr;
+        float *d_val = nullptr;
+        nntile::int64_t *d_count = nullptr;
+        float *d_inv = nullptr;
+        CUDA_CHECK(cudaMalloc(&d_lse, sizeof(T) * n_outputs), "malloc lse");
+        CUDA_CHECK(cudaMalloc(&d_src, sizeof(T) * n_labels * n_outputs),
+            "malloc src");
+        CUDA_CHECK(cudaMalloc(&d_labels,
+            sizeof(nntile::int64_t) * n_outputs), "malloc labels");
+        CUDA_CHECK(cudaMalloc(&d_val, sizeof(float)), "malloc val");
+        CUDA_CHECK(cudaMalloc(&d_count, sizeof(nntile::int64_t)),
+            "malloc count");
+        CUDA_CHECK(cudaMalloc(&d_inv, sizeof(float)), "malloc inv");
+        float val = 0.0f;
+        nntile::int64_t count{0};
+        float inv = 0.0f;
+        CUDA_CHECK(cudaMemcpy(d_lse, lse.data(), sizeof(T) * n_outputs,
+            cudaMemcpyHostToDevice), "copy lse");
+        CUDA_CHECK(cudaMemcpy(d_src, src.data(),
+            sizeof(T) * n_labels * n_outputs, cudaMemcpyHostToDevice),
+            "copy src");
+        CUDA_CHECK(cudaMemcpy(d_labels, labels.data(),
+            sizeof(nntile::int64_t) * n_outputs, cudaMemcpyHostToDevice),
+            "copy labels");
+        CUDA_CHECK(cudaMemcpy(d_val, &val, sizeof(float),
+            cudaMemcpyHostToDevice), "copy val");
+        CUDA_CHECK(cudaMemcpy(d_count, &count, sizeof(nntile::int64_t),
+            cudaMemcpyHostToDevice), "copy count");
+        CUDA_CHECK(cudaMemcpy(d_inv, &inv, sizeof(float),
+            cudaMemcpyHostToDevice), "copy inv");
+        cuda<T>(stream, 1.0, n_labels, n_outputs, ignore_index, d_lse,
+            d_src, d_labels, d_val, d_count, d_inv, true);
+        CUDA_CHECK(cudaStreamSynchronize(stream), "sync");
+        CUDA_CHECK(cudaMemcpy(&val, d_val, sizeof(float),
+            cudaMemcpyDeviceToHost), "read val");
+        CUDA_CHECK(cudaMemcpy(&count, d_count, sizeof(nntile::int64_t),
+            cudaMemcpyDeviceToHost), "read count");
+        CUDA_CHECK(cudaMemcpy(&inv, d_inv, sizeof(float),
+            cudaMemcpyDeviceToHost), "read inv");
+        REQUIRE(count.value == 4);
+        REQUIRE(inv == Catch::Approx(0.25f));
+        REQUIRE(val == Catch::Approx(mean_ref).epsilon(1e-5));
+        CUDA_CHECK(cudaFree(d_lse), "free");
+        CUDA_CHECK(cudaFree(d_src), "free");
+        CUDA_CHECK(cudaFree(d_labels), "free");
+        CUDA_CHECK(cudaFree(d_val), "free");
+        CUDA_CHECK(cudaFree(d_count), "free");
+        CUDA_CHECK(cudaFree(d_inv), "free");
+        CUDA_CHECK(cudaStreamDestroy(stream), "destroy");
+    }
+#endif // NNTILE_USE_CUDA
+}

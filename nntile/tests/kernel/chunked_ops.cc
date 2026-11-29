@@ -874,6 +874,62 @@ int main()
         {
             std::printf("total_sum_accum: rel diff %g\n", rel);
         }
+
+        // Mean variant: one of the two columns is valid, so the count is 1
+        // and inv_count is 1; both the classic and chunked kernels must
+        // agree on the divided value and on the count.
+        Operand vc2;
+        vc2.alloc(val_bytes, kClassBytes);
+        vc2.upload(val_h, kClassBytes);
+        // vh still holds the sum result; reset it for the mean run.
+        vh.upload(val_h, kClassBytes);
+        nntile::int64_t *d_count = nullptr;
+        float *d_inv = nullptr;
+        CK(cudaMalloc(&d_count, sizeof(nntile::int64_t)));
+        CK(cudaMalloc(&d_inv, sizeof(float)));
+        CK(cudaMemset(d_count, 0, sizeof(nntile::int64_t)));
+        CK(cudaMemset(d_inv, 0, sizeof(float)));
+        nntile::kernel::total_sum_accum::cuda<fp32_t>(s, 0.5, n_labels,
+            n_outputs, ignore, lh.flat, sh.flat,
+            (const nntile::int64_t *)labh.flat, (float *)vh.flat,
+            d_count, d_inv, true);
+        CK(cudaStreamSynchronize(s));
+        float inv_cuda = 0.0f;
+        CK(cudaMemcpy(&inv_cuda, d_inv, sizeof(float),
+            cudaMemcpyDeviceToHost));
+        float val_cuda_mean = 0.0f;
+        CK(cudaMemcpy(&val_cuda_mean, vh.flat, sizeof(float),
+            cudaMemcpyDeviceToHost));
+        CK(cudaMemset(d_count, 0, sizeof(nntile::int64_t)));
+        CK(cudaMemset(d_inv, 0, sizeof(float)));
+        nntile::kernel::total_sum_accum::chunked<fp32_t>(s, 0.5,
+            n_labels, n_outputs, ignore,
+            (const fp32_t * const *)lc.table, lc.nchunks,
+            (const fp32_t * const *)sc.table, sc.nchunks,
+            (const nntile::int64_t * const *)labc.table,
+            labc.nchunks, (float * const *)vc2.table, vc2.nchunks,
+            Index(n_outputs), elems(sc), Index(n_outputs), 1,
+            d_count, d_inv, true, lh.flat,
+            (const nntile::int64_t *)labc.flat, (float *)vc2.flat, cls);
+        CK(cudaStreamSynchronize(s));
+        float inv_chunked = 0.0f;
+        CK(cudaMemcpy(&inv_chunked, d_inv, sizeof(float),
+            cudaMemcpyDeviceToHost));
+        std::vector<fp32_t> const got2 = vc2.gather_flat();
+        double const mean_denom = std::max(1.0,
+            std::fabs((double)val_cuda_mean));
+        double const mean_rel = std::fabs((double)got2[0].value
+            - (double)val_cuda_mean) / mean_denom;
+        if(inv_cuda != 1.0f || inv_chunked != 1.0f || mean_rel > 1e-5)
+        {
+            std::fprintf(stderr,
+                "total_sum_accum mean: inv %f/%f rel %g (%f vs %f)\n",
+                (double)inv_cuda, (double)inv_chunked, mean_rel,
+                (double)got2[0].value, (double)val_cuda_mean);
+            ++failures;
+        }
+        CK(cudaFree(d_count));
+        CK(cudaFree(d_inv));
     }
 
     // ---- clear: exact byte range over multiple chunks and a tail ----
