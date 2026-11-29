@@ -25,10 +25,10 @@ def _set_flag(monkeypatch, value: str | None) -> None:
         monkeypatch.setenv(_ENV, value)
 
 
-def test_compile_graph_raises_when_process_flag_is_off():
-    """Default CI job leaves the env unset; skip if this process opted in."""
-    if torch_nntile.local_compiler_enabled():
-        pytest.skip(f"{_ENV}=1 in this process")
+def test_compile_graph_raises_when_process_flag_is_off(monkeypatch):
+    """Default CI job leaves the env unset; clear the session opt-in."""
+    monkeypatch.delenv(_ENV, raising=False)
+    assert torch_nntile.local_compiler_enabled() is False
     with pytest.raises(RuntimeError, match="disabled by default"):
         torch_nntile.compile_graph()
 
@@ -63,9 +63,9 @@ def test_compile_graph_with_flag_compiles_pending_add(monkeypatch):
     )
 
 
-def test_execute_raises_when_process_flag_is_off():
-    if torch_nntile.local_compiler_enabled():
-        pytest.skip(f"{_ENV}=1 in this process")
+def test_execute_raises_when_process_flag_is_off(monkeypatch):
+    monkeypatch.delenv(_ENV, raising=False)
+    assert torch_nntile.local_compiler_enabled() is False
     with pytest.raises(RuntimeError, match="disabled by default"):
         torch_nntile.execute()
 
