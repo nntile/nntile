@@ -57,7 +57,7 @@ manually.
 - `NNTILE_DISABLED_KERNELS`, kernel-family scopes, and the seven deleted
   families (see `docs/unused-code.md`).
 - The logger service and `log_scalar` ops.
-- StarPU and the CPU/macOS backends.
+- The 1.x distributed runtime and the CPU/macOS backends.
 - The `nntile` CUDA-free configure and `USE_CUDA` switch.
 
 The full retained/deleted inventory is in `docs/unused-code.md`.
