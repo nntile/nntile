@@ -12,9 +12,9 @@ Cross-entropy uses libnntile tensor ops (``maxsumexp``, ``logsumexp``,
 have the class dimension last (``[..., C]``); labels match logits without that
 axis. Forward returns ``maxsumexp`` for reuse in backward. Inference /
 ``no_grad`` bypasses the autograd ``Function`` and drops ``maxsumexp``
-immediately. When ``grad_output`` is a constant unit scalar (autograd
-``ones_like(loss)``), backward folds that scale into softmax/subtract and
-skips broadcast ``scale_slice`` / ``multiply_slice``.
+immediately. Backward combines ``grad_output`` with the ``inv_count`` saved
+by forward on device, then broadcasts that scalar through
+``scale_slice`` / ``multiply_slice``; there is no host-folded fast path.
 
 SGD uses the fused ``tensor::sgd_step`` kernel (momentum, weight decay,
 Nesterov), mirroring ``nntile::optim::SGD`` in the main package.
