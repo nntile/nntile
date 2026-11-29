@@ -848,7 +848,8 @@ int main()
             cudaMemcpyHostToDevice));
         nntile::kernel::total_sum_accum::cuda<fp32_t>(s, 0.5, n_labels,
             n_outputs, ignore, lh.flat, sh.flat,
-            (const nntile::int64_t *)labh.flat, (float *)vh.flat);
+            (const nntile::int64_t *)labh.flat, (float *)vh.flat,
+            nullptr, nullptr, false);
         nntile::kernel::total_sum_accum::chunked<fp32_t>(s, 0.5,
             n_labels, n_outputs, ignore,
             (const fp32_t * const *)lc.table, lc.nchunks,
@@ -856,7 +857,7 @@ int main()
             (const nntile::int64_t * const *)labc.table,
             labc.nchunks, (float * const *)vc1.table, vc1.nchunks,
             Index(n_outputs), elems(sc), Index(n_outputs), 1,
-            nullptr, nullptr, nullptr, cls);
+            nullptr, nullptr, false, nullptr, nullptr, nullptr, cls);
         CK(cudaStreamSynchronize(s));
         std::vector<fp32_t> const got1 = vc1.gather(kClassBytes);
         std::vector<fp32_t> const ref = vh.gather_flat();

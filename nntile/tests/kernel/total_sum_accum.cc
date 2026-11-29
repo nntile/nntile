@@ -280,7 +280,10 @@ void run_cpu_test(TestData<T>& data)
                 &logsumexp_cpu[0],
                 &src_cpu[0],
                 &labels_cpu[0],
-                &val_cpu
+                &val_cpu,
+                nullptr,
+                nullptr,
+                false
             );
         };
     }
@@ -294,7 +297,10 @@ void run_cpu_test(TestData<T>& data)
             &logsumexp_cpu[0],
             &src_cpu[0],
             &labels_cpu[0],
-            &val_cpu
+            &val_cpu,
+            nullptr,
+            nullptr,
+            false
         );
         verify_results(data, val_cpu);
     }
@@ -354,7 +360,10 @@ void run_cuda_test(TestData<T>& data)
                 dev_logsumexp,
                 dev_src,
                 dev_labels,
-                dev_val
+                dev_val,
+                nullptr,
+                nullptr,
+                false
             );
             cudaStreamSynchronize(stream);
         };
@@ -370,7 +379,10 @@ void run_cuda_test(TestData<T>& data)
             dev_logsumexp,
             dev_src,
             dev_labels,
-            dev_val
+            dev_val,
+            nullptr,
+            nullptr,
+            false
         );
         CUDA_CHECK(cudaStreamSynchronize(stream), "cudaStreamSynchronize");
 

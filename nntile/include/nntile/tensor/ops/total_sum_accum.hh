@@ -35,6 +35,9 @@ struct TensorTotalSumAccumOp : TensorGraph::OpNode
     TensorGraph::TensorNode* src = nullptr;
     TensorGraph::TensorNode* class_labels = nullptr;
     TensorGraph::TensorNode* val = nullptr;
+    TensorGraph::TensorNode* count = nullptr;
+    TensorGraph::TensorNode* inv_count = nullptr;
+    bool mean = false;
 
     TensorTotalSumAccumOp() = default;
     TensorTotalSumAccumOp(
@@ -43,13 +46,17 @@ struct TensorTotalSumAccumOp : TensorGraph::OpNode
         TensorGraph::TensorNode* src_,
         TensorGraph::TensorNode* class_labels_,
         TensorGraph::TensorNode* val_,
-        Index ignore_index_)
-        : alpha(alpha_), ignore_index(ignore_index_)
+        TensorGraph::TensorNode* count_,
+        TensorGraph::TensorNode* inv_count_,
+        Index ignore_index_,
+        bool mean_)
+        : alpha(alpha_), ignore_index(ignore_index_), mean(mean_)
         , logsumexp(logsumexp_), src(src_)
         , class_labels(class_labels_), val(val_)
+        , count(count_), inv_count(inv_count_)
     {
-        inputs_ = {logsumexp, src, class_labels, val};
-        outputs_ = {val};
+        inputs_ = {logsumexp, src, class_labels, val, count, inv_count};
+        outputs_ = {val, count, inv_count};
     }
 
     std::string op_name() const override { return "TOTAL_SUM_ACCUM"; }
@@ -68,6 +75,9 @@ void total_sum_accum(
     TensorGraph::TensorNode* src,
     TensorGraph::TensorNode* class_labels,
     TensorGraph::TensorNode* val,
-    Index ignore_index = -1);
+    Index ignore_index = -1,
+    TensorGraph::TensorNode* count = nullptr,
+    TensorGraph::TensorNode* inv_count = nullptr,
+    bool mean = false);
 
 } // namespace nntile::tensor

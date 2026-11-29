@@ -48,26 +48,25 @@ class _NntileCrossEntropy(torch.autograd.Function):
         reduction: int,
         ignore_index: int,
     ) -> torch.Tensor:
-        loss, maxsumexp = _C.cross_entropy_forward(
+        loss, maxsumexp, inv_count = _C.cross_entropy_forward(
             logits, target, reduction, ignore_index
         )
         # Always save here: PyTorch disables grad mode inside Function.forward,
         # so do not gate on ``is_grad_enabled()``. The inference path bypasses
         # this Function entirely (see ``cross_entropy``).
-        ctx.save_for_backward(logits, target, maxsumexp)
-        ctx.reduction = int(reduction)
+        ctx.save_for_backward(logits, target, maxsumexp, inv_count)
         ctx.ignore_index = int(ignore_index)
         return loss
 
     @staticmethod
     def backward(ctx, grad_output: torch.Tensor):
-        logits, target, maxsumexp = ctx.saved_tensors
+        logits, target, maxsumexp, inv_count = ctx.saved_tensors
         grad_logits = _C.cross_entropy_backward(
             logits,
             target,
             grad_output,
             maxsumexp,
-            ctx.reduction,
+            inv_count,
             ctx.ignore_index,
         )
         return grad_logits, None, None, None
@@ -135,11 +134,11 @@ def cross_entropy(
     shape matching logits without ``C``. Supports ``reduction='mean'`` or
     ``'sum'``.
 
-    ``ignore_index`` is opt-in. ``reduction='mean'`` with an explicit
-    ``ignore_index`` is rejected: the mean denominator must count targets
-    that are not ignored. Use ``reduction='sum'`` for that case.
-    With ``reduction='mean'`` and no explicit ``ignore_index``, targets
-    must not contain ``-100``.
+    ``ignore_index`` follows PyTorch: targets equal to it contribute neither
+    loss nor gradient. ``reduction='mean'`` divides by the number of
+    non-ignored targets (not by ``numel``), so an explicit ``ignore_index``
+    works for mean as well. If every target is ignored the loss is ``nan``
+    and the gradient is zero, matching torch.
 
     Under ``torch.no_grad()`` (or when ``logits`` does not require grad),
     skips the autograd ``Function`` and drops ``maxsumexp`` immediately.
@@ -149,13 +148,9 @@ def cross_entropy(
     if logits.device.type != "nntile":
         raise ValueError("cross_entropy expects nntile logits")
     if reduction == "mean":
-        if ignore_index is not None:
-            raise ValueError(
-                "nntile cross_entropy: reduction='mean' with ignore_index "
-                "is unsupported; use reduction='sum'"
-            )
         reduction_enum = _REDUCTION_MEAN
-        ignore_index = -100
+        if ignore_index is None:
+            ignore_index = -100
     elif reduction == "sum":
         reduction_enum = _REDUCTION_SUM
         if ignore_index is None:
@@ -169,10 +164,10 @@ def cross_entropy(
     if not target.is_contiguous():
         target = target.contiguous()
     if not torch.is_grad_enabled() or not logits.requires_grad:
-        loss, maxsumexp = _C.cross_entropy_forward(
+        loss, maxsumexp, inv_count = _C.cross_entropy_forward(
             logits, target, reduction_enum, ignore_index
         )
-        del maxsumexp
+        del maxsumexp, inv_count
         return loss
     return _NntileCrossEntropy.apply(
         logits, target, reduction_enum, ignore_index

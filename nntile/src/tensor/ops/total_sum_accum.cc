@@ -15,6 +15,8 @@
 
 #include "nntile/tensor/ops/total_sum_accum.hh"
 
+#include "nntile/tensor/ops/clear.hh"
+
 #include <stdexcept>
 
 #include "nntile/base_types.hh"
@@ -25,6 +27,8 @@
 #include "nntile/tile/lowering_context.hh"
 #include "nntile/tile/ops/total_sum_accum.hh"
 #include "nntile/tensor/ops/total_sum_accum.hh"
+
+#include "nntile/tensor/ops/clear.hh"
 
 namespace nntile::tensor
 {
@@ -45,10 +49,13 @@ void TensorTotalSumAccumOp::lower_to_tile(const LoweringContext& ctx) const
     const auto& t_src = tile_lower::tiles_of(ctx.tile_map, src);
     const auto& t_lab = tile_lower::tiles_of(ctx.tile_map, class_labels);
     const auto& t_val = tile_lower::tiles_of(ctx.tile_map, val);
-    if(t_val.size() != 1)
+    const auto& t_cnt = tile_lower::tiles_of(ctx.tile_map, count);
+    const auto& t_inv = tile_lower::tiles_of(ctx.tile_map, inv_count);
+    if(t_val.size() != 1 || t_cnt.size() != 1 || t_inv.size() != 1)
     {
         throw std::runtime_error(
-            "lower_to_tile TOTAL_SUM_ACCUM: val must be single-tile");
+            "lower_to_tile TOTAL_SUM_ACCUM: val/count/inv_count must be "
+            "single-tile");
     }
     std::vector<Index> src_coord;
     std::vector<Index> lab_coord(static_cast<size_t>(class_labels->ndim()));
@@ -67,8 +74,27 @@ void TensorTotalSumAccumOp::lower_to_tile(const LoweringContext& ctx) const
             t_src[static_cast<size_t>(lin_s)],
             t_lab[static_cast<size_t>(lin_l)],
             t_val[0],
-            ignore_index);
+            t_cnt[0],
+            t_inv[0],
+            ignore_index,
+            mean,
+            false);
     }
+    // Every accumulate tile has added its columns; one finalize op turns
+    // the sum and count into the mean (or writes inv_count = 1 for sum).
+    // It shares val/count/inv_count buffers with all accumulate tiles, so
+    // the engine serializes it after them.
+    tile::total_sum_accum(
+        alpha,
+        nullptr,
+        nullptr,
+        nullptr,
+        t_val[0],
+        t_cnt[0],
+        t_inv[0],
+        ignore_index,
+        mean,
+        true);
 }
 
 void total_sum_accum(
@@ -77,7 +103,10 @@ void total_sum_accum(
     TensorGraph::TensorNode* src,
     TensorGraph::TensorNode* class_labels,
     TensorGraph::TensorNode* val,
-    Index ignore_index)
+    Index ignore_index,
+    TensorGraph::TensorNode* count,
+    TensorGraph::TensorNode* inv_count,
+    bool mean)
 {
     if(logsumexp == nullptr || src == nullptr || class_labels == nullptr ||
        val == nullptr)
@@ -85,9 +114,23 @@ void total_sum_accum(
         throw std::invalid_argument(
             "total_sum_accum: input tensors must be non-null");
     }
+    // Tests and sum-only callers need not pass the accumulation scalars;
+    // create graph-private ones when omitted.
+    if(count == nullptr)
+    {
+        count = logsumexp->graph()->emplace_data(
+            {}, DataType::INT64)->set_name("count");
+    }
+    if(inv_count == nullptr)
+    {
+        inv_count = logsumexp->graph()->emplace_data(
+            {}, DataType::FP32)->set_name("inv_count");
+    }
     if(logsumexp->graph() != src->graph() ||
        logsumexp->graph() != class_labels->graph() ||
-       logsumexp->graph() != val->graph())
+       logsumexp->graph() != val->graph() ||
+       logsumexp->graph() != count->graph() ||
+       logsumexp->graph() != inv_count->graph())
     {
         throw std::invalid_argument(
             "total_sum_accum: input tensors must belong to the same graph");
@@ -102,16 +145,27 @@ void total_sum_accum(
         throw std::invalid_argument(
             "total_sum_accum: class_labels must have INT64 dtype");
     }
-    if(val->dtype() != DataType::FP32)
+    if(val->dtype() != DataType::FP32 || inv_count->dtype() != DataType::FP32)
     {
         throw std::invalid_argument(
-            "total_sum_accum: val must have FP32 dtype");
+            "total_sum_accum: val and inv_count must have FP32 dtype");
+    }
+    if(count->dtype() != DataType::INT64)
+    {
+        throw std::invalid_argument(
+            "total_sum_accum: count must have INT64 dtype");
     }
     validate_same_shape_and_merge(logsumexp, class_labels, "total_sum_accum");
     validate_logsumexp_shape_and_merge(src, logsumexp, "total_sum_accum");
 
+    // Both accumulators start at zero; earlier callers may also clear them,
+    // which is harmless.
+    clear(count);
+    clear(inv_count);
+
     auto op = std::make_shared<TensorTotalSumAccumOp>(
-        alpha, logsumexp, src, class_labels, val, ignore_index);
+        alpha, logsumexp, src, class_labels, val, count, inv_count,
+        ignore_index, mean);
     logsumexp->graph()->add_op(op);
 }
 

@@ -15,6 +15,7 @@
 #include "nntile/kernel/total_sum_accum/cpu.hh"
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include "nntile/kernel/cpu.hh"
 
 namespace nntile::kernel::total_sum_accum
@@ -22,7 +23,8 @@ namespace nntile::kernel::total_sum_accum
 
 template<typename T>
 void cpu(Scalar alpha, Index n_labels, Index n_outputs, Index ignore_index, const T* logsumexp_,
-        const T* src_, const int64_t* labels_, float *val)
+        const T* src_, const int64_t* labels_, float *val, int64_t *count,
+        float *inv_count, bool mean)
     noexcept
 //! Total sum accumulating from logsumexp and corrected by elements from src
 /*! Mnemonically, the following operations are performed:
@@ -47,6 +49,10 @@ void cpu(Scalar alpha, Index n_labels, Index n_outputs, Index ignore_index, cons
     {
         if (labels[i] != ignore_index && labels[i] >= 0 && labels[i] < n_labels)
         {
+            if (count != nullptr)
+            {
+                ++count->value;
+            }
             // Kahan summation rule for the following:
             //      *val += logsumexp[i] - src[labels[i] + i*n_labels];
             float logsumexp_val = static_cast<Y>(logsumexp_[i]);
@@ -62,31 +68,47 @@ void cpu(Scalar alpha, Index n_labels, Index n_outputs, Index ignore_index, cons
         }
     }
     *val = (*val-alpha*c) + alpha*sum;
+    if (inv_count != nullptr)
+    {
+        std::int64_t const n = count != nullptr ? count->value : 0;
+        if (mean)
+        {
+            // PyTorch's mean over an all-ignored target is 0/0 -> nan, and
+            // the gradient weight is zero.
+            *inv_count = n > 0 ? 1.0f / static_cast<float>(n) : 0.0f;
+            *val = n > 0 ? *val * *inv_count
+                         : std::numeric_limits<float>::quiet_NaN();
+        }
+        else
+        {
+            *inv_count = 1.0f;
+        }
+    }
 }
 
 // Explicit instantiation
 template
 void cpu<fp32_t>(Scalar alpha, Index n_labels, Index n_outputs, Index ignore_index,
         const fp32_t* logsumexp, const fp32_t* src, const int64_t* labels,
-        float *val)
+        float *val, int64_t *count, float *inv_count, bool mean)
     noexcept;
 
 template
 void cpu<fp64_t>(Scalar alpha, Index n_labels, Index n_outputs, Index ignore_index,
         const fp64_t* logsumexp, const fp64_t* src, const int64_t* labels,
-        float *val)
+        float *val, int64_t *count, float *inv_count, bool mean)
     noexcept;
 
 template
 void cpu<bf16_t>(Scalar alpha, Index n_labels, Index n_outputs, Index ignore_index,
         const bf16_t* logsumexp, const bf16_t* src, const int64_t* labels,
-        float *val)
+        float *val, int64_t *count, float *inv_count, bool mean)
     noexcept;
 
 template
 void cpu<fp16_t>(Scalar alpha, Index n_labels, Index n_outputs, Index ignore_index,
         const fp16_t* logsumexp, const fp16_t* src, const int64_t* labels,
-        float *val)
+        float *val, int64_t *count, float *inv_count, bool mean)
     noexcept;
 
 } // namespace nntile::kernel::total_sum_accum

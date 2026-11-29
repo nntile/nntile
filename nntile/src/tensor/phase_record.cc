@@ -973,7 +973,14 @@ void record_phase_op(
             rec.ensure(rec.inputs.size() > 3
                 ? rec.inputs[3]
                 : rec.out_id(0)),
-            attr_index(a, "ignore_index", -1));
+            attr_index(a, "ignore_index", -1),
+            rec.ensure(rec.inputs.size() > 4
+                ? rec.inputs[4]
+                : rec.out_id(1)),
+            rec.ensure(rec.inputs.size() > 5
+                ? rec.inputs[5]
+                : rec.out_id(2)),
+            attr_bool(a, "mean", false));
         return;
     }
     if (name == "NORM")

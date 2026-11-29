@@ -48,6 +48,8 @@ public:
         Index n_labels;
         Index n_outputs;
         Index ignore_index;
+        bool mean;
+        bool finalize;
     };
 
     //! Footprint function for the current operation
@@ -73,10 +75,14 @@ public:
         Index n_labels,
         Index n_outputs,
         Index ignore_index,
+        bool mean,
+        bool finalize,
         ::nnhaul::Handle & logsumexp,
         ::nnhaul::Handle & src,
         ::nnhaul::Handle & class_labels,
-        ::nnhaul::Handle & val
+        ::nnhaul::Handle & val,
+        ::nnhaul::Handle & count,
+        ::nnhaul::Handle & inv_count
     );
 };
 

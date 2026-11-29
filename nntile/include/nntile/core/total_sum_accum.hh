@@ -22,11 +22,15 @@ namespace nntile::core
 template<typename T>
 void total_sum_accum_async(int worker_hint, Scalar alpha, const Tile<T> &logsumexp,
         const Tile<T> &src, const Tile<int64_t> &class_labels,
-        const Tile<fp32_t> &val, Index ignore_index);
+        const Tile<fp32_t> &val, const Tile<int64_t> &count,
+        const Tile<fp32_t> &inv_count, Index ignore_index, bool mean,
+        bool finalize);
 
 template<typename T>
 void total_sum_accum(int worker_hint, Scalar alpha, const Tile<T> &logsumexp,
         const Tile<T> &src, const Tile<int64_t> &class_labels,
-        const Tile<fp32_t> &val, Index ignore_index);
+        const Tile<fp32_t> &val, const Tile<int64_t> &count,
+        const Tile<fp32_t> &inv_count, Index ignore_index, bool mean,
+        bool finalize);
 
 } // namespace nntile::core

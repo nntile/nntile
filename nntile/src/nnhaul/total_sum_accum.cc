@@ -58,12 +58,14 @@ namespace
 
 template<typename T, typename Arena, typename Sub>
 void total_sum_accum_chunked(Scalar alpha, Index n_labels, Index n_outputs,
-    Index ignore_index, ::nnhaul::Buffer *buf_logsumexp,
+    Index ignore_index, bool mean, bool finalize,
+    ::nnhaul::Buffer *buf_logsumexp,
     ::nnhaul::Buffer *buf_src, ::nnhaul::Buffer *buf_labels,
-    ::nnhaul::Buffer *buf_val, Arena &arena,
+    ::nnhaul::Buffer *buf_val, ::nnhaul::Buffer *buf_count,
+    ::nnhaul::Buffer *buf_inv_count, Arena &arena,
     Sub &&sub)
 {
-    if(n_labels <= 0 || n_outputs <= 0)
+    if(n_labels <= 0 || (n_outputs <= 0 && !finalize))
     {
         return;
     }
@@ -73,6 +75,8 @@ void total_sum_accum_chunked(Scalar alpha, Index n_labels, Index n_outputs,
     bool const chunked_src = cv_src.nchunks > 1;
     T *temp_col = chunked_src ? arena.alloc(std::size_t(n_labels)) : nullptr;
     float *pv = buf_val->get_ptr<float>();
+    int64_t *pc = buf_count->get_ptr<int64_t>();
+    float *pinv = buf_inv_count->get_ptr<float>();
     Index j = 0;
     while(j < n_outputs && arena.ok_state())
     {
@@ -132,8 +136,15 @@ void total_sum_accum_chunked(Scalar alpha, Index n_labels, Index n_outputs,
             psrc,
             cv_labels.ptr(cv_labels.chunk_of(j),
                 std::size_t(j) - cv_labels.chunk_begin(cv_labels.chunk_of(j))),
-            pv);
+            pv, pc, nullptr, false);
         j += L;
+    }
+    if(finalize)
+    {
+        // All pieces counted: a zero-output call turns the sum/count into
+        // the mean (or writes inv_count = 1 for sum).
+        sub(alpha, n_labels, 0, ignore_index, nullptr, nullptr, nullptr, pv,
+            pc, pinv, mean);
     }
 }
 
@@ -166,18 +177,37 @@ void TotalSumAccum<std::tuple<T>>::cpu(void *buffers[], void *cl_args)
     Index n_labels = args->n_labels;
     Index n_outputs = args->n_outputs;
     Index ignore_index = args->ignore_index;
+    bool mean = args->mean;
+    bool finalize = args->finalize;
     // Get interfaces
     auto buf_logsumexp = static_cast<::nnhaul::Buffer *>(buffers[0]);
     auto buf_src = static_cast<::nnhaul::Buffer *>(buffers[1]);
     auto buf_labels = static_cast<::nnhaul::Buffer *>(buffers[2]);
     auto buf_val = static_cast<::nnhaul::Buffer *>(buffers[3]);
+    auto buf_count = finalize
+        ? static_cast<::nnhaul::Buffer *>(buffers[1])
+        : static_cast<::nnhaul::Buffer *>(buffers[4]);
+    auto buf_inv_count = finalize
+        ? static_cast<::nnhaul::Buffer *>(buffers[2])
+        : static_cast<::nnhaul::Buffer *>(buffers[5]);
+    if(finalize)
+    {
+        auto buf_val_f = static_cast<::nnhaul::Buffer *>(buffers[0]);
+        kernel::total_sum_accum::cpu<T>(alpha, 1, 0, ignore_index,
+            nullptr, nullptr, nullptr, buf_val_f->get_ptr<float>(),
+            buf_count->get_ptr<int64_t>(),
+            buf_inv_count->get_ptr<float>(), mean);
+        return;
+    }
     if((buf_logsumexp->chunk_count() == 1) && (buf_src->chunk_count() == 1)
         && (buf_labels->chunk_count() == 1) && (buf_val->chunk_count() == 1)
        )
     {
         kernel::total_sum_accum::cpu<T>(alpha, n_labels, n_outputs,
             ignore_index, buf_logsumexp->get_ptr<T>(), buf_src->get_ptr<T>(),
-            buf_labels->get_ptr<nntile::int64_t>(), buf_val->get_ptr<float>());
+            buf_labels->get_ptr<nntile::int64_t>(), buf_val->get_ptr<float>(),
+            buf_count->get_ptr<int64_t>(),
+            finalize ? buf_inv_count->get_ptr<float>() : nullptr, mean);
         return;
     }
     try
@@ -188,15 +218,20 @@ void TotalSumAccum<std::tuple<T>>::cpu(void *buffers[], void *cl_args)
             n_labels,
             n_outputs,
             ignore_index,
+            mean,
+            finalize,
             buf_logsumexp,
             buf_src,
             buf_labels,
             buf_val,
+            buf_count,
+            buf_inv_count,
             arena,
             [](Scalar al, Index nl, Index no, Index ig, T const *plse,
-                T const *ps, nntile::int64_t const *pb, float *pv) {
+                T const *ps, nntile::int64_t const *pb, float *pv,
+                int64_t *pc, float *pinv, bool mean) {
                 kernel::total_sum_accum::cpu<T>(al, nl, no, ig, plse, ps, pb,
-                    pv);
+                    pv, pc, pinv, mean);
             });
     }
     catch(...)
@@ -250,20 +285,39 @@ void TotalSumAccum<std::tuple<T>>::cuda(void *buffers[], void *cl_args)
     Index n_labels = args->n_labels;
     Index n_outputs = args->n_outputs;
     Index ignore_index = args->ignore_index;
+    bool mean = args->mean;
+    bool finalize = args->finalize;
     // Get interfaces
     auto buf_logsumexp = static_cast<::nnhaul::Buffer *>(buffers[0]);
     auto buf_src = static_cast<::nnhaul::Buffer *>(buffers[1]);
     auto buf_labels = static_cast<::nnhaul::Buffer *>(buffers[2]);
     auto buf_val = static_cast<::nnhaul::Buffer *>(buffers[3]);
+    auto buf_count = finalize
+        ? static_cast<::nnhaul::Buffer *>(buffers[1])
+        : static_cast<::nnhaul::Buffer *>(buffers[4]);
+    auto buf_inv_count = finalize
+        ? static_cast<::nnhaul::Buffer *>(buffers[2])
+        : static_cast<::nnhaul::Buffer *>(buffers[5]);
     // Get CUDA stream
     cudaStream_t stream = ::nnhaul::cuda_stream();
+    if(finalize)
+    {
+        auto buf_val_f = static_cast<::nnhaul::Buffer *>(buffers[0]);
+        kernel::total_sum_accum::cuda<T>(stream, alpha, 1, 0,
+            ignore_index, nullptr, nullptr, nullptr,
+            buf_val_f->get_ptr<float>(), buf_count->get_ptr<int64_t>(),
+            buf_inv_count->get_ptr<float>(), mean);
+        return;
+    }
     if((buf_logsumexp->chunk_count() == 1) && (buf_src->chunk_count() == 1)
         && (buf_labels->chunk_count() == 1) && (buf_val->chunk_count() == 1)
        )
     {
         kernel::total_sum_accum::cuda<T>(stream, alpha, n_labels, n_outputs,
             ignore_index, buf_logsumexp->get_ptr<T>(), buf_src->get_ptr<T>(),
-            buf_labels->get_ptr<nntile::int64_t>(), buf_val->get_ptr<float>());
+            buf_labels->get_ptr<nntile::int64_t>(), buf_val->get_ptr<float>(),
+            buf_count->get_ptr<int64_t>(),
+            finalize ? buf_inv_count->get_ptr<float>() : nullptr, mean);
         return;
     }
     // Chunked single-launch path: whenever any operand is chunked, do the
@@ -303,6 +357,9 @@ void TotalSumAccum<std::tuple<T>>::cuda(void *buffers[], void *cl_args)
                     n_outputs, ignore_index, nullptr, 1, src_tab,
                     Index(cv_src.nchunks), nullptr, 1, nullptr, 1, 1,
                     Index(cv_src.chunk_elems), 1, 1,
+                    buf_count->get_ptr<int64_t>(),
+                    finalize ? buf_inv_count->get_ptr<float>() : nullptr,
+                    mean,
                     cv_lse.ptr(0, 0), cv_lab.ptr(0, 0),
                     cv_val.ptr(0, 0));
                 arena.end(stream);
@@ -342,6 +399,9 @@ void TotalSumAccum<std::tuple<T>>::cuda(void *buffers[], void *cl_args)
                     Index(cv_lab.nchunks), val_tab, Index(cv_val.nchunks),
                     Index(cv_lse.chunk_elems), Index(cv_src.chunk_elems),
                     Index(cv_lab.chunk_elems), Index(cv_val.chunk_elems),
+                    buf_count->get_ptr<int64_t>(),
+                    finalize ? buf_inv_count->get_ptr<float>() : nullptr,
+                    mean,
                     cv_lse.nchunks == 1 ? cv_lse.ptr(0, 0) : nullptr,
                     cv_lab.nchunks == 1 ? cv_lab.ptr(0, 0) : nullptr,
                     cv_val.nchunks == 1 ? cv_val.ptr(0, 0) : nullptr);
@@ -408,8 +468,8 @@ std::uint64_t TotalSumAccum<std::tuple<T>>::footprint(void const *cl_args, std::
 
 template<typename T>
 void TotalSumAccum<std::tuple<T>>::submit(int worker_hint, Scalar alpha, Index n_labels,
-        Index n_outputs, Index ignore_index,
-            ::nnhaul::Handle & logsumexp, ::nnhaul::Handle & src, ::nnhaul::Handle & class_labels, ::nnhaul::Handle & val)
+        Index n_outputs, Index ignore_index, bool mean, bool finalize,
+            ::nnhaul::Handle & logsumexp, ::nnhaul::Handle & src, ::nnhaul::Handle & class_labels, ::nnhaul::Handle & val, ::nnhaul::Handle & count, ::nnhaul::Handle & inv_count)
 {
     // Codelet arguments
     args_t *args = (args_t *)std::malloc(sizeof(*args));
@@ -417,10 +477,24 @@ void TotalSumAccum<std::tuple<T>>::submit(int worker_hint, Scalar alpha, Index n
     args->n_labels = n_labels;
     args->n_outputs = n_outputs;
     args->ignore_index = ignore_index;
+    args->mean = mean;
+    args->finalize = finalize;
     // Submit task: the BODY picks the unchunked fast path or the native
     // chunked column driver; total_sum_accum never stages.
-    ::nntile::nnhaul::insert_task(codelet.raw, worker_hint,
-        { { ACCESS_R, &logsumexp }, { ACCESS_R, &src }, { ACCESS_R, &class_labels }, { ACCESS_RW | ACCESS_COMMUTE, &val } }, args, sizeof(*args));
+    if(finalize)
+    {
+        // Only the accumulator scalars exist on this task.
+        ::nntile::nnhaul::insert_task(codelet.raw, worker_hint,
+            { { ACCESS_RW | ACCESS_COMMUTE, &val },
+              { ACCESS_R, &count },
+              { ACCESS_W, &inv_count } },
+            args, sizeof(*args));
+    }
+    else
+    {
+        ::nntile::nnhaul::insert_task(codelet.raw, worker_hint,
+            { { ACCESS_R, &logsumexp }, { ACCESS_R, &src }, { ACCESS_R, &class_labels }, { ACCESS_RW | ACCESS_COMMUTE, &val }, { ACCESS_RW | ACCESS_COMMUTE, &count }, { ACCESS_RW | ACCESS_COMMUTE, &inv_count } }, args, sizeof(*args));
+    }
     std::free(args);
 
 }

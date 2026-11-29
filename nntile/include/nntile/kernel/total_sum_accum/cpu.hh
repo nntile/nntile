@@ -22,7 +22,8 @@ namespace nntile::kernel::total_sum_accum
 // Compute total sum accumulating from buffers
 template<typename T>
 void cpu(Scalar alpha, Index n_labels, Index n_outputs, Index ignore_index,
-        const T* logsumexp, const T* src, const int64_t* labels, float *val)
+        const T* logsumexp, const T* src, const int64_t* labels, float *val,
+        int64_t *count, float *inv_count, bool mean)
     noexcept;
 
 } // namespace nntile::kernel::total_sum_accum

@@ -374,7 +374,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
     m.def(
         "cross_entropy_forward",
         &torch_nntile::cross_entropy_forward,
-        "NNTile cross-entropy forward; returns (loss, maxsumexp)",
+        "NNTile cross-entropy forward; returns (loss, maxsumexp, inv_count)",
         py::arg("logits"),
         py::arg("target"),
         py::arg("reduction") = 1,
@@ -382,12 +382,12 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
     m.def(
         "cross_entropy_backward",
         &torch_nntile::cross_entropy_backward,
-        "NNTile cross-entropy backward w.r.t. logits (reuses maxsumexp)",
+        "NNTile cross-entropy backward w.r.t. logits",
         py::arg("logits"),
         py::arg("target"),
         py::arg("grad_output"),
         py::arg("maxsumexp"),
-        py::arg("reduction") = 1,
+        py::arg("inv_count"),
         py::arg("ignore_index") = -100);
     m.def(
         "sgd_step",

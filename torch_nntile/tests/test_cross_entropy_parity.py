@@ -134,19 +134,58 @@ def test_cross_entropy_ignore_index_sum_matches_cpu():
     )
 
 
-def test_cross_entropy_mean_with_ignore_index_is_rejected():
-    # PyTorch divides by the non-ignored count; nntile's fused reduction
-    # cannot, so the unsupported combination is rejected instead of
-    # returning a silently mis-scaled mean.
-    logits_nnt = torch.randn(5, 3, dtype=torch.float32).to("nntile")
-    target = torch.tensor([0, 1, -100, 2, -100], dtype=torch.long).to("nntile")
-    with pytest.raises(ValueError, match="use reduction='sum'"):
-        cross_entropy(
-            logits_nnt,
-            target,
-            reduction="mean",
-            ignore_index=-100,
-        )
+def test_cross_entropy_mean_with_ignore_index_matches_cpu():
+    """Mean divides by the non-ignored count, forward and backward."""
+    torch.manual_seed(5)
+    batch, classes = 7, 4
+    logits_cpu = torch.randn(
+        batch, classes, dtype=torch.float32, requires_grad=True
+    )
+    target = torch.tensor([0, 1, -100, 3, 2, -100, 1])
+
+    loss_cpu = F.cross_entropy(logits_cpu, target, reduction="mean")
+    loss_cpu.backward()
+    grad_cpu = logits_cpu.grad.detach().clone()
+
+    logits_nnt = logits_cpu.detach().clone().to("nntile").requires_grad_(True)
+    loss_nnt = cross_entropy(
+        logits_nnt,
+        target.to("nntile"),
+        reduction="mean",
+        ignore_index=-100,
+    )
+    loss_nnt.backward()
+
+    assert torch.allclose(
+        nntile_cpu(loss_nnt.detach()),
+        loss_cpu.detach(),
+        rtol=1e-4,
+        atol=1e-4,
+    )
+    grad_nnt = nntile_cpu(logits_nnt.grad)
+    assert torch.allclose(grad_nnt, grad_cpu, rtol=1e-4, atol=1e-4)
+    # Ignored rows contribute no gradient at all.
+    ignored = target == -100
+    assert torch.count_nonzero(grad_nnt[ignored]) == 0
+
+
+def test_cross_entropy_mean_all_ignored_is_nan_with_zero_grad():
+    logits_cpu = torch.randn(3, 4, dtype=torch.float32, requires_grad=True)
+    target = torch.full((3,), -100)
+    loss_cpu = F.cross_entropy(logits_cpu, target, reduction="mean")
+
+    logits_nnt = logits_cpu.detach().clone().to("nntile").requires_grad_(True)
+    loss_nnt = cross_entropy(
+        logits_nnt,
+        target.to("nntile"),
+        reduction="mean",
+        ignore_index=-100,
+    )
+    loss_nnt.backward()
+
+    assert torch.isnan(loss_cpu)
+    assert torch.isnan(nntile_cpu(loss_nnt.detach()))
+    assert torch.count_nonzero(nntile_cpu(logits_nnt.grad)) == 0
 
 
 def test_cross_entropy_rejects_cpu_target():

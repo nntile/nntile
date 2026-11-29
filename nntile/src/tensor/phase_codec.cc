@@ -444,6 +444,7 @@ nlohmann::json encode_op_attrs(
     {
         attrs["alpha"] = o->alpha;
         attrs["ignore_index"] = o->ignore_index;
+        attrs["mean"] = o->mean;
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorTransposeOp const *>(&op))

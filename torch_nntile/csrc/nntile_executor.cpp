@@ -1043,26 +1043,6 @@ nntile::Index class_graph_axis(c10::IntArrayRef pytorch_logits_shape)
     return static_cast<nntile::Index>(pytorch_logits_shape.size()) - 1;
 }
 
-float cross_entropy_scale(
-    c10::IntArrayRef labels_shape,
-    bool mean_reduction)
-{
-    if (!mean_reduction)
-    {
-        return 1.0f;
-    }
-    nntile::Index total = 1;
-    for (const auto dim : labels_shape)
-    {
-        total *= static_cast<nntile::Index>(dim);
-    }
-    if (total <= 0)
-    {
-        total = 1;
-    }
-    return 1.0f / static_cast<float>(total);
-}
-
 } // namespace
 
 void classic_tensor_cross_entropy_forward_fp32(
@@ -1071,7 +1051,9 @@ void classic_tensor_cross_entropy_forward_fp32(
     std::int64_t ignore_index,
     bool mean_reduction,
     at::Tensor &loss,
-    at::Tensor &maxsumexp)
+    at::Tensor &maxsumexp,
+    at::Tensor &count,
+    at::Tensor &inv_count)
 {
     const std::vector<nntile::Index> logits_graph =
         pytorch_shape_to_graph(logits.sizes());
@@ -1080,8 +1062,6 @@ void classic_tensor_cross_entropy_forward_fp32(
     const nntile::Index class_axis = class_graph_axis(logits.sizes());
     const std::vector<nntile::Index> maxsumexp_graph =
         maxsumexp_graph_shape(logits_graph, class_axis);
-    const float scale = cross_entropy_scale(labels.sizes(), mean_reduction);
-
     auto *logits_node = get_or_create_data_node(
         logits,
         logits_graph,
@@ -1102,6 +1082,16 @@ void classic_tensor_cross_entropy_forward_fp32(
         maxsumexp_graph,
         nntile::DataType::FP32,
         false);
+    auto *count_node = get_or_create_data_node(
+        count,
+        {},
+        nntile::DataType::INT64,
+        false);
+    auto *inv_count_node = get_or_create_data_node(
+        inv_count,
+        {},
+        nntile::DataType::FP32,
+        false);
 
     auto &graph = *logits_node->graph();
     auto *logsumexp_node =
@@ -1116,16 +1106,24 @@ void classic_tensor_cross_entropy_forward_fp32(
         kRedux);
     nntile::tensor::logsumexp(maxsumexp_node, logsumexp_node);
     nntile::tensor::clear(loss_node);
+    nntile::tensor::clear(count_node);
+    nntile::tensor::clear(inv_count_node);
+    // The count of valid labels comes from the same pass; total_sum_accum
+    // divides the sum by it when mean_reduction is set.
     nntile::tensor::total_sum_accum(
-        static_cast<nntile::Scalar>(scale),
+        static_cast<nntile::Scalar>(1.0),
         logsumexp_node,
         logits_node,
         labels_node,
         loss_node,
-        static_cast<nntile::Index>(ignore_index));
+        static_cast<nntile::Index>(ignore_index),
+        count_node,
+        inv_count_node,
+        mean_reduction);
 
     register_data_node(loss, loss_node);
     register_data_node(maxsumexp, maxsumexp_node);
+    register_data_node(inv_count, inv_count_node);
 }
 
 void classic_tensor_cross_entropy_backward_fp32(
@@ -1135,16 +1133,14 @@ void classic_tensor_cross_entropy_backward_fp32(
     const at::Tensor &maxsumexp,
     at::Tensor &grad_row,
     at::Tensor &grad_logits,
-    std::int64_t ignore_index,
-    bool mean_reduction)
+    const at::Tensor &inv_count,
+    std::int64_t ignore_index)
 {
     const std::vector<nntile::Index> logits_graph =
         pytorch_shape_to_graph(logits.sizes());
     const std::vector<nntile::Index> labels_graph =
         pytorch_shape_to_graph(labels.sizes());
     const nntile::Index class_axis = class_graph_axis(logits.sizes());
-    const float ce_scale = cross_entropy_scale(labels.sizes(), mean_reduction);
-
     auto *logits_node = get_or_create_data_node(
         logits,
         logits_graph,
@@ -1180,63 +1176,64 @@ void classic_tensor_cross_entropy_backward_fp32(
         logits_graph,
         nntile::DataType::FP32,
         false);
+    auto *inv_count_node = get_or_create_data_node(
+        inv_count,
+        {},
+        nntile::DataType::FP32,
+        false);
 
-    // Unit / constant scalar grad_output: fold into softmax/subtract scale and
-    // skip broadcast + multiply_slice (autograd ones_like path).
-    const bool fold_constant_grad = grad_output_node->has_constant_value();
-    const float grad_scale = fold_constant_grad
-        ? static_cast<float>(grad_output_node->constant_value())
-        : 1.0f;
-    const float effective_scale = ce_scale * grad_scale;
+    // grad = (grad_output / count) * (softmax - onehot). The division is a
+    // device scalar (inv_count comes from forward), so it cannot be folded
+    // into the host-scalar alpha of softmax/subtract; combine the two
+    // scalars, then broadcast the result over every class row.
+    auto &graph = *logits_node->graph();
+    auto *grad_scale_node = nntile::tensor::multiply(
+        grad_output_node, inv_count_node, static_cast<nntile::Scalar>(1.0));
 
     // softmax writes grad_logits with ACCESS_W; no separate clear().
     nntile::tensor::softmax(
         maxsumexp_node,
         logits_node,
         grad_logits_node,
-        static_cast<nntile::Scalar>(effective_scale),
+        static_cast<nntile::Scalar>(1.0),
         class_axis);
     nntile::tensor::subtract_indexed_outputs(
-        static_cast<nntile::Scalar>(effective_scale),
+        static_cast<nntile::Scalar>(1.0),
         labels_node,
         grad_logits_node,
         static_cast<nntile::Index>(ignore_index));
 
-    if (!fold_constant_grad)
+    auto *grad_row_node = get_or_create_data_node(
+        grad_row,
+        labels_graph,
+        nntile::DataType::FP32,
+        false);
+    nntile::TensorGraph::TensorNode *src_node = grad_scale_node;
+    for (std::size_t dim = 0; dim < labels_graph.size(); ++dim)
     {
-        auto *grad_row_node = get_or_create_data_node(
-            grad_row,
-            labels_graph,
-            nntile::DataType::FP32,
-            false);
-        auto &graph = *logits_node->graph();
-        nntile::TensorGraph::TensorNode *src_node = grad_output_node;
-        for (std::size_t dim = 0; dim < labels_graph.size(); ++dim)
+        nntile::TensorGraph::TensorNode *dst_node = grad_row_node;
+        if (dim + 1 < labels_graph.size())
         {
-            nntile::TensorGraph::TensorNode *dst_node = grad_row_node;
-            if (dim + 1 < labels_graph.size())
-            {
-                std::vector<nntile::Index> dst_shape(
-                    labels_graph.begin(),
-                    labels_graph.begin() +
-                        static_cast<std::ptrdiff_t>(dim) + 1);
-                dst_node = graph.emplace_data(dst_shape, nntile::DataType::FP32)
-                               ->set_name("grad_output_broadcast");
-            }
-            nntile::tensor::scale_slice(
-                static_cast<nntile::Scalar>(1.0),
-                src_node,
-                dst_node,
-                static_cast<nntile::Index>(dim));
-            src_node = dst_node;
+            std::vector<nntile::Index> dst_shape(
+                labels_graph.begin(),
+                labels_graph.begin() +
+                    static_cast<std::ptrdiff_t>(dim) + 1);
+            dst_node = graph.emplace_data(dst_shape, nntile::DataType::FP32)
+                           ->set_name("grad_output_broadcast");
         }
-        nntile::tensor::multiply_slice(
+        nntile::tensor::scale_slice(
             static_cast<nntile::Scalar>(1.0),
-            grad_row_node,
-            grad_logits_node,
-            class_axis);
-        register_data_node(grad_row, grad_row_node);
+            src_node,
+            dst_node,
+            static_cast<nntile::Index>(dim));
+        src_node = dst_node;
     }
+    nntile::tensor::multiply_slice(
+        static_cast<nntile::Scalar>(1.0),
+        grad_row_node,
+        grad_logits_node,
+        class_axis);
+    register_data_node(grad_row, grad_row_node);
 
     register_data_node(grad_logits, grad_logits_node);
 }

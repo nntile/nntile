@@ -55,14 +55,16 @@ TEST_CASE("TensorGraph total_sum_accum structure", "[graph][tensor]")
 
     gt::total_sum_accum(alpha_one, logsumexp, src, labels, val, ignore_index);
 
-    REQUIRE(graph.num_data() == 4);
-    REQUIRE(graph.num_ops() == 1);
+    // val + the implicit count/inv_count scalars are all graph data.
+    REQUIRE(graph.num_data() == 6);
+    // Two accumulator clears plus the reduction.
+    REQUIRE(graph.num_ops() == 3);
 
-    const auto &ops = graph.ops();
-    REQUIRE(ops[0]->op_name() == "TOTAL_SUM_ACCUM");
-    REQUIRE(ops[0]->inputs().size() == 4);
-    REQUIRE(ops[0]->outputs().size() == 1);
-    REQUIRE(ops[0]->outputs()[0] == val);
+    const auto &op = graph.ops()[2];
+    REQUIRE(op->op_name() == "TOTAL_SUM_ACCUM");
+    REQUIRE(op->inputs().size() == 6);
+    REQUIRE(op->outputs().size() == 3);
+    REQUIRE(op->outputs()[0] == val);
 }
 
 TEST_CASE("TensorGraph total_sum_accum rejects null", "[graph][tensor]")

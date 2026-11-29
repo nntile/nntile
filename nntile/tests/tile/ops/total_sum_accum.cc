@@ -31,7 +31,9 @@ TEST_CASE_METHOD(nntile::test::ContextFixture, "TileGraph total_sum_accum", "[gr
     auto *s = g.data(srh, "src", DataType::FP32);
     auto *c = g.data(clh, "cl", DataType::INT64);
     auto *v = g.data(vh, "val", DataType::FP32);
-    tg::total_sum_accum(a, l, s, c, v, ign);
+    auto *cnt = g.data(vh, "count", DataType::INT64);
+    auto *inv = g.data(vh, "inv_count", DataType::FP32);
+    tg::total_sum_accum(a, l, s, c, v, cnt, inv, ign, false, false);
     Runtime r(g);
     r.compile();
     std::vector<float> lse(4), src(3*2*2), v0(1,0.f);
@@ -43,11 +45,15 @@ TEST_CASE_METHOD(nntile::test::ContextFixture, "TileGraph total_sum_accum", "[gr
     r.bind_data(s, src);
     r.bind_data(c, cl);
     r.bind_data(v, v0);
+    r.bind_data(cnt, std::vector<std::int64_t>{0});
+    r.bind_data(inv, std::vector<float>{0.f});
     r.execute();
     r.wait();
     const auto gout = r.get_output<float>(v);
     nntile::core::Tile<fp32_t> L(leh), S(srh), Vref(vh);
     nntile::core::Tile<nntile::int64_t> C(clh);
+    nntile::core::Tile<nntile::int64_t> CNT(vh);
+    nntile::core::Tile<fp32_t> INV(vh);
     using Y = typename fp32_t::repr_t;
     { auto a1=L.acquire(ACCESS_W),a2=S.acquire(ACCESS_W);
       for(Index i=0;i<4;++i) a1[i]=Y(lse[static_cast<size_t>(i)]);
@@ -56,7 +62,10 @@ TEST_CASE_METHOD(nntile::test::ContextFixture, "TileGraph total_sum_accum", "[gr
     { auto b=C.acquire(ACCESS_W);
       b[0]=0; b[1]=1; b[2]=2; b[3]=0; b.release(); }
     { auto z=Vref.acquire(ACCESS_W); z[0]=Y(0.0f); z.release(); }
-    nntile::core::total_sum_accum<fp32_t>(-1, a, L, S, C, Vref, ign);
+    { auto z=CNT.acquire(ACCESS_W); z[0]=0; z.release(); }
+    { auto z=INV.acquire(ACCESS_W); z[0]=Y(0.0f); z.release(); }
+    nntile::core::total_sum_accum<fp32_t>(-1, a, L, S, C, Vref, CNT, INV,
+        ign, false, false);
     task_wait_for_all();
     float tref=0; { auto L2=Vref.acquire(ACCESS_R); tref=static_cast<float>(L2[0]); L2.release(); }
     nntile::test::require_relative_element_error(gout, std::vector<float>{tref});

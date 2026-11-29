@@ -24,7 +24,7 @@ namespace nntile::kernel::total_sum_accum
 template<typename T>
 void cuda(cudaStream_t stream, Scalar alpha, Index n_labels, Index n_outputs,
         Index ignore_index, const T *logsumexp, const T *src, const int64_t *labels,
-        float *val)
+        float *val, int64_t *count, float *inv_count, bool mean)
     noexcept;
 
 //! total_sum_accum over chunked operands on CUDA
@@ -67,6 +67,7 @@ void chunked(cudaStream_t stream, Scalar alpha, Index n_labels,
         const int64_t *const *labels_chunks, Index nlab,
         float *const *val_chunks, Index nval,
         Index elems_lse, Index elems_src, Index elems_lab, Index elems_val,
+        int64_t *count, float *inv_count, bool mean,
         const T *lse0 = nullptr, const int64_t *labels0 = nullptr,
         float *val0 = nullptr,
         ChunkClass cls = chunk_class())
