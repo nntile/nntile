@@ -1,7 +1,5 @@
 /*! @copyright (c) 2026-present Skolkovo Institute of Science and Technology
  *                              (Skoltech), Russia. All rights reserved.
- *                 2023-2026    Artificial Intelligence Research Institute
- *                              (AIRI), Russia. All rights reserved.
  *
  * @file src/nnhaul/stage.cc
  * State of the chunked-handle bookkeeping: the chunked-handle registry.

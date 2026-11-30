@@ -1,7 +1,5 @@
 /*! @copyright (c) 2026-present Skolkovo Institute of Science and Technology
  *                              (Skoltech), Russia. All rights reserved.
- *                 2023-2026    Artificial Intelligence Research Institute
- *                              (AIRI), Russia. All rights reserved.
  *
  * @file include/nntile/nnhaul/stage.hh
  * Chunked-handle bookkeeping for classic NNTile ops on NNHaul tiles: the
