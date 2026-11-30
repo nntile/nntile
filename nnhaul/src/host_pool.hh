@@ -1,7 +1,5 @@
 /*! @copyright (c) 2026-present Skolkovo Institute of Science and Technology
  *                              (Skoltech), Russia. All rights reserved.
- *                 2023-present Artificial Intelligence Research Institute
- *                              (AIRI), Russia. All rights reserved.
  *
  * NNHaul is a task-based dynamic execution engine: a virtual planner
  * builds one plan per batch from a drained snapshot, and a literal

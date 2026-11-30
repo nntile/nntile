@@ -1,13 +1,12 @@
-# @copyright (c) 2022-present Skolkovo Institute of Science and Technology
+# @copyright (c) 2026-present Skolkovo Institute of Science and Technology
 #                              (Skoltech), Russia. All rights reserved.
-#                 2023-present Artificial Intelligence Research Institute
-#                              (AIRI), Russia. All rights reserved.
 #
-# NNTile is software framework for fast training of big neural networks on
-# distributed-memory heterogeneous systems with GPU acceleration.
+# NNHaul is a task-based dynamic execution engine: a virtual planner
+# builds one plan per batch from a drained snapshot, and a literal
+# executor issues exactly the planned operations.
 #
-# @file nnhaul/.gitignore
-# NNTile 2.0 file.
+# @file .gitignore
+# CMake build trees (build*/ and cmake-build-*/) that git never stages.
 #
 # @version 2.0.0
 

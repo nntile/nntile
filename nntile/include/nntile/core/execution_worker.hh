@@ -1,6 +1,6 @@
 /*! @copyright (c) 2022-present Skolkovo Institute of Science and Technology
  *                              (Skoltech), Russia. All rights reserved.
- *                 2023-present Artificial Intelligence Research Institute
+ *                 2023-2026    Artificial Intelligence Research Institute
  *                              (AIRI), Russia. All rights reserved.
  *
  * @file include/nntile/core/execution_worker.hh
