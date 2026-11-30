@@ -1,4 +1,6 @@
-/*! @copyright (c) 2022-present Artificial Intelligence Research Institute
+/*! @copyright (c) 2022-present Skolkovo Institute of Science and Technology
+ *                              (Skoltech), Russia. All rights reserved.
+ *                 2023-2026    Artificial Intelligence Research Institute
  *                              (AIRI), Russia. All rights reserved.
  *
  * @file nntile/tests/tile_graph/append_tensor_graph_phase.cc
