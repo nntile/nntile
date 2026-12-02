@@ -17,21 +17,31 @@
 
 #include <nntile/base_types.hh>
 
+#include <nntile/runtime.hh>
 #include <nntile/tensor/graph.hh>
 #include <nntile/tensor/ops/add.hh>
+#include <nntile/tensor/ops/embedding.hh>
+#include <nntile/tensor/ops/embedding_backward.hh>
 #include <nntile/tensor/ops/fill.hh>
+#include <nntile/tensor/ops/gemm.hh>
 #include <nntile/tensor/ops/invalidate.hh>
 #include <nntile/tensor/ops/scale.hh>
 #include <nntile/tensor/ops/scatter.hh>
 #include <nntile/tensor/ops/unregister.hh>
 #include <nntile/tensor/phase_codec.hh>
+#include <nntile/tensor/tensor_graph_tiling.hh>
+#include <nntile/tile/append_tensor_graph_phase.hh>
+#include <nntile/tile/graph.hh>
+#include <nntile/tile/lowering_context.hh>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include "context_fixture.hh"
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <memory>
 #include <cstring>
 #include <string>
 #include <sys/wait.h>
@@ -444,9 +454,14 @@ TEST_CASE_METHOD(nntile::test::ContextFixture,
     SECTION("nodes is not an array")
     {
         PhaseSession session;
+        // A non-empty op keeps this from being an S-1 gather-only phase,
+        // which deliberately skips reading the node list.
         nlohmann::json const bad = {
             {"nodes", 7},
-            {"ops", nlohmann::json::array()},
+            {"ops", nlohmann::json::array({
+                {{"op_name", "FILL"}, {"inputs", nlohmann::json::array()},
+                    {"outputs", {0}}, {"attrs", {{"val", 1.0}}}},
+            })},
         };
         bool threw = false;
         try
@@ -656,6 +671,278 @@ TEST_CASE_METHOD(nntile::test::ContextFixture,
     }
 }
 
+TEST_CASE_METHOD(nntile::test::ContextFixture,
+    "PhaseSession GEMM matches a local Runtime",
+    "[phase_session]")
+{
+    std::vector<float> const A = {
+        1, 2, 3, 4,
+        5, 6, 7, 8,
+        9, 10, 11, 12,
+    };
+    std::vector<float> const B = {
+        1, 0,
+        0, 1,
+        1, 1,
+        2, -1,
+    };
+
+    // Local reference: the same tensor graph, compiled and run locally.
+    std::vector<float> expected;
+    {
+        TensorGraph local("local_gemm");
+        nntile::TensorRef a = local.data({3, 4});
+        a->set_name("a");
+        nntile::TensorRef b = local.data({4, 2});
+        b->set_name("b");
+        nntile::TensorRef c = nntile::TensorRef::adopt(
+            tensor::gemm(a, b, Scalar{1.0}, false, false, 1, 0));
+        c->set_name("c");
+
+        TensorGraph::PhaseSnapshot const phase = local.seal_phase();
+        auto tiling = std::make_shared<TensorGraphTiling>();
+        tiling->ensure_phase_layouts(local, phase);
+        TileGraph tile("local_gemm_tile");
+        TileGraphIncrementalState inc;
+        TensorNodeToTileMap map;
+        append_tensor_graph_phase(local, phase, tiling, tile, inc, map);
+        Runtime runtime(tile);
+        runtime.compile();
+        runtime.bind_data<float>(a, A);
+        runtime.bind_data<float>(b, B);
+        runtime.execute_range(0, runtime.execution_op_count());
+        runtime.wait();
+        expected = runtime.get_output<float>(c);
+    }
+
+    // Remote: staged ingress for both operands, then the same GEMM.
+    TensorGraph client("client_gemm");
+    nntile::TensorRef stage_a = client.data({3, 4});
+    nntile::TensorRef a = client.data({3, 4});
+    a->set_name("a");
+    nntile::TensorRef stage_b = client.data({4, 2});
+    nntile::TensorRef b = client.data({4, 2});
+    b->set_name("b");
+    tensor::scatter(stage_a, a);
+    tensor::scatter(stage_b, b);
+    nntile::TensorRef c = nntile::TensorRef::adopt(
+        tensor::gemm(a, b, Scalar{1.0}, false, false, 1, 0));
+    c->set_name("c");
+    tensor::unregister(stage_a);
+    tensor::unregister(stage_b);
+
+    nlohmann::json const phase = tensor::encode_phase(client);
+    client.seal_phase();
+    PhaseSession session;
+    session.stage_ingress(static_cast<std::int64_t>(stage_a->id()),
+        encode_values(DataType::FP32,
+            std::vector<double>(A.begin(), A.end())));
+    session.stage_ingress(static_cast<std::int64_t>(stage_b->id()),
+        encode_values(DataType::FP32,
+            std::vector<double>(B.begin(), B.end())));
+    std::vector<std::uint8_t> const payload = session.flush(phase,
+        {static_cast<std::int64_t>(c->id())}, {});
+    REQUIRE(as_floats(payload) == expected);
+}
+
+TEST_CASE_METHOD(nntile::test::ContextFixture,
+    "PhaseSession embedding forward and backward match a local Runtime",
+    "[phase_session]")
+{
+    std::vector<std::int64_t> const index_values = {0, 1, 2, 3};
+    std::vector<float> const vocab_values = {
+        1, 2, 3,
+        4, 5, 6,
+        7, 8, 9,
+        10, 11, 12,
+    };
+
+    std::vector<float> expected_embed;
+    std::vector<float> expected_dvocab;
+    {
+        TensorGraph local("local_embed");
+        nntile::TensorRef index = local.data({2, 2}, DataType::INT64);
+        index->set_name("index");
+        nntile::TensorRef vocab = local.data({4, 3});
+        vocab->set_name("vocab");
+        nntile::TensorRef embed = local.data({2, 2, 3});
+        embed->set_name("embed");
+        nntile::TensorRef dvocab = local.data({4, 3});
+        dvocab->set_name("dvocab");
+        tensor::embedding(index, vocab, embed, 2);
+        tensor::embedding_backward(index, embed, dvocab, 2,
+            Scalar{1.0}, Scalar{0.0}, 0);
+
+        TensorGraph::PhaseSnapshot const phase = local.seal_phase();
+        auto tiling = std::make_shared<TensorGraphTiling>();
+        tiling->ensure_phase_layouts(local, phase);
+        TileGraph tile("local_embed_tile");
+        TileGraphIncrementalState inc;
+        TensorNodeToTileMap map;
+        append_tensor_graph_phase(local, phase, tiling, tile, inc, map);
+        Runtime runtime(tile);
+        runtime.compile();
+        runtime.bind_data<std::int64_t>(index, index_values);
+        runtime.bind_data<float>(vocab, vocab_values);
+        runtime.execute_range(0, runtime.execution_op_count());
+        runtime.wait();
+        expected_embed = runtime.get_output<float>(embed);
+        expected_dvocab = runtime.get_output<float>(dvocab);
+    }
+
+    TensorGraph client("client_embed");
+    nntile::TensorRef stage_index = client.data({2, 2}, DataType::INT64);
+    nntile::TensorRef index = client.data({2, 2}, DataType::INT64);
+    index->set_name("index");
+    nntile::TensorRef stage_vocab = client.data({4, 3});
+    nntile::TensorRef vocab = client.data({4, 3});
+    vocab->set_name("vocab");
+    nntile::TensorRef embed = client.data({2, 2, 3});
+    embed->set_name("embed");
+    nntile::TensorRef dvocab = client.data({4, 3});
+    dvocab->set_name("dvocab");
+    tensor::scatter(stage_index, index);
+    tensor::scatter(stage_vocab, vocab);
+    tensor::embedding(index, vocab, embed, 2);
+    tensor::embedding_backward(index, embed, dvocab, 2,
+        Scalar{1.0}, Scalar{0.0}, 0);
+    tensor::unregister(stage_index);
+    tensor::unregister(stage_vocab);
+
+    nlohmann::json const phase = tensor::encode_phase(client);
+    client.seal_phase();
+    PhaseSession session;
+    session.stage_ingress(static_cast<std::int64_t>(stage_index->id()),
+        encode_values(DataType::INT64,
+            std::vector<double>(index_values.begin(), index_values.end())));
+    session.stage_ingress(static_cast<std::int64_t>(stage_vocab->id()),
+        encode_values(DataType::FP32,
+            std::vector<double>(vocab_values.begin(), vocab_values.end())));
+    std::vector<std::uint8_t> const payload = session.flush(phase,
+        {static_cast<std::int64_t>(embed->id()),
+         static_cast<std::int64_t>(dvocab->id())}, {});
+    std::vector<float> const got = as_floats(payload);
+    REQUIRE(got.size() == expected_embed.size() + expected_dvocab.size());
+    std::vector<float> got_embed(got.begin(),
+        got.begin() + static_cast<std::ptrdiff_t>(expected_embed.size()));
+    std::vector<float> got_dvocab(
+        got.begin() + static_cast<std::ptrdiff_t>(expected_embed.size()),
+        got.end());
+    REQUIRE(got_embed == expected_embed);
+    REQUIRE(got_dvocab == expected_dvocab);
+}
+
+TEST_CASE_METHOD(nntile::test::ContextFixture,
+    "PhaseSession keeps a held node's first-declared shape and dtype",
+    "[phase_session]")
+{
+    PhaseSession session;
+    nlohmann::json const first = {
+        {"nodes", nlohmann::json::array({
+            {{"id", 0}, {"shape", {4}}, {"dtype", "float32"},
+                {"name", "a"}},
+        })},
+        {"ops", nlohmann::json::array({
+            {{"op_name", "FILL"}, {"inputs", nlohmann::json::array()},
+                {"outputs", {0}}, {"attrs", {{"val", 1.0}}}},
+        })},
+    };
+    REQUIRE(session.flush(first, {0}, {}).size() == 4 * sizeof(float));
+
+    // W-10: the same held id with a different shape is InvalidPhase and
+    // names the id; it is never silently replaced.
+    nlohmann::json const changed = {
+        {"nodes", nlohmann::json::array({
+            {{"id", 0}, {"shape", {3}}, {"dtype", "float32"},
+                {"name", "a"}},
+        })},
+        {"ops", nlohmann::json::array({
+            {{"op_name", "FILL"}, {"inputs", nlohmann::json::array()},
+                {"outputs", {0}}, {"attrs", {{"val", 2.0}}}},
+        })},
+    };
+    bool threw = false;
+    try
+    {
+        session.flush(changed, {0}, {});
+    }
+    catch(PhaseSessionError const &err)
+    {
+        threw = true;
+        REQUIRE(err.code == "InvalidPhase");
+        REQUIRE(std::string(err.what()).find("node 0") !=
+            std::string::npos);
+    }
+    REQUIRE(threw);
+}
+
+TEST_CASE_METHOD(nntile::test::ContextFixture,
+    "PhaseSession reuses an id after INVALIDATE with a new shape",
+    "[phase_session]")
+{
+    PhaseSession session;
+    nlohmann::json const first = {
+        {"nodes", nlohmann::json::array({
+            {{"id", 0}, {"shape", {4}}, {"dtype", "float32"},
+                {"name", "a"}},
+        })},
+        {"ops", nlohmann::json::array({
+            {{"op_name", "FILL"}, {"inputs", nlohmann::json::array()},
+                {"outputs", {0}}, {"attrs", {{"val", 1.0}}}},
+            {{"op_name", "INVALIDATE"}, {"inputs", {0}},
+                {"outputs", nlohmann::json::array()}, {"attrs", {}}},
+        })},
+    };
+    session.flush(first, {}, {});
+    REQUIRE(session.resident_nodes() == 0);
+
+    // The id is free again, so a new shape is a fresh declaration.
+    nlohmann::json const reused = {
+        {"nodes", nlohmann::json::array({
+            {{"id", 0}, {"shape", {3}}, {"dtype", "float32"},
+                {"name", "a"}},
+        })},
+        {"ops", nlohmann::json::array({
+            {{"op_name", "FILL"}, {"inputs", nlohmann::json::array()},
+                {"outputs", {0}}, {"attrs", {{"val", 5.0}}}},
+        })},
+    };
+    std::vector<std::uint8_t> const payload =
+        session.flush(reused, {0}, {});
+    REQUIRE(as_floats(payload) == std::vector<float>{5, 5, 5});
+}
+
+TEST_CASE_METHOD(nntile::test::ContextFixture,
+    "PhaseSession gather-only phase ignores node specs",
+    "[phase_session]")
+{
+    PhaseSession session;
+    nlohmann::json const first = {
+        {"nodes", nlohmann::json::array({
+            {{"id", 0}, {"shape", {4}}, {"dtype", "float32"},
+                {"name", "a"}},
+        })},
+        {"ops", nlohmann::json::array({
+            {{"op_name", "FILL"}, {"inputs", nlohmann::json::array()},
+                {"outputs", {0}}, {"attrs", {{"val", 3.0}}}},
+        })},
+    };
+    session.flush(first, {}, {});
+
+    // S-1: no ops -> only gather. A conflicting node spec must be ignored,
+    // not used to drop the held node.
+    nlohmann::json const empty = {
+        {"nodes", nlohmann::json::array({
+            {{"id", 0}, {"shape", {3}}, {"dtype", "float64"},
+                {"name", "a"}},
+        })},
+        {"ops", nlohmann::json::array()},
+    };
+    std::vector<std::uint8_t> const payload =
+        session.flush(empty, {0}, {});
+    REQUIRE(as_floats(payload) == std::vector<float>{3, 3, 3, 3});
+}
+
 // Hidden census probe: only a re-exec'ed child names this case. Its tag
 // is intentionally unique so a visible-tag filter never selects it.
 TEST_CASE_METHOD(nntile::test::CudaContextFixture,
@@ -707,6 +994,41 @@ TEST_CASE_METHOD(nntile::test::CudaContextFixture,
         REQUIRE(err.code == "NoMemory");
     }
     REQUIRE(threw);
+
+    // The fault is latched in the engine (F10): a second PhaseSession on a
+    // fresh graph must fail the same way, not succeed or report Internal.
+    session.teardown();
+    TensorGraph client2("census2");
+    nntile::TensorRef a2 = client2.data({2000000});
+    nntile::TensorRef b2 = client2.data({2000000});
+    nntile::TensorRef c2 = client2.data({2000000});
+    nntile::TensorRef d2 = client2.data({2000000});
+    nntile::TensorRef e2 = client2.data({2000000});
+    nntile::TensorRef f2 = client2.data({2000000});
+    nntile::TensorRef g2 = client2.data({2000000});
+    tensor::fill(Scalar{1.0}, a2);
+    tensor::fill(Scalar{2.0}, b2);
+    tensor::fill(Scalar{3.0}, c2);
+    tensor::fill(Scalar{4.0}, d2);
+    tensor::add(Scalar{1.0}, a2, Scalar{1.0}, b2, e2);
+    tensor::add(Scalar{1.0}, e2, Scalar{1.0}, c2, f2);
+    tensor::add(Scalar{1.0}, f2, Scalar{1.0}, d2, g2);
+    nlohmann::json const phase2 = tensor::encode_phase(client2);
+    client2.seal_phase();
+    PhaseSession second;
+    bool second_threw = false;
+    try
+    {
+        second.flush(phase2,
+            {static_cast<std::int64_t>(g2->id())}, {});
+    }
+    catch(PhaseSessionError const &err)
+    {
+        second_threw = true;
+        INFO("second census code " << err.code << ": " << err.what());
+        REQUIRE(err.code == "NoMemory");
+    }
+    REQUIRE(second_threw);
 }
 
 // NoMemory: the engine's plan-time census fires when one execution's tile

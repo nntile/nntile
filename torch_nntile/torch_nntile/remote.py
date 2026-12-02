@@ -127,7 +127,11 @@ def _fork_child() -> None:
     session._alive = False
     _close_socket(session)
     try:
-        _C.set_recorder_forked_child(True)
+        # Only a session still installed in the recorder needs the guard: a
+        # process that already disconnected can use a local engine in the
+        # child (8.5).
+        if _C.platform_session_active():
+            _C.set_recorder_forked_child(True)
     except Exception:
         pass
 
@@ -154,17 +158,6 @@ def _reset_engine() -> None:
         pass
     try:
         _C.reset_graph_session()
-    except Exception:
-        pass
-
-
-def _register_shutdown_atexit() -> None:
-    try:
-        import torch_nntile
-
-        register = getattr(torch_nntile, "_register_shutdown_atexit", None)
-        if register is not None:
-            register()
     except Exception:
         pass
 
@@ -606,15 +599,17 @@ def connect(
                 "a remote session is already active", "Busy"
             )
 
+    # C-1: a process with no session installed may have a local engine.
+    # Check it before the address, so a missing address does not mask the
+    # actionable "shutdown_context() first" error.
+    if _session is None and _local_engine_in_use():
+        raise RuntimeError(_NO_ENGINE)
+
     address = listen
     if address is None:
         address = os.environ.get(_ENV)
     if not address:
         raise DriverUnavailableError(_NO_ADDRESS)
-
-    # Only a process with no session installed may have a local engine.
-    if _session is None and _local_engine_in_use():
-        raise RuntimeError(_NO_ENGINE)
 
     exchange = _default_handshake if handshake is None else handshake
     sock: socket.socket | None = None
@@ -635,7 +630,10 @@ def connect(
         _install_hooks(session)
         _session = session
         _owner_pid = os.getpid()
-        _register_shutdown_atexit()
+        # D10: no atexit teardown hook. Process exit closes the socket and
+        # the daemon's end-of-stream path frees the slot; registering a
+        # hook here could hang the exit. init_context() keeps its local
+        # engine hook.
         return session
     except BaseException as exc:
         # BaseException: the handshake may raise SystemExit/GeneratorExit
@@ -663,6 +661,15 @@ def disconnect() -> None:
     global _session, _owner_pid
     session = _session
     if session is None:
+        # C-1/C-4: even without an installed session, leave the recorder in
+        # a clean local state. Reset the platform hooks/session state if
+        # they somehow outlived the client object; do not touch a local
+        # graph session that was never remote.
+        try:
+            if _C.platform_session_active():
+                _reset_engine()
+        except Exception:
+            pass
         return
     if _owner_pid != os.getpid():
         # A forked child inherits the session but must not touch it (C-2).

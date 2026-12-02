@@ -31,11 +31,24 @@ namespace torch_nntile
 namespace platform_bind_detail
 {
 
-//! at-fork child handler (8.5). Runs in the forked child; it only stores an
-//! atomic, so it is async-signal-safe.
+//! at-fork child handler (8.5). Runs in the forked child. It arms the
+//! recorder's fork guard only when a session is still installed
+//! (``platform_session_active``), so a process that connected and then
+//! disconnected can fork and keep using a local engine in the child. When
+//! the session is active it also drops the captured Python hook objects
+//! here, under the GIL that the forking thread holds, so a normally
+//! exiting child never destroys them after ``Py_Finalize``.
 inline void fork_child_handler()
 {
+    if (!platform_session_active())
+    {
+        return;
+    }
     set_recorder_forked_child(true);
+    if (PyGILState_Check())
+    {
+        drop_platform_hooks_at_fork_child();
+    }
 }
 
 //! Register the child handler once for the whole process. The hooks are

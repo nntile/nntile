@@ -146,11 +146,6 @@ bool read_full_until(int fd, void *buf, std::size_t n,
     return true;
 }
 
-bool read_full(int fd, void *buf, std::size_t n)
-{
-    return read_full_until(fd, buf, n, nullptr);
-}
-
 void write_all(int fd, void const *buf, std::size_t n)
 {
     suppress_sigpipe(fd);
@@ -218,8 +213,11 @@ void drain_after_error(int fd, std::atomic<bool> const *abort = nullptr)
         }
         auto const left = std::chrono::duration_cast<
             std::chrono::milliseconds>(deadline - now).count();
+        // Poll in short slices so stop() is not delayed by up to a full
+        // second when the peer stays silent.
+        int const slice = static_cast<int>(std::min<long long>(left, 100));
         pollfd pfd{fd, POLLIN, 0};
-        int const rc = ::poll(&pfd, 1, static_cast<int>(left));
+        int const rc = ::poll(&pfd, 1, slice);
         if(rc < 0)
         {
             if(errno == EINTR)
@@ -762,6 +760,9 @@ struct ExecutionDaemon::Impl
     {
     }
 
+    //! Returns an accepted descriptor, -1 when there is nothing to accept
+    //! within the poll slice, or -2 on a permanent poll/accept error (the
+    //! loop then exits instead of spinning).
     int accept_one()
     {
         while(true)
@@ -774,7 +775,11 @@ struct ExecutionDaemon::Impl
                 {
                     continue;
                 }
-                return -1;
+                return -2;
+            }
+            if(pfd.revents & POLLNVAL)
+            {
+                return -2;
             }
             if(rc == 0 || (pfd.revents & POLLIN) == 0)
             {
@@ -821,7 +826,7 @@ struct ExecutionDaemon::Impl
                         std::chrono::milliseconds(10));
                     continue;
                 }
-                return -1;
+                return -2;
             }
             return fd;
         }
@@ -865,6 +870,12 @@ struct ExecutionDaemon::Impl
             }
 
             int const fd = accept_one();
+            if(fd == -2)
+            {
+                // A permanent poll/accept error (e.g. the listener became
+                // invalid): stop the loop rather than spin forever.
+                break;
+            }
             if(fd < 0)
             {
                 std::lock_guard<std::mutex> lock(mutex);
@@ -1042,8 +1053,11 @@ void ExecutionDaemon::Impl::default_handshake(int fd)
 
 bool ExecutionDaemon::Impl::serve_impl(int fd)
 {
-    HandshakeHandler const handler =
-        handshake_handler ? handshake_handler : HandshakeHandler{};
+    // GIL: set_handshake_handler() is forbidden after start(), so the
+    // std::function is immutable for the daemon's lifetime. Use it by
+    // reference, never copy it here: a private handler may own Python
+    // objects, and this session thread holds no GIL guarantee.
+    HandshakeHandler const &handler = handshake_handler;
     try
     {
         if(handler)
@@ -1174,29 +1188,42 @@ bool ExecutionDaemon::Impl::serve_impl(int fd)
             }
             catch(PhaseSessionError const &err)
             {
-                // The per-Flush trace is emitted for failures too.
+                // The per-Flush trace is emitted for failures too, with the
+                // same fields as the success line where they exist.
                 std::fprintf(stderr,
-                    "nntile-executiond: flush failed ops=%zu code=%s "
+                    "nntile-executiond: flush failed ops=%zu gather=%zu "
+                    "compile=%.3fms run=%.3fms resident=%zu code=%s "
                     "message=%s\n",
-                    session.last_phase_ops(), err.code.c_str(), err.what());
+                    session.last_phase_ops(),
+                    session.last_gather_bytes(),
+                    session.last_compile_ms(), session.last_run_ms(),
+                    session.resident_nodes(), err.code.c_str(), err.what());
                 send_error_and_close(fd, err.code, err.what());
                 break;
             }
             catch(std::exception const &err)
             {
                 std::fprintf(stderr,
-                    "nntile-executiond: flush failed ops=%zu code=Internal "
+                    "nntile-executiond: flush failed ops=%zu gather=%zu "
+                    "compile=%.3fms run=%.3fms resident=%zu code=Internal "
                     "message=%s\n",
-                    session.last_phase_ops(), err.what());
+                    session.last_phase_ops(),
+                    session.last_gather_bytes(),
+                    session.last_compile_ms(), session.last_run_ms(),
+                    session.resident_nodes(), err.what());
                 send_error_and_close(fd, "Internal", err.what());
                 break;
             }
             catch(...)
             {
                 std::fprintf(stderr,
-                    "nntile-executiond: flush failed ops=%zu code=Internal "
+                    "nntile-executiond: flush failed ops=%zu gather=%zu "
+                    "compile=%.3fms run=%.3fms resident=%zu code=Internal "
                     "message=unknown exception\n",
-                    session.last_phase_ops());
+                    session.last_phase_ops(),
+                    session.last_gather_bytes(),
+                    session.last_compile_ms(), session.last_run_ms(),
+                    session.resident_nodes());
                 send_error_and_close(fd, "Internal",
                     "unknown exception in Flush");
                 break;
@@ -1214,23 +1241,16 @@ bool ExecutionDaemon::Impl::serve_impl(int fd)
             }
             catch(WireError const &err)
             {
-                // A WireError while writing FlushDone gets one best-effort
-                // Error frame before the session ends.
-                try
-                {
-                    wire_write(fd, {
-                        {"type", "Error"},
-                        {"code", err.code},
-                        {"message", err.what()},
-                    });
-                }
-                catch(...)
-                {
-                }
+                // A WireError while writing FlushDone takes the same path as
+                // every other Error: write it, shut the write side down and
+                // drain the peer, so the client can still read it.
+                send_error_and_close(fd, err.code, err.what());
                 break;
             }
             catch(...)
             {
+                send_error_and_close(fd, "Internal",
+                    "failed to write FlushDone");
                 break;
             }
         }
@@ -1344,7 +1364,7 @@ void ExecutionDaemon::start()
         {
             impl_->loop_thread = std::thread([this]() { impl_->loop(); });
         }
-        catch(...)
+        catch(std::exception const &err)
         {
             // address is now impl_->address; the local is moved from.
             ::close(listen_fd);
@@ -1362,7 +1382,31 @@ void ExecutionDaemon::start()
             }
             impl_->starting.store(false);
             release_slot();
-            throw;
+            // A resource failure creating the accept-loop thread. Code 1 is
+            // "the engine/daemon failed to start"; a failed start leaves no
+            // listener behind and a second start is refused with 64.
+            throw DaemonError(1,
+                std::string("cannot start the accept loop thread: ") +
+                err.what());
+        }
+        catch(...)
+        {
+            ::close(listen_fd);
+            impl_->listen_fd = -1;
+            if(impl_->address.unix_socket)
+            {
+                ::unlink(impl_->address.path.c_str());
+            }
+            try
+            {
+                impl_->ctx.reset();
+            }
+            catch(...)
+            {
+            }
+            impl_->starting.store(false);
+            release_slot();
+            throw DaemonError(1, "cannot start the accept loop thread");
         }
         impl_->starting.store(false);
     }

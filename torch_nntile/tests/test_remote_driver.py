@@ -343,6 +343,74 @@ def test_limit_on_huge_host_copy(unix_daemon):
     assert_client_ok(run_client(script, timeout=900.0))
 
 
+def test_no_memory_latches_and_repeats_after_reconnect(tmp_path):
+    # 10.2 NoMemory: a daemon under a 1 MiB chunk class and a 16 MiB device
+    # cap. The phase's live tile set exceeds the pool, so the engine's
+    # plan-time census throws, latches, and the next session's phase fails
+    # the same way (6.2 class 2).
+    path = str(tmp_path / "nomem.sock")
+    proc = start_daemon(
+        path,
+        extra_env={
+            "NNHAUL_CHUNK_SIZE_MB": "1",
+            "NNHAUL_LIMIT_CUDA_MEM": "16",
+        },
+    )
+    try:
+        script = _script(
+            """
+            import time
+
+            def over_cap():
+                # Four 2,000,000-element FP32 inputs and three add outputs:
+                # at 8 chunks each this is far over the 16-chunk pool.
+                vals = [
+                    torch.full((2_000_000,), float(i + 1),
+                               dtype=torch.float32)
+                    for i in range(4)
+                ]
+                a, b, c, d = [v.to("nntile") for v in vals]
+                e = a + b
+                f = e + c
+                g = f + d
+                g.to("cpu")
+
+            torch_nntile.connect(LISTEN)
+            try:
+                over_cap()
+            except torch_nntile.RemoteDriverError as exc:
+                assert exc.code == "NoMemory", exc.code
+            else:
+                raise AssertionError("over-cap phase did not raise NoMemory")
+            assert not torch_nntile.is_remote()
+            torch_nntile.disconnect()
+
+            # The engine is latched: reconnect and the next phase fails the
+            # same way (not a different code, not success).
+            for _ in range(200):
+                try:
+                    torch_nntile.connect(LISTEN)
+                    break
+                except (torch_nntile.RemoteDriverError,
+                        torch_nntile.DriverUnavailableError):
+                    time.sleep(0.05)
+            else:
+                raise AssertionError("daemon did not serve again")
+            try:
+                over_cap()
+            except torch_nntile.RemoteDriverError as exc:
+                assert exc.code == "NoMemory", exc.code
+            else:
+                raise AssertionError("latched engine did not repeat NoMemory")
+            torch_nntile.disconnect()
+            """,
+            path,
+        )
+        assert_client_ok(run_client(script, timeout=900.0))
+    finally:
+        kill_daemon(proc)
+
+
 def test_tcp_loopback_round_trip():
     listen = free_tcp_address()
     proc = start_daemon(listen, extra_env={"NNTILE_DRIVER_LISTEN": ""})
@@ -377,8 +445,8 @@ def test_tcp_loopback_round_trip():
             listen,
         )
         assert_client_ok(run_client(script))
-        # InvalidPhase reaches the client even when it half-closes right
-        # after sending the Flush.
+        # The Error reaches the client even when it half-closes right after
+        # sending the Flush (the daemon's bounded drain).
         invalid_phase = {
             "nodes": [],
             "ops": [
@@ -392,7 +460,8 @@ def test_tcp_loopback_round_trip():
         }
         reply = raw_flush_reply(listen, invalid_phase, close_write=True)
         assert reply.get("type") == "Error", reply
-        assert reply.get("code") == "InvalidPhase", reply
+        # W-14: an op naming an undeclared node is UnknownOp.
+        assert reply.get("code") == "UnknownOp", reply
         assert "op 0" in str(reply.get("message", "")), reply
     finally:
         assert stop_daemon(proc) == 0
@@ -490,6 +559,10 @@ def test_second_sigterm_during_flush_exits_zero():
         proc.send_signal(signal.SIGTERM)
         stdout, stderr = client.communicate(timeout=180)
         assert client.returncode == 0, stdout + stderr
+        # The daemon socket is gone: the flush must have ended the session
+        # (DriverUnavailableError/RemoteDriverError), not merely returned.
+        assert "ended" in stdout, stdout + stderr
+        assert "ok" not in stdout, stdout + stderr
         assert "done" in stdout, stdout + stderr
     finally:
         if client.poll() is None:

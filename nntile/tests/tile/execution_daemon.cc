@@ -651,6 +651,40 @@ TEST_CASE_METHOD(nntile::test::ContextFixture,
 }
 
 TEST_CASE_METHOD(nntile::test::ContextFixture,
+    "ExecutionDaemon failed start leaves no listener and refuses a retry",
+    "[execution_daemon]")
+{
+    std::string const dir = make_temp_dir();
+    std::string const path = dir + "/missing/sub/sock";
+    {
+        ExecutionDaemon daemon(path);
+        try
+        {
+            daemon.start();
+            FAIL("start() with a missing parent directory must throw");
+        }
+        catch(DaemonError const &err)
+        {
+            REQUIRE(err.code == 3);
+        }
+        // Nothing was left behind.
+        struct stat st{};
+        REQUIRE(::lstat(path.c_str(), &st) != 0);
+        // A failed start consumed the one attempt: a retry is 64.
+        try
+        {
+            daemon.start();
+            FAIL("start() after a failed start must throw");
+        }
+        catch(DaemonError const &err)
+        {
+            REQUIRE(err.code == 64);
+        }
+    }
+    remove_dir(dir);
+}
+
+TEST_CASE_METHOD(nntile::test::ContextFixture,
     "ExecutionDaemon survives a client that closes mid-frame",
     "[execution_daemon]")
 {

@@ -36,9 +36,10 @@ void throw_unknown_op(std::string const &name)
 
 void throw_missing_node(std::int64_t id)
 {
-    // A well-formed op that names an undefined node is a bad phase
-    // (InvalidPhase), not an unknown op name.
-    throw std::runtime_error("missing node " + std::to_string(id));
+    // W-14: an op that names a node the phase does not declare is an
+    // unknown operand, so the daemon reports UnknownOp (not InvalidPhase).
+    throw std::runtime_error(
+        "UnknownOp: missing node " + std::to_string(id));
 }
 
 DataType dtype_from_phase_name(std::string const &name)
@@ -301,20 +302,16 @@ void parse_phase_nodes(
     }
 }
 
-// Drop a held node without recording an UNREGISTER op. A stale id would hand
-// a later phase a node with the old shape (e.g. MULTIPLY_SLICE slice 1 vs
-// tensor N); the client reuses ids after INVALIDATE.
-void forget_phase_node(PhaseNodeMap &refs, std::int64_t id)
+// W-10: a node's shape and dtype are fixed when a phase first declares it.
+// A held id whose new spec disagrees is a bad phase, not a licence to
+// silently replace the node (which would drop values the client may still
+// hold). An id reused after INVALIDATE is not held, so it is simply
+// created by ensure_phase_node below.
+void throw_node_spec_mismatch(std::int64_t id)
 {
-    auto it = refs.find(id);
-    if (it == refs.end())
-    {
-        return;
-    }
-    bool const alive = tensor_nodes_alive();
-    set_tensor_nodes_alive(false);
-    refs.erase(it);
-    set_tensor_nodes_alive(alive);
+    throw std::runtime_error(
+        "node " + std::to_string(id) +
+        " is already declared with a different shape or dtype");
 }
 
 void reconcile_phase_nodes(
@@ -331,7 +328,7 @@ void reconcile_phase_nodes(
         if (it->second->shape() != spec.shape ||
             it->second->dtype() != spec.dtype)
         {
-            forget_phase_node(refs, id);
+            throw_node_spec_mismatch(id);
         }
     }
 }
@@ -351,15 +348,15 @@ TensorRef ensure_phase_node(
     auto it = refs.find(id);
     if (it != refs.end() && it->second)
     {
-        // A held id must agree with this phase's spec. A mismatch means the
-        // client reused a freed id (an INVALIDATE that was not replayed, or
-        // a session that skipped one); replace the stale node.
-        if (it->second->shape() == spec.shape &&
-            it->second->dtype() == spec.dtype)
+        // W-10: a held id is fixed by its first declaration. A mismatch is
+        // an InvalidPhase naming the id, not a silent replacement; a freed
+        // id (after INVALIDATE) is no longer in refs and is created below.
+        if (it->second->shape() != spec.shape ||
+            it->second->dtype() != spec.dtype)
         {
-            return it->second;
+            throw_node_spec_mismatch(id);
         }
-        forget_phase_node(refs, id);
+        return it->second;
     }
     TensorRef t = graph.data(spec.shape, spec.dtype);
     if (!spec.name.empty())

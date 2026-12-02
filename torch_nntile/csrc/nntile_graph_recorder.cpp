@@ -134,8 +134,24 @@ std::atomic<bool> g_platform_staging{false};
 std::atomic<bool> g_platform_session_ended{false};
 //! Python-free hook objects. The captured Python object lives in the
 //! binding's adapter lambdas, owned by ``nntile_platform_bind.h``.
-PlatformIngressHook g_platform_ingress;
-PlatformFlushHook g_platform_flush;
+//!
+//! Deliberately leaked (allocated once, never deleted): if a process exits
+//! without ``disconnect()`` (D10), the std::function still owns a
+//! ``py::object`` when Python finalises. A static destructor would run
+//! after ``Py_Finalize`` and crash; leaking the (empty or captured) hooks
+//! at process exit is harmless, and every normal path clears them under
+//! the GIL.
+struct PlatformHookState
+{
+    PlatformIngressHook ingress;
+    PlatformFlushHook flush;
+};
+
+PlatformHookState &platform_hooks()
+{
+    static PlatformHookState *state = new PlatformHookState();
+    return *state;
+}
 //! Value of ``tensor_nodes_alive()`` at the moment a staging session was
 //! installed; ``clear_platform_hooks`` restores it.
 bool g_saved_tensor_nodes_alive = true;
@@ -265,8 +281,6 @@ void collect_pending_output_reclaim_locked(
 {
 }
 
-void sync_param_grad_aliases_locked();
-
 void compile_graph_locked();
 
 void run_graph_locked();
@@ -337,7 +351,7 @@ void platform_ingress_unlocked(
     void const *host,
     std::size_t nbytes)
 {
-    if (!g_platform_ingress)
+    if (!platform_hooks().ingress)
     {
         throw std::runtime_error(
             "torch_nntile: platform ingress hook is not set");
@@ -357,7 +371,7 @@ void platform_ingress_unlocked(
     lock.unlock();
     try
     {
-        g_platform_ingress(node_id, host, nbytes, shape, dtype);
+        platform_hooks().ingress(node_id, host, nbytes, shape, dtype);
     }
     catch (...)
     {
@@ -365,11 +379,16 @@ void platform_ingress_unlocked(
         throw;
     }
     lock.lock();
-    // P1: the hook must not have reset (or replaced) the graph underneath
-    // the staging/logical raw pointers the caller is about to use.
+    // The hook must not have reset (or replaced) the graph underneath the
+    // staging/logical raw pointers the caller is about to use. Poison the
+    // session only in staging mode; the private logical path keeps its
+    // previous retry behaviour (finding 9).
     if (g_graph.get() != graph_before)
     {
-        g_compile_failed = true;
+        if (g_platform_staging.load(std::memory_order_acquire))
+        {
+            g_compile_failed = true;
+        }
         throw std::runtime_error(
             "torch_nntile: the TensorGraph changed during the platform "
             "ingress hook; reset_graph_session() is required");
@@ -381,16 +400,21 @@ std::string platform_flush_unlocked(
     std::vector<std::int64_t> const &gather_ids,
     bool wait_only)
 {
-    if (!g_platform_flush)
+    if (!platform_hooks().flush)
     {
         throw std::runtime_error(
             "torch_nntile: platform flush hook is not set");
     }
-    // P3: a previous flush/compile failure poisoned the session; refuse to
-    // encode a phase that would silently drop a step. A session that already
-    // ended is not poisoned: let the call reach the hook, whose liveness
-    // check raises DriverUnavailableError (and no phase is sent).
-    if (g_compile_failed &&
+    bool const staging =
+        g_platform_staging.load(std::memory_order_acquire);
+    // A previous flush/compile failure poisoned a staging session; refuse
+    // to encode a phase that would silently drop a step. A session that
+    // already ended is not poisoned: let the call reach the hook, whose
+    // liveness check raises DriverUnavailableError (and no phase is sent).
+    // The private logical path keeps its previous retry behaviour
+    // (finding 9), so both this refusal and the poisoning below are
+    // staging-only.
+    if (staging && g_compile_failed &&
         !g_platform_session_ended.load(std::memory_order_acquire))
     {
         throw std::runtime_error(
@@ -398,8 +422,6 @@ std::string platform_flush_unlocked(
             "reset_graph_session() is required before flushing again "
             "(continuing would silently drop a step)");
     }
-    bool const staging =
-        g_platform_staging.load(std::memory_order_acquire);
     bool const have_graph = g_graph != nullptr;
     std::vector<std::int64_t> invalidate_ids;
     if (staging && have_graph)
@@ -429,7 +451,7 @@ std::string platform_flush_unlocked(
         // Only now encode the pending [seal_cursor, num_ops) range, so the
         // INVALIDATE ops above are on the wire.
     }
-    // P1: a flush with no graph (right after connect, 8.3) still sends the
+    // a flush with no graph (right after connect, 8.3) still sends the
     // empty PhaseIR; it just has nothing to gather or invalidate. Do not
     // return early - the client expects the empty phase on the wire.
     std::vector<std::int64_t> const no_ids;
@@ -438,7 +460,7 @@ std::string platform_flush_unlocked(
     std::vector<std::int64_t> const &effective_invalidate =
         have_graph ? invalidate_ids : no_ids;
     std::string const phase = encode_pending_phase_locked();
-    // P1: cursor captured before releasing the mutex, so a hook that
+    // cursor captured before releasing the mutex, so a hook that
     // records through the (now unlocked) recorder is detected below.
     nntile::TensorGraph *const graph_before = g_graph.get();
     bool const compile_failed_before = g_compile_failed;
@@ -449,7 +471,7 @@ std::string platform_flush_unlocked(
     std::string gathered;
     try
     {
-        gathered = g_platform_flush(
+        gathered = platform_hooks().flush(
             phase,
             effective_gather,
             wait_only,
@@ -462,21 +484,25 @@ std::string platform_flush_unlocked(
         // compile cannot continue on partial state. If the client already
         // marked the session ended, leave the recorder unpoisoned: the next
         // platform call must reach the hook and report the dead session.
-        if (!g_platform_session_ended.load(std::memory_order_acquire))
+        if (staging &&
+            !g_platform_session_ended.load(std::memory_order_acquire))
         {
             g_compile_failed = true;
         }
         throw;
     }
     lock.lock();
-    // P1: if the graph was reset/replaced, or the hook recorded ops that
+    // if the graph was reset/replaced, or the hook recorded ops that
     // were never encoded in this PhaseIR, sealing and dropping would lose
     // them. Poison the session instead.
     if (g_graph.get() != graph_before ||
         g_compile_failed != compile_failed_before ||
         (have_graph && g_graph->num_ops() != seal_to))
     {
-        g_compile_failed = true;
+        if (staging)
+        {
+            g_compile_failed = true;
+        }
         throw std::runtime_error(
             "torch_nntile: the TensorGraph changed during the platform "
             "flush hook (ops were recorded but not sent); "
@@ -1689,8 +1715,8 @@ void set_platform_hooks(
     // the GIL (the pybind wrapper asserts it).
     clear_platform_hooks();
     std::unique_lock<std::recursive_mutex> lock = lock_recorder_mutex();
-    g_platform_ingress = std::move(ingress);
-    g_platform_flush = std::move(flush);
+    platform_hooks().ingress = std::move(ingress);
+    platform_hooks().flush = std::move(flush);
     bool const staging = ingress_mode == "staging";
     // 8.3 (F8.5): a dropping TensorRef records nothing for the whole
     // staging session. Save the value in force so clear_platform_hooks can
@@ -1713,8 +1739,8 @@ void clear_platform_hooks()
     PlatformFlushHook old_flush;
     {
         std::unique_lock<std::recursive_mutex> lock = lock_recorder_mutex();
-        old_ingress = std::move(g_platform_ingress);
-        old_flush = std::move(g_platform_flush);
+        old_ingress = std::move(platform_hooks().ingress);
+        old_flush = std::move(platform_hooks().flush);
         bool const was_staging =
             g_platform_staging.exchange(false, std::memory_order_release);
         g_platform_mode.store(false, std::memory_order_release);
@@ -1731,6 +1757,26 @@ void clear_platform_hooks()
 void set_recorder_forked_child(bool forked)
 {
     g_forked_child.store(forked, std::memory_order_release);
+}
+
+void drop_platform_hooks_at_fork_child()
+{
+    // A forked child has no other threads, so the recorder mutex may be
+    // held by a thread that does not exist here; do not take it. The
+    // binding calls this only with the GIL held, so the captured Python
+    // callables inside the std::functions are destroyed safely, at fork
+    // time, and can never run after Py_Finalize.
+    PlatformIngressHook ingress = std::move(platform_hooks().ingress);
+    PlatformFlushHook flush = std::move(platform_hooks().flush);
+    bool const was_staging =
+        g_platform_staging.exchange(false, std::memory_order_release);
+    g_platform_mode.store(false, std::memory_order_release);
+    g_platform_session_ended.store(false, std::memory_order_release);
+    if (was_staging)
+    {
+        nntile::set_tensor_nodes_alive(g_saved_tensor_nodes_alive);
+    }
+    // ingress and flush destruct here, under the caller's GIL.
 }
 
 bool has_graph_session()

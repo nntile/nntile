@@ -219,6 +219,39 @@ def _resolve_lib_layout() -> tuple[Path, Path, Path, Path]:
     return nntile_lib, torch_lib, nntile_inc, nntile_source
 
 
+def _nlohmann_include_dir(nntile_lib_dir: Path, torch_lib_dir: Path) -> str:
+    """Return an include dir that contains ``nlohmann/json.hpp``.
+
+    Search order: the CMake build tree's FetchContent copy, the install
+    prefix, every ``CMAKE_PREFIX_PATH`` entry's ``include``, every
+    ``CPLUS_INCLUDE_PATH`` entry, then the sandbox image's ``/opt/deps``.
+    """
+    candidates: list[Path] = []
+    for parent in (Path(nntile_lib_dir).parent, Path(torch_lib_dir).parent):
+        candidates.append(parent / "_deps" / "nlohmann_json-src" / "include")
+    if prefix := os.environ.get("NNTILE_PREFIX"):
+        candidates.append(Path(prefix) / "include")
+    for entry in os.environ.get("CMAKE_PREFIX_PATH", "").split(os.pathsep):
+        if entry:
+            candidates.append(Path(entry) / "include")
+    for entry in os.environ.get("CPLUS_INCLUDE_PATH", "").split(os.pathsep):
+        if entry:
+            candidates.append(Path(entry))
+    candidates.append(Path("/opt/deps/include"))
+
+    tried: list[str] = []
+    for candidate in candidates:
+        tried.append(str(candidate))
+        if (candidate / "nlohmann" / "json.hpp").is_file():
+            return str(candidate)
+    raise RuntimeError(
+        "torch_nntile: cannot find nlohmann/json.hpp. Build libnntile with "
+        "FetchContent (so the header is under the build tree's _deps) or "
+        "install nlohmann_json and set NNTILE_PREFIX, CMAKE_PREFIX_PATH or "
+        "CPLUS_INCLUDE_PATH. Tried:\n  " + "\n  ".join(tried)
+    )
+
+
 def _nntile_extension_kwargs() -> dict:
     """Build kwargs for torch_nntile._C (links libtorch_nntile + libnntile)."""
     nntile_lib_dir, torch_lib_dir, nntile_inc, nntile_source = _resolve_lib_layout()
@@ -243,14 +276,10 @@ def _nntile_extension_kwargs() -> dict:
         str(nntile_inc),
         str(nntile_source / "nntile" / "include"),
     ]
-    # The public execution-driver header includes nlohmann/json.hpp. In a
-    # CMake build tree the dependency lives under _deps; an installed prefix
-    # finds it through nntileConfig instead.
-    for parent in (Path(nntile_lib_dir).parent, Path(torch_lib_dir).parent):
-        candidate = parent / "_deps" / "nlohmann_json-src" / "include"
-        if (candidate / "nlohmann" / "json.hpp").is_file():
-            include_dirs.append(str(candidate))
-            break
+    # The public execution-driver header includes nlohmann/json.hpp. Resolve
+    # it from the CMake build tree (_deps), an installed prefix, a CMake
+    # prefix path, an include path, or the sandbox image's /opt/deps.
+    include_dirs.append(_nlohmann_include_dir(nntile_lib_dir, torch_lib_dir))
     library_dirs: list[str] = [str(nntile_lib_dir), str(torch_lib_dir)]
     libraries: list[str] = ["torch_nntile", "nntile"]
     extra_link_args: list[str] = []

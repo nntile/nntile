@@ -16,6 +16,7 @@
 #include <nntile/phase_session.hh>
 
 #include <nntile/base_types.hh>
+#include <nntile/remote_execution_driver.hh>
 #include <nntile/dtype.hh>
 #include <nntile/runtime.hh>
 #include <nntile/tensor/graph.hh>
@@ -38,9 +39,8 @@ namespace nntile
 namespace
 {
 
-//! W-2's payload cap.
-constexpr std::size_t kMaxPayload =
-    static_cast<std::size_t>(2) * 1024 * 1024 * 1024;
+//! W-2's payload cap (one definition, in the wire header).
+constexpr std::size_t kMaxPayload = kWireMaxPayload;
 
 using SteadyClock = std::chrono::steady_clock;
 
@@ -204,9 +204,14 @@ void bind_bytes(Runtime &runtime, TensorGraph::TensorNode const *node,
     }
     case DataType::BOOL:
     {
-        std::vector<std::uint8_t> values(bytes);
-        runtime.bind_data<bool>(node,
-            reinterpret_cast<bool const *>(values.data()), values.size());
+        // Never reinterpret bytes as bool: bool has its own value
+        // representation. Convert explicitly (any non-zero byte is true).
+        std::unique_ptr<bool[]> values(new bool[bytes.size()]);
+        for(std::size_t i = 0; i < bytes.size(); ++i)
+        {
+            values[i] = bytes[i] != 0;
+        }
+        runtime.bind_data<bool>(node, values.get(), bytes.size());
         break;
     }
     case DataType::FP16:
@@ -439,8 +444,18 @@ std::vector<std::uint8_t> PhaseSession::flush(
 
     nlohmann::json nodes;
     std::vector<nlohmann::json> ops;
+    // S-1: a phase with no ops only gathers. Skip decode/parse/reconcile
+    // entirely so a gather-only flush can never touch a held node's spec.
+    bool phase_empty = false;
+    if(phase_ir.is_object())
+    {
+        auto const op_it = phase_ir.find("ops");
+        phase_empty = op_it == phase_ir.end() || op_it->is_null() ||
+            (op_it->is_array() && op_it->empty());
+    }
     // An unknown op name is UnknownOp with its index; decode_phase checks
     // the same allowlist but without an index.
+    if(!phase_empty)
     try
     {
         if(phase_ir.is_object())
@@ -499,41 +514,46 @@ std::vector<std::uint8_t> PhaseSession::flush(
     }
 
     // S-2: the replay is apply_phase's own loop, unwound here only so an
-    // error can name the op index.
-    tensor::PhaseNodeSpecs specs;
-    try
+    // error can name the op index. S-1 skips all of it for an empty phase.
+    if(!phase_empty)
     {
-        tensor::parse_phase_nodes(nodes, specs);
-        // Reused ids must not resolve to a stale held node (see
-        // reconcile_phase_nodes); this also makes has_out correct.
-        tensor::reconcile_phase_nodes(d.refs, specs);
-    }
-    catch(std::exception const &err)
-    {
-        throw PhaseSessionError("InvalidPhase", err.what());
-    }
-    for(std::size_t index = 0; index < ops.size(); ++index)
-    {
-        std::string const name = op_name_of(ops[index]);
+        tensor::PhaseNodeSpecs specs;
         try
         {
-            for(std::int64_t id: op_ids(ops[index], "inputs"))
-            {
-                if(d.refs.count(id) == 0)
-                {
-                    tensor::ensure_phase_node(d.graph, d.refs, specs, id);
-                }
-            }
-            tensor::record_phase_op(d.graph, ops[index], d.refs, specs);
+            tensor::parse_phase_nodes(nodes, specs);
+            // W-10: a held id must keep its first-declared shape/dtype;
+            // reconcile throws InvalidPhase naming the id on a mismatch.
+            tensor::reconcile_phase_nodes(d.refs, specs);
         }
         catch(std::exception const &err)
         {
-            std::string const what = err.what();
-            std::string const message = "op " + std::to_string(index) +
-                " (" + name + "): " + what;
-            throw PhaseSessionError(
-                starts_with(what, "UnknownOp:") ? "UnknownOp" : "InvalidPhase",
-                message);
+            throw PhaseSessionError("InvalidPhase", err.what());
+        }
+        for(std::size_t index = 0; index < ops.size(); ++index)
+        {
+            std::string const name = op_name_of(ops[index]);
+            try
+            {
+                for(std::int64_t id: op_ids(ops[index], "inputs"))
+                {
+                    if(d.refs.count(id) == 0)
+                    {
+                        tensor::ensure_phase_node(
+                            d.graph, d.refs, specs, id);
+                    }
+                }
+                tensor::record_phase_op(d.graph, ops[index], d.refs, specs);
+            }
+            catch(std::exception const &err)
+            {
+                std::string const what = err.what();
+                std::string const message = "op " + std::to_string(index) +
+                    " (" + name + "): " + what;
+                throw PhaseSessionError(
+                    starts_with(what, "UnknownOp:")
+                        ? "UnknownOp" : "InvalidPhase",
+                    message);
+            }
         }
     }
 
@@ -664,9 +684,15 @@ std::vector<std::uint8_t> PhaseSession::flush(
                 }
                 catch(std::exception const &err)
                 {
-                    throw PhaseSessionError("Internal",
+                    // The census can fire while binding staged ingress
+                    // (the bind allocates tiles); it is the same latched
+                    // NoMemory fault as under execution.
+                    std::string const what = err.what();
+                    throw PhaseSessionError(
+                        starts_with(what, "plan-time census:")
+                            ? "NoMemory" : "Internal",
                         "bind node " + std::to_string(entry.first) +
-                        ": " + err.what());
+                        ": " + what);
                 }
                 bound.push_back(entry.first);
             }
@@ -718,6 +744,12 @@ std::vector<std::uint8_t> PhaseSession::flush(
             throw PhaseSessionError("Internal",
                 "gather node " + std::to_string(id) + ": " + err.what());
         }
+    }
+    if(payload.size() != gather_bytes)
+    {
+        throw PhaseSessionError("Internal",
+            "gathered " + std::to_string(payload.size()) +
+            " bytes but expected " + std::to_string(gather_bytes));
     }
     d.last_bytes = payload.size();
 

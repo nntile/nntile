@@ -114,12 +114,35 @@ void total_sum_accum(
         throw std::invalid_argument(
             "total_sum_accum: input tensors must be non-null");
     }
-    // The optional accumulators are created only after the always-present
-    // operands are known to be distinct, so a refused call leaves the graph
-    // untouched.
-    validate_distinct_operands("total_sum_accum",
-        {{"logsumexp", logsumexp}, {"src", src},
-         {"class_labels", class_labels}, {"val", val}});
+    // Validate every caller-supplied operand before creating a missing
+    // optional, so a refused call leaves no orphan node behind.
+    if(count != nullptr && inv_count != nullptr)
+    {
+        validate_distinct_operands("total_sum_accum",
+            {{"logsumexp", logsumexp}, {"src", src},
+             {"class_labels", class_labels}, {"val", val},
+             {"count", count}, {"inv_count", inv_count}});
+    }
+    else if(count != nullptr)
+    {
+        validate_distinct_operands("total_sum_accum",
+            {{"logsumexp", logsumexp}, {"src", src},
+             {"class_labels", class_labels}, {"val", val},
+             {"count", count}});
+    }
+    else if(inv_count != nullptr)
+    {
+        validate_distinct_operands("total_sum_accum",
+            {{"logsumexp", logsumexp}, {"src", src},
+             {"class_labels", class_labels}, {"val", val},
+             {"inv_count", inv_count}});
+    }
+    else
+    {
+        validate_distinct_operands("total_sum_accum",
+            {{"logsumexp", logsumexp}, {"src", src},
+             {"class_labels", class_labels}, {"val", val}});
+    }
     // Tests and sum-only callers need not pass the accumulation scalars;
     // create graph-private ones when omitted.
     if(count == nullptr)

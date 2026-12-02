@@ -54,6 +54,7 @@ jobs:
           python3 -m py_compile \
             torch_nntile/torch_nntile/remote.py \
             torch_nntile/torch_nntile/executiond.py \
+            torch_nntile/tests/_remote_test_utils.py \
             torch_nntile/tests/test_remote_driver.py \
             torch_nntile/tests/test_remote_client_errors.py \
             torch_nntile/tests/test_executiond_cli.py \
@@ -131,10 +132,11 @@ jobs:
       - name: C++ remote-engine suites at 1 MiB
         run: |
           set -eu
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/build/nntile:$GITHUB_WORKSPACE/build/nnhaul:$GITHUB_WORKSPACE/build/torch_nntile"
           NNHAUL_CHUNK_SIZE_MB=1 \
           NNHAUL_LIMIT_CUDA_MEM=2048 \
           NNHAUL_LIMIT_CPU_MEM=256 \
-          ctest --test-dir build -j1 --output-on-failure \
+          ctest --test-dir build -j1 --no-tests=error --output-on-failure \
             -R '^tests_tile_(execution_daemon|remote_execution_driver|phase_session)$|^tests_tensor_ops_(adam_step|adamw_step|sgd_step|embedding|embedding_backward|total_sum_accum|rope|rope_backward)$'
 
       - name: build the torch_nntile extension
@@ -149,6 +151,7 @@ jobs:
       - name: Python remote-engine suites
         run: |
           set -eu
+          set -o pipefail
           export PYTHONPATH=/tmp/testenv
           export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/build/nntile:$GITHUB_WORKSPACE/build/torch_nntile"
           export NNTILE_ENABLE_LOCAL_COMPILER=1

@@ -152,20 +152,6 @@ def free_tcp_address() -> str:
     return f"127.0.0.1:{port}"
 
 
-def wait_for_path(path: str, timeout: float = 30.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if not path:
-            return
-        try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
-                probe.connect(path)
-                return
-        except OSError:
-            time.sleep(0.05)
-    raise AssertionError(f"daemon socket {path!r} never appeared")
-
-
 def _wire_connect(address: str) -> socket.socket:
     if address.startswith("/"):
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

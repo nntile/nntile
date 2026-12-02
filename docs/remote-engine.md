@@ -41,9 +41,9 @@ torch_nntile.disconnect()
 ```
 
 The daemon prints one `listening` event on stdout when it is ready and one
-trace line per phase on stderr (op count, gathered bytes, compile and run
-time, resident nodes). That trace is the example of what a phase looks
-like.
+trace line per Flush on stderr (op count, gathered bytes, compile and run
+time, resident nodes); a failed Flush prints the same fields plus the code
+and message. That trace is the example of what a phase looks like.
 
 ## Trust model
 

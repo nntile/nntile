@@ -486,6 +486,8 @@ def daemon(tmp_path_factory):
             "BOGUS_OP",
         ),
         (
+            # W-14: an op naming an undeclared node is UnknownOp, and the
+            # message still names the op and its index.
             {
                 "nodes": [],
                 "ops": [
@@ -497,7 +499,7 @@ def daemon(tmp_path_factory):
                     }
                 ],
             },
-            "InvalidPhase",
+            "UnknownOp",
             "ADD",
         ),
     ],
@@ -733,6 +735,90 @@ def test_reconnect_after_error_records_then_connects(tmp_path, daemon):
         assert not torch_nntile.is_remote()
         """
     assert_client_ok(_run_fake(body, str(tmp_path / "reconnect.sock")))
+
+
+def test_process_exit_without_disconnect_frees_the_daemon_slot(daemon):
+    # D10: connect() installs no atexit teardown hook. A process that
+    # connects and exits without disconnect() must finish promptly (the
+    # socket close is the teardown) and the daemon must free its slot.
+    import time
+
+    path, _ = daemon
+    result = run_client(
+        textwrap.dedent(
+            f"""
+            import torch
+            import torch_nntile
+            torch_nntile.connect({path!r})
+            x = torch.ones(4, dtype=torch.float32).to("nntile")
+            assert x.to("cpu").tolist() == [1.0] * 4
+            print("exiting", flush=True)
+            """
+        ),
+        timeout=120,
+    )
+    assert_client_ok(result)
+    assert "exiting" in result.stdout
+
+    second = run_client(
+        textwrap.dedent(
+            f"""
+            import time
+            import torch
+            import torch_nntile
+            for _ in range(400):
+                try:
+                    torch_nntile.connect({path!r})
+                    break
+                except (torch_nntile.RemoteDriverError,
+                        torch_nntile.DriverUnavailableError):
+                    time.sleep(0.05)
+            else:
+                raise AssertionError("daemon did not free the slot")
+            y = torch.ones(4, dtype=torch.float32).to("nntile")
+            assert y.to("cpu").tolist() == [1.0] * 4
+            torch_nntile.disconnect()
+            """
+        ),
+        timeout=120,
+    )
+    assert_client_ok(second)
+
+
+def test_fork_after_disconnect_uses_a_local_engine(daemon):
+    # C-2/8.5 regression: the at-fork guard must not poison a child of a
+    # process that connected and then disconnected. The child creates a
+    # local engine (normal interpreter shutdown runs its atexit hook) and
+    # must not raise the forked-session RuntimeError.
+    path, _ = daemon
+    script = textwrap.dedent(
+        f"""
+        import os
+        import sys
+        import torch
+        import torch_nntile
+
+        torch_nntile.connect({path!r})
+        x = torch.ones(4, dtype=torch.float32).to("nntile")
+        assert x.to("cpu").tolist() == [1.0] * 4
+        torch_nntile.disconnect()
+        assert not torch_nntile.is_remote()
+
+        pid = os.fork()
+        if pid == 0:
+            try:
+                torch_nntile.init_context()
+                y = torch.ones(4, dtype=torch.float32).to("nntile")
+                assert y.to("cpu").tolist() == [1.0] * 4
+                torch_nntile.shutdown_context()
+            except BaseException:
+                os._exit(1)
+            sys.exit(0)
+        _, status = os.waitpid(pid, 0)
+        assert os.waitstatus_to_exitcode(status) == 0, status
+        """
+    )
+    assert_client_ok(run_client(script))
 
 
 def test_fork_with_a_long_lived_child_keeps_one_session(tmp_path):

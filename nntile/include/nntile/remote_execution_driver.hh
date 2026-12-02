@@ -63,7 +63,8 @@ void wire_write(int fd, nlohmann::json const &header,
         std::vector<std::uint8_t>());
 
 //! ``start()`` failure. Codes: 64 a bad address or a second start, 3 an
-//! address in use or unusable, 1 the engine failed to start.
+//! address in use or unusable, 1 the engine or the accept loop thread
+//! failed to start.
 struct DaemonError: std::runtime_error
 {
     int code;
@@ -82,9 +83,13 @@ struct DaemonError: std::runtime_error
 //! closes the connection silently.
 //!
 //! The descriptor is owned by the daemon: the handler must not close or
-//! shut it down. The default handshake's cached device name is private,
-//! so a custom handler must supply its own ``device`` string in its
-//! ``HandshakeOk`` reply (or read ``ExecutionDaemon::device_name()``).
+//! shut it down. A custom handler must supply its own ``device`` string in
+//! its ``HandshakeOk`` reply; it may read ``ExecutionDaemon::device_name()``
+//! (public, cached by ``start()``). The handler runs on the session thread,
+//! which holds no GIL guarantee: a private handler that touches Python must
+//! acquire it itself. The handler is held by reference after ``start()``
+//! (the setter is forbidden then); the daemon never copies it on the
+//! session thread.
 using HandshakeHandler = std::function<void(int fd)>;
 
 //! A daemon on an absolute Unix socket path or ``HOST:PORT``. It owns the

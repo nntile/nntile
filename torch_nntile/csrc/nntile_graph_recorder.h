@@ -138,6 +138,12 @@ void set_platform_session_ended(bool ended);
 //! on a mutex a thread of the parent held.
 void set_recorder_forked_child(bool forked);
 
+//! Drop the platform hooks in a forked child (8.5). The child has no other
+//! threads, so this takes no recorder mutex; the binding calls it with the
+//! GIL held, so the captured ``py::object`` callables are destroyed before
+//! interpreter finalisation. Also clears the platform session state.
+void drop_platform_hooks_at_fork_child();
+
 void copy_nntile_tensor_to_cpu(const at::Tensor &src, at::Tensor &dst);
 
 //! Gather a (possibly strided / offset) nntile view to a contiguous CPU
