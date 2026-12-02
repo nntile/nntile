@@ -145,6 +145,14 @@ void parse_phase_nodes(
     nlohmann::json const &nodes,
     PhaseNodeSpecs &specs);
 
+//! Drop held ids whose shape/dtype disagree with this phase's specs. The
+//! client reuses node ids after INVALIDATE; a stale entry must not be handed
+//! to an in-place op (``has_out``) or read by ``need`` before
+//! ``ensure_phase_node`` gets a chance to replace it.
+void reconcile_phase_nodes(
+    PhaseNodeMap &refs,
+    PhaseNodeSpecs const &specs);
+
 //! Create ``graph.data`` for ``id`` if missing. Honors PhaseIR dtype.
 TensorRef ensure_phase_node(
     TensorGraph &graph,

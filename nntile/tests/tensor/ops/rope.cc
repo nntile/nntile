@@ -22,12 +22,14 @@
 #include "nntile/tensor.hh"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <catch2/generators/catch_generators_all.hpp>
 #include <numeric>
 
 using namespace nntile;
 using namespace nntile;
 namespace gt = nntile::tensor;
+using Catch::Matchers::ContainsSubstring;
 
 namespace
 {
@@ -97,6 +99,46 @@ TEST_CASE("TensorGraph rope structure", "[graph][tensor]")
     REQUIRE(ops[0]->inputs().size() == 3);
     REQUIRE(ops[0]->outputs().size() == 1);
     REQUIRE(ops[0]->outputs()[0] == dst);
+}
+
+TEST_CASE("TensorGraph rope rejects aliased operands", "[graph][tensor]")
+{
+    TensorGraph graph("test");
+    nntile::TensorRef sin = graph.data({2});
+    sin->set_name("sin");
+    nntile::TensorRef cos = graph.data({2});
+    cos->set_name("cos");
+    nntile::TensorRef src = graph.data({4});
+    src->set_name("src");
+    nntile::TensorRef dst = graph.data({4});
+    dst->set_name("dst");
+
+    auto rope = [](TensorGraph::TensorNode *s,
+                   TensorGraph::TensorNode *c,
+                   TensorGraph::TensorNode *a,
+                   TensorGraph::TensorNode *b)
+    {
+        gt::rope(s, c, a, b);
+    };
+
+    REQUIRE_THROWS_WITH(rope(sin, sin, src, dst),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE_THROWS_WITH(rope(sin, cos, sin, dst),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE_THROWS_WITH(rope(sin, cos, src, sin),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE_THROWS_WITH(rope(sin, cos, cos, dst),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE_THROWS_WITH(rope(sin, cos, src, cos),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE_THROWS_WITH(rope(sin, cos, src, src),
+        ContainsSubstring("must be distinct tensors"));
+    // The output-creating overload must refuse before it
+    // allocates the output node.
+    REQUIRE_THROWS_WITH(gt::rope(sin, sin, src),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE(graph.num_data() == 4);
+    REQUIRE(graph.num_ops() == 0);
 }
 
 TEST_CASE("TensorGraph rope rejects null", "[graph][tensor]")

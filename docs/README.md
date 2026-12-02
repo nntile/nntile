@@ -53,6 +53,7 @@ docs/
   chunked-tiles.md          Chunk model, kernels and driver modes
   unused-code.md            Unused/reference-only code registry
   upgrading-2.0.md          Breaking changes from 1.x
+  remote-engine.md          Experimental remote engine (proof of concept)
 ```
 
 Package-level docs also live next to the code:

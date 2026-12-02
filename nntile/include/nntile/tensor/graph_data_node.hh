@@ -17,11 +17,14 @@
 // Standard library headers
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
+#include <iterator>
 #include <memory>
 #include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 // NNTile headers
@@ -196,6 +199,28 @@ inline void validate_same_shape_and_merge(TensorGraph::TensorNode *a,
                 " vs " + std::to_string(b->shape()[i]) + ")");
         }
         merge_axis(a->mutable_axes()[i], b->mutable_axes()[i]);
+    }
+}
+
+//! Reject two operand positions that name the same tensor.
+//! A node in two positions of one op reaches the engine as two buffers for
+//! one tile, which the engine refuses with a latched fault; for the ops that
+//! call this the positions have different meanings, so the alias is always a
+//! caller's error.
+inline void validate_distinct_operands(const std::string &op_name,
+    std::initializer_list<std::pair<const char *,
+        TensorGraph::TensorNode *>> operands)
+{
+    for (auto it = operands.begin(); it != operands.end(); ++it)
+    {
+        for (auto jt = std::next(it); jt != operands.end(); ++jt)
+        {
+            if (it->second == jt->second)
+            {
+                throw std::invalid_argument(op_name + ": " + it->first +
+                    " and " + jt->first + " must be distinct tensors");
+            }
+        }
     }
 }
 

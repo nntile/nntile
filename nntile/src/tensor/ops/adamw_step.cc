@@ -39,6 +39,9 @@ void adamw_step(Index num_iter, Scalar beta_1, Scalar beta_2,
     {
         throw std::invalid_argument("adamw_step: tensors must be non-null");
     }
+    validate_distinct_operands("adamw_step",
+        {{"grad", grad}, {"first_moment", first_moment},
+         {"second_moment", second_moment}, {"p", p}});
     if(grad->graph() != first_moment->graph() ||
        first_moment->graph() != second_moment->graph() ||
        second_moment->graph() != p->graph())

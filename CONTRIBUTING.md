@@ -41,6 +41,18 @@ python3 -m pip install build-nnhaul/wheelhouse/torch_nntile-*.whl
 python3 torch_nntile/tools/smoke_test_wheel.py
 ```
 
+### Wheel smoke (no GPU; before a release)
+
+`pip install` the wheel in a clean venv, then:
+
+```bash
+nntile-executiond --help              # 0, prints the usage line
+nntile-executiond                     # 64
+python -c "import torch_nntile; assert torch_nntile.is_remote() is False"
+```
+
+The remote engine is experimental; see `docs/remote-engine.md`.
+
 ## Style
 
 Follow `STYLE_GUIDE.md` and `.clang-format`.

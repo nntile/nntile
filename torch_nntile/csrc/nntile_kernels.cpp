@@ -96,6 +96,18 @@ at::Scalar tensor_to_scalar(const at::Tensor &self)
     {
         return *self.data_ptr<int64_t>();
     }
+    if (self.scalar_type() == at::ScalarType::Bool)
+    {
+        return at::Scalar(*self.data_ptr<bool>());
+    }
+    if (self.scalar_type() == at::ScalarType::Half)
+    {
+        return at::Scalar(*self.data_ptr<at::Half>());
+    }
+    if (self.scalar_type() == at::ScalarType::BFloat16)
+    {
+        return at::Scalar(*self.data_ptr<at::BFloat16>());
+    }
     TORCH_CHECK(false, "Unsupported dtype for _local_scalar_dense on nntile");
     return at::Scalar();
 }
@@ -593,7 +605,10 @@ at::Tensor copy_from(
     at::Tensor mutable_dst = dst;
     if (dst.is_cpu() && is_nntile_device(src.device()))
     {
-        if (has_graph_session())
+        // 8.4 (F9): the platform branch of copy_nntile_tensor_to_cpu serves
+        // both platform ingress modes - "logical" and "staging" - the
+        // latter with no local graph session.
+        if (has_graph_session() || platform_session_active())
         {
             // .cpu() may allocate a strided host buffer matching the
             // nntile view; gather into a contiguous temp then copy_.

@@ -39,6 +39,7 @@
 #include "nntile_module_to.h"
 
 #include "nntile_platform_bind.h"
+#include <nntile/remote_execution_driver.hh>
 
 #include <torch_nntile/models/bert.hh>
 #include <torch_nntile/models/deep_relu.hh>
@@ -90,6 +91,66 @@ void init_context_py(
         ncuda,
         verbose,
         cpu_fallback);
+}
+
+namespace
+{
+
+PyObject *g_daemon_error_type = nullptr;
+
+void translate_daemon_error(nntile::DaemonError const &err)
+{
+    py::object type = py::reinterpret_borrow<py::object>(g_daemon_error_type);
+    py::object instance = type(err.what());
+    instance.attr("code") = err.code;
+    PyErr_SetObject(type.ptr(), instance.ptr());
+}
+
+} // namespace
+
+//! ``_C.ExecutionDaemon`` (9.2) and its ``DaemonError`` with ``.code``.
+//! Both methods release the GIL around the C++ call.
+void bind_execution_daemon(py::module_ &m)
+{
+    g_daemon_error_type = PyErr_NewException(
+        "torch_nntile._C.DaemonError", PyExc_RuntimeError, nullptr);
+    if (g_daemon_error_type == nullptr)
+    {
+        throw py::error_already_set();
+    }
+    m.add_object(
+        "DaemonError",
+        py::reinterpret_borrow<py::object>(g_daemon_error_type));
+    py::class_<nntile::ExecutionDaemon>(m, "ExecutionDaemon")
+        .def(py::init<std::string>(), py::arg("listen"))
+        .def(
+            "start",
+            [](nntile::ExecutionDaemon &daemon)
+            {
+                try
+                {
+                    py::gil_scoped_release release;
+                    daemon.start();
+                }
+                catch (nntile::DaemonError const &err)
+                {
+                    translate_daemon_error(err);
+                    throw py::error_already_set();
+                }
+            },
+            "Bind, probe the address, then initialise CUDA")
+        .def(
+            "stop",
+            [](nntile::ExecutionDaemon &daemon)
+            {
+                py::gil_scoped_release release;
+                daemon.stop();
+            },
+            "Stop the accept loop and the session")
+        .def(
+            "listen",
+            &nntile::ExecutionDaemon::listen,
+            py::return_value_policy::reference_internal);
 }
 
 std::vector<std::int64_t> parse_tile_sizes_py(const py::object &tile_sizes)
@@ -241,7 +302,12 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
         "has_pending_graph",
         &torch_nntile::has_pending_graph,
         "Whether a deferred TensorGraph is waiting for compile/run");
+    m.def(
+        "has_graph_session",
+        &torch_nntile::has_graph_session,
+        "Whether the local recorder owns a compiled engine session");
     torch_nntile::bind_platform_hooks(m);
+    torch_nntile::bind_execution_daemon(m);
     m.def(
         "set_axis_group_name",
         &torch_nntile::set_axis_group_name_py,

@@ -23,6 +23,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <catch2/generators/catch_generators_all.hpp>
 #include <cstdint>
 #include <numeric>
@@ -30,6 +31,7 @@
 using namespace nntile;
 using namespace nntile;
 namespace gt = nntile::tensor;
+using Catch::Matchers::ContainsSubstring;
 
 namespace
 {
@@ -68,6 +70,30 @@ TEST_CASE("TensorGraph total_sum_accum structure", "[graph][tensor]")
     REQUIRE(op->outputs()[0] == val);
 }
 
+TEST_CASE(
+    "TensorGraph total_sum_accum rejects aliased operands", "[graph][tensor]")
+{
+    TensorGraph graph("test");
+    nntile::TensorRef logsumexp = graph.data({4});
+    logsumexp->set_name("logsumexp");
+    nntile::TensorRef src = graph.data({4, 3});
+    src->set_name("src");
+    nntile::TensorRef labels = graph.data({4}, DataType::INT64);
+    labels->set_name("labels");
+    nntile::TensorRef val = graph.data({}, DataType::FP32);
+    val->set_name("val");
+    nntile::TensorRef count = graph.data({}, DataType::INT64);
+    count->set_name("count");
+
+    // val is the sum, inv_count the reciprocal of the count: one tensor in
+    // both roles would make the finalize step read what it overwrites.
+    REQUIRE_THROWS_WITH(
+        gt::total_sum_accum(alpha_one, logsumexp, src, labels, val,
+            ignore_index, count, val, false),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE(graph.num_ops() == 0);
+}
+
 TEST_CASE("TensorGraph total_sum_accum rejects null", "[graph][tensor]")
 {
     TensorGraph graph("test");
@@ -95,6 +121,28 @@ TEST_CASE("TensorGraph total_sum_accum rejects null", "[graph][tensor]")
         gt::total_sum_accum(
             alpha_one, logsumexp, src, labels, nullptr, ignore_index),
         std::invalid_argument);
+}
+
+TEST_CASE(
+    "TensorGraph total_sum_accum aliases before creating scalars",
+    "[graph][tensor]")
+{
+    TensorGraph graph("test");
+    nntile::TensorRef logsumexp = graph.data({4});
+    logsumexp->set_name("logsumexp");
+    nntile::TensorRef src = graph.data({4, 3});
+    src->set_name("src");
+    nntile::TensorRef labels = graph.data({4}, DataType::INT64);
+    labels->set_name("labels");
+
+    // val aliases logsumexp; count and inv_count are omitted. The refusal
+    // must come before their emplace_data calls.
+    REQUIRE_THROWS_WITH(
+        gt::total_sum_accum(alpha_one, logsumexp, src, labels, logsumexp,
+            ignore_index),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE(graph.num_data() == 3);
+    REQUIRE(graph.num_ops() == 0);
 }
 
 TEST_CASE(

@@ -9,6 +9,10 @@
 
 #include "nntile_tensor_gc.h"
 
+#include <nntile/base_types.hh>
+#include <nntile/dtype.hh>
+
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -89,25 +93,50 @@ bool skip_nntile_kernels();
 //! Platform kernel: Ingress / Flush instead of local NNHaul.
 //! When hooks are set, ``.to("nntile")`` sends host bytes and
 //! ``.to("cpu")`` encodes the pending TensorGraph as PhaseIR.
+//!
+//! The hooks are type-erased ``std::function`` objects: this header and
+//! the recorder library are built without Python headers and must not
+//! contain Python object handles. The pybind wrapper in
+//! ``nntile_platform_bind.h`` owns the Python callables, adapts them and
+//! acquires the GIL; the recorder only invokes these Python-free hooks.
 using PlatformIngressHook = std::function<void(
-    std::int64_t node_id,
-    void const *host,
-    std::size_t nbytes,
-    std::vector<std::int64_t> const &shape,
-    std::string const &dtype)>;
+    std::int64_t staging_id,
+    void const *data,
+    std::size_t size,
+    std::vector<nntile::Index> const &shape,
+    nntile::DataType dtype)>;
 
 using PlatformFlushHook = std::function<std::string(
     std::string const &phase_json,
     std::vector<std::int64_t> const &gather_ids,
-    bool wait_only)>;
+    bool wait_only,
+    std::vector<std::int64_t> const &invalidate_ids)>;
 
+//! Install the hooks. ``ingress_mode`` is ``"logical"`` or ``"staging"``;
+//! the pybind wrapper validates it before calling this.
 void set_platform_hooks(
     PlatformIngressHook ingress,
-    PlatformFlushHook flush);
+    PlatformFlushHook flush,
+    std::string ingress_mode);
 
+//! Must be called with the GIL held: it destroys the ``std::function``
+//! objects, and the binding's captured Python callables with them. It is
+//! the only place a captured Python object is destroyed, so no static
+//! Python object destructor can run after interpreter finalization.
 void clear_platform_hooks();
 
 bool platform_session_active();
+
+//! Mark the installed platform session as ended (C-3). A flush that failed
+//! because the session died then leaves the recorder unpoisoned, so the next
+//! platform call reaches the hook and reports DriverUnavailable. Cleared by
+//! ``set_platform_hooks``/``clear_platform_hooks``.
+void set_platform_session_ended(bool ended);
+
+//! Process-global fork guard (8.5): the client's at-fork handler sets this
+//! in a forked child so every recorder lock site raises instead of waiting
+//! on a mutex a thread of the parent held.
+void set_recorder_forked_child(bool forked);
 
 void copy_nntile_tensor_to_cpu(const at::Tensor &src, at::Tensor &dst);
 

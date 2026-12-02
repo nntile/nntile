@@ -22,12 +22,14 @@
 #include "nntile/tensor.hh"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <catch2/generators/catch_generators_all.hpp>
 #include <numeric>
 
 using namespace nntile;
 using namespace nntile;
 namespace gt = nntile::tensor;
+using Catch::Matchers::ContainsSubstring;
 
 namespace
 {
@@ -59,6 +61,32 @@ TEST_CASE("TensorGraph sgd_step structure", "[graph][tensor]")
     REQUIRE(ops[0]->op_name() == "SGD_STEP");
     REQUIRE(ops[0]->inputs().size() == 3);
     REQUIRE(ops[0]->outputs().size() == 2);
+}
+
+TEST_CASE("TensorGraph sgd_step rejects aliased operands", "[graph][tensor]")
+{
+    TensorGraph graph("test");
+    nntile::TensorRef grad = graph.data({4, 5});
+    grad->set_name("grad");
+    nntile::TensorRef velocity = graph.data({4, 5});
+    velocity->set_name("velocity");
+    nntile::TensorRef p = graph.data({4, 5});
+    p->set_name("p");
+
+    auto sgd = [](TensorGraph::TensorNode *g,
+                  TensorGraph::TensorNode *v,
+                  TensorGraph::TensorNode *x)
+    {
+        gt::sgd_step(1, 0.9, 0.001, 0.0, 0.0, false, g, v, x);
+    };
+
+    REQUIRE_THROWS_WITH(sgd(grad, grad, p),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE_THROWS_WITH(sgd(grad, velocity, grad),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE_THROWS_WITH(sgd(grad, velocity, velocity),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE(graph.num_ops() == 0);
 }
 
 TEST_CASE("TensorGraph sgd_step rejects null tensors", "[graph][tensor]")

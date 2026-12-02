@@ -123,8 +123,45 @@ std::unique_ptr<nntile::TensorGraph> g_graph;
 //! next reset that finds no Holds anywhere.
 std::vector<std::unique_ptr<nntile::TensorGraph>> g_retired_graphs;
 std::atomic<bool> g_platform_mode{false};
+//! True while ``set_platform_hooks(ingress_mode="staging")`` is installed
+//! (8.1): ingress travels as a staging node and the flush hook takes the
+//! fourth argument.
+std::atomic<bool> g_platform_staging{false};
+//! Set by the client when its session ends (C-3). A flush hook that fails
+//! because the session is dead must not poison the recorder: the next
+//! platform call has to reach the hook and raise DriverUnavailable instead
+//! of the "previous flush failed" error.
+std::atomic<bool> g_platform_session_ended{false};
+//! Python-free hook objects. The captured Python object lives in the
+//! binding's adapter lambdas, owned by ``nntile_platform_bind.h``.
 PlatformIngressHook g_platform_ingress;
 PlatformFlushHook g_platform_flush;
+//! Value of ``tensor_nodes_alive()`` at the moment a staging session was
+//! installed; ``clear_platform_hooks`` restores it.
+bool g_saved_tensor_nodes_alive = true;
+//! Process-global fork guard (8.5). Set by the client's at-fork handler.
+std::atomic<bool> g_forked_child{false};
+
+bool recorder_in_forked_child()
+{
+    return g_forked_child.load(std::memory_order_acquire);
+}
+
+//! The one lock helper every ``g_recorder_mutex`` site calls (8.5). A fork
+//! can leave the mutex held by a thread the child does not have, so a
+//! child raises instead of waiting. The deleter path
+//! (``on_tensor_impl_released``) tests ``recorder_in_forked_child`` and
+//! returns before calling this, being noexcept.
+std::unique_lock<std::recursive_mutex> lock_recorder_mutex()
+{
+    if (recorder_in_forked_child())
+    {
+        throw std::runtime_error(
+            "the session belongs to the parent process; a forked child "
+            "cannot use torch_nntile - start a new process");
+    }
+    return std::unique_lock<std::recursive_mutex>(g_recorder_mutex);
+}
 struct ParamGradEntry
 {
     nntile::TensorGraph::TensorNode *grad_node = nullptr;
@@ -269,39 +306,6 @@ void throw_if_local_compiler_disabled_locked()
         "platform.");
 }
 
-std::string platform_dtype_name(nntile::DataType dtype)
-{
-    switch (dtype)
-    {
-    case nntile::DataType::FP32:
-        return "float32";
-    case nntile::DataType::FP64:
-        return "float64";
-    case nntile::DataType::FP16:
-        return "float16";
-    case nntile::DataType::BF16:
-        return "bfloat16";
-    case nntile::DataType::INT64:
-        return "int64";
-    case nntile::DataType::BOOL:
-        return "bool";
-    default:
-        return nntile::dtype_to_string(dtype);
-    }
-}
-
-std::vector<std::int64_t> shape_as_i64(
-    std::vector<nntile::Index> const &shape)
-{
-    std::vector<std::int64_t> out;
-    out.reserve(shape.size());
-    for (nntile::Index dim : shape)
-    {
-        out.push_back(static_cast<std::int64_t>(dim));
-    }
-    return out;
-}
-
 std::string encode_pending_phase_locked()
 {
     if (g_graph == nullptr)
@@ -321,9 +325,15 @@ void seal_pending_phase_locked()
     g_graph->seal_phase();
 }
 
+// The local compile's pre-seal statements (8.3); defined further down.
+void sync_param_grad_aliases_locked();
+void apply_pending_axis_tiling_locked();
+void prepare_invalidate_selection_locked();
+void flush_released_logicals_locked();
+
 void platform_ingress_unlocked(
     std::unique_lock<std::recursive_mutex> &lock,
-    nntile::TensorGraph::TensorNode *logical,
+    nntile::TensorGraph::TensorNode *node,
     void const *host,
     std::size_t nbytes)
 {
@@ -332,20 +342,38 @@ void platform_ingress_unlocked(
         throw std::runtime_error(
             "torch_nntile: platform ingress hook is not set");
     }
-    if (logical == nullptr)
+    if (node == nullptr)
     {
         throw std::runtime_error(
-            "torch_nntile: platform ingress needs a logical node");
+            "torch_nntile: platform ingress needs a node");
     }
     std::int64_t const node_id =
-        static_cast<std::int64_t>(logical->id());
-    std::vector<std::int64_t> const shape =
-        shape_as_i64(logical->shape());
-    std::string const dtype =
-        platform_dtype_name(logical->dtype());
+        static_cast<std::int64_t>(node->id());
+    // 8.1: no hook runs under the recorder mutex. The hook is a type-erased
+    // std::function; its binding adapter acquires the GIL.
+    nntile::TensorGraph *const graph_before = g_graph.get();
+    std::vector<nntile::Index> const shape = node->shape();
+    nntile::DataType const dtype = node->dtype();
     lock.unlock();
-    g_platform_ingress(node_id, host, nbytes, shape, dtype);
+    try
+    {
+        g_platform_ingress(node_id, host, nbytes, shape, dtype);
+    }
+    catch (...)
+    {
+        lock.lock();
+        throw;
+    }
     lock.lock();
+    // P1: the hook must not have reset (or replaced) the graph underneath
+    // the staging/logical raw pointers the caller is about to use.
+    if (g_graph.get() != graph_before)
+    {
+        g_compile_failed = true;
+        throw std::runtime_error(
+            "torch_nntile: the TensorGraph changed during the platform "
+            "ingress hook; reset_graph_session() is required");
+    }
 }
 
 std::string platform_flush_unlocked(
@@ -358,14 +386,110 @@ std::string platform_flush_unlocked(
         throw std::runtime_error(
             "torch_nntile: platform flush hook is not set");
     }
+    // P3: a previous flush/compile failure poisoned the session; refuse to
+    // encode a phase that would silently drop a step. A session that already
+    // ended is not poisoned: let the call reach the hook, whose liveness
+    // check raises DriverUnavailableError (and no phase is sent).
+    if (g_compile_failed &&
+        !g_platform_session_ended.load(std::memory_order_acquire))
+    {
+        throw std::runtime_error(
+            "torch_nntile: a previous platform flush failed after sealing; "
+            "reset_graph_session() is required before flushing again "
+            "(continuing would silently drop a step)");
+    }
+    bool const staging =
+        g_platform_staging.load(std::memory_order_acquire);
+    bool const have_graph = g_graph != nullptr;
+    std::vector<std::int64_t> invalidate_ids;
+    if (staging && have_graph)
+    {
+        // 8.3 step 1: the five statements the local compile runs before
+        // sealing, in order; append_invalidates is what turns dropped
+        // temporaries into INVALIDATE ops (F8.4).
+        sync_param_grad_aliases_locked();
+        apply_pending_axis_tiling_locked();
+        prepare_invalidate_selection_locked();
+        flush_released_logicals_locked();
+        nntile::tensor::append_invalidates_for_unmarked_unsealed(*g_graph);
+        // No execution session exists in this mode, so collect and
+        // destroy the nodes that died since the last flush here.
+        std::vector<nntile::TensorGraph::TensorNode *> dead =
+            g_graph->collect_dead_data_nodes();
+        invalidate_ids.reserve(dead.size());
+        for (nntile::TensorGraph::TensorNode *node : dead)
+        {
+            if (node != nullptr)
+            {
+                invalidate_ids.push_back(
+                    static_cast<std::int64_t>(node->id()));
+            }
+        }
+        g_graph->destroy_data_nodes(dead);
+        // Only now encode the pending [seal_cursor, num_ops) range, so the
+        // INVALIDATE ops above are on the wire.
+    }
+    // P1: a flush with no graph (right after connect, 8.3) still sends the
+    // empty PhaseIR; it just has nothing to gather or invalidate. Do not
+    // return early - the client expects the empty phase on the wire.
+    std::vector<std::int64_t> const no_ids;
+    std::vector<std::int64_t> const &effective_gather =
+        have_graph ? gather_ids : no_ids;
+    std::vector<std::int64_t> const &effective_invalidate =
+        have_graph ? invalidate_ids : no_ids;
     std::string const phase = encode_pending_phase_locked();
+    // P1: cursor captured before releasing the mutex, so a hook that
+    // records through the (now unlocked) recorder is detected below.
+    nntile::TensorGraph *const graph_before = g_graph.get();
+    bool const compile_failed_before = g_compile_failed;
+    std::size_t const seal_to = have_graph ? g_graph->num_ops() : 0;
+    // 8.1: no hook runs under the recorder mutex. The binding adapter takes
+    // the GIL and calls 3-arg (logical) or 4-arg (staging) Python callables.
     lock.unlock();
-    std::string gathered = g_platform_flush(
-        phase,
-        gather_ids,
-        wait_only);
+    std::string gathered;
+    try
+    {
+        gathered = g_platform_flush(
+            phase,
+            effective_gather,
+            wait_only,
+            effective_invalidate);
+    }
+    catch (...)
+    {
+        lock.lock();
+        // C-3: a failed flush ends the session; poison it so a later
+        // compile cannot continue on partial state. If the client already
+        // marked the session ended, leave the recorder unpoisoned: the next
+        // platform call must reach the hook and report the dead session.
+        if (!g_platform_session_ended.load(std::memory_order_acquire))
+        {
+            g_compile_failed = true;
+        }
+        throw;
+    }
     lock.lock();
+    // P1: if the graph was reset/replaced, or the hook recorded ops that
+    // were never encoded in this PhaseIR, sealing and dropping would lose
+    // them. Poison the session instead.
+    if (g_graph.get() != graph_before ||
+        g_compile_failed != compile_failed_before ||
+        (have_graph && g_graph->num_ops() != seal_to))
+    {
+        g_compile_failed = true;
+        throw std::runtime_error(
+            "torch_nntile: the TensorGraph changed during the platform "
+            "flush hook (ops were recorded but not sent); "
+            "reset_graph_session() is required");
+    }
+    // 8.3 step 3: seal the sent range first, then drop the sealed ops
+    // (the local compaction, :1001-1030). With no graph there is nothing
+    // to seal or drop.
     seal_pending_phase_locked();
+    if (staging && g_graph != nullptr)
+    {
+        g_graph->drop_all_ops();
+    }
     return gathered;
 }
 
@@ -1478,14 +1602,14 @@ void shutdown_recorder_locked()
 
 bool has_pending_graph()
 {
-    std::lock_guard<std::recursive_mutex> lock(g_recorder_mutex);
+    auto lock = lock_recorder_mutex();
     return g_graph != nullptr &&
         g_graph->num_ops() > g_graph->phase_seal_cursor();
 }
 
 void require_no_pending_graph(const char *op_name)
 {
-    std::lock_guard<std::recursive_mutex> lock(g_recorder_mutex);
+    auto lock = lock_recorder_mutex();
     if (g_graph != nullptr &&
         g_graph->num_ops() > g_graph->phase_seal_cursor())
     {
@@ -1499,31 +1623,31 @@ void require_no_pending_graph(const char *op_name)
 
 void execute_pending_graph()
 {
-    std::lock_guard<std::recursive_mutex> lock(g_recorder_mutex);
+    auto lock = lock_recorder_mutex();
     execute_pending_graph_locked();
 }
 
 void compile_graph()
 {
-    std::lock_guard<std::recursive_mutex> lock(g_recorder_mutex);
+    auto lock = lock_recorder_mutex();
     compile_graph_locked();
 }
 
 void run_graph()
 {
-    std::lock_guard<std::recursive_mutex> lock(g_recorder_mutex);
+    auto lock = lock_recorder_mutex();
     run_graph_locked();
 }
 
 std::uint64_t join_predecessor()
 {
-    std::lock_guard<std::recursive_mutex> lock(g_recorder_mutex);
+    auto lock = lock_recorder_mutex();
     return ::nnhaul::join_predecessor();
 }
 
 void wait_graph_session()
 {
-    std::unique_lock<std::recursive_mutex> lock(g_recorder_mutex);
+    std::unique_lock<std::recursive_mutex> lock = lock_recorder_mutex();
     if (g_platform_mode.load(std::memory_order_acquire))
     {
         platform_flush_unlocked(lock, {}, true);
@@ -1535,13 +1659,13 @@ void wait_graph_session()
 
 void reset_graph_session()
 {
-    std::lock_guard<std::recursive_mutex> lock(g_recorder_mutex);
+    auto lock = lock_recorder_mutex();
     reset_recorder_locked(true);
 }
 
 void shutdown_recorder()
 {
-    std::lock_guard<std::recursive_mutex> lock(g_recorder_mutex);
+    auto lock = lock_recorder_mutex();
     shutdown_recorder_locked();
 }
 
@@ -1550,27 +1674,68 @@ bool platform_session_active()
     return g_platform_mode.load(std::memory_order_acquire);
 }
 
+void set_platform_session_ended(bool ended)
+{
+    g_platform_session_ended.store(ended, std::memory_order_release);
+}
+
 void set_platform_hooks(
     PlatformIngressHook ingress,
-    PlatformFlushHook flush)
+    PlatformFlushHook flush,
+    std::string ingress_mode)
 {
-    std::lock_guard<std::recursive_mutex> lock(g_recorder_mutex);
+    // Drop any previously installed hooks first. clear_platform_hooks is the
+    // one place a captured Python object is destroyed, and this caller holds
+    // the GIL (the pybind wrapper asserts it).
+    clear_platform_hooks();
+    std::unique_lock<std::recursive_mutex> lock = lock_recorder_mutex();
     g_platform_ingress = std::move(ingress);
     g_platform_flush = std::move(flush);
+    bool const staging = ingress_mode == "staging";
+    // 8.3 (F8.5): a dropping TensorRef records nothing for the whole
+    // staging session. Save the value in force so clear_platform_hooks can
+    // restore it (clear above already restored any previous staging save).
+    if (staging)
+    {
+        g_saved_tensor_nodes_alive = nntile::tensor_nodes_alive();
+    }
+    g_platform_staging.store(staging, std::memory_order_release);
     g_platform_mode.store(true, std::memory_order_release);
+    if (staging)
+    {
+        nntile::set_tensor_nodes_alive(false);
+    }
 }
 
 void clear_platform_hooks()
 {
-    std::lock_guard<std::recursive_mutex> lock(g_recorder_mutex);
-    g_platform_ingress = {};
-    g_platform_flush = {};
-    g_platform_mode.store(false, std::memory_order_release);
+    PlatformIngressHook old_ingress;
+    PlatformFlushHook old_flush;
+    {
+        std::unique_lock<std::recursive_mutex> lock = lock_recorder_mutex();
+        old_ingress = std::move(g_platform_ingress);
+        old_flush = std::move(g_platform_flush);
+        bool const was_staging =
+            g_platform_staging.exchange(false, std::memory_order_release);
+        g_platform_mode.store(false, std::memory_order_release);
+        // A fresh install (or a reset) starts with a live session.
+        g_platform_session_ended.store(false, std::memory_order_release);
+        if (was_staging)
+        {
+            nntile::set_tensor_nodes_alive(g_saved_tensor_nodes_alive);
+        }
+    }
+    // old_* destruct here, outside the recorder mutex (GIL held by caller).
+}
+
+void set_recorder_forked_child(bool forked)
+{
+    g_forked_child.store(forked, std::memory_order_release);
 }
 
 bool has_graph_session()
 {
-    std::lock_guard<std::recursive_mutex> lock(g_recorder_mutex);
+    auto lock = lock_recorder_mutex();
     return g_exec != nullptr && g_exec->runtime != nullptr;
 }
 
@@ -1627,7 +1792,7 @@ void gather_logical_to_staging_and_read_locked(
 
 void copy_nntile_tensor_to_cpu(const at::Tensor &src, at::Tensor &dst)
 {
-    std::unique_lock<std::recursive_mutex> lock(g_recorder_mutex);
+    std::unique_lock<std::recursive_mutex> lock = lock_recorder_mutex();
     nntile::TensorRef binding = tensor_ref(src);
     if (!binding)
     {
@@ -1796,7 +1961,7 @@ void init_nntile_input_from_cpu(
     const at::Tensor &cpu_src,
     at::Tensor &nntile_dst)
 {
-    std::unique_lock<std::recursive_mutex> lock(g_recorder_mutex);
+    std::unique_lock<std::recursive_mutex> lock = lock_recorder_mutex();
     TORCH_CHECK(cpu_src.is_cpu(), "init_nntile_input_from_cpu: expected CPU src");
     TORCH_CHECK(
         nntile_dst.device().type() == c10::DeviceType::PrivateUse1,
@@ -1821,7 +1986,11 @@ void init_nntile_input_from_cpu(
     if (g_graph == nullptr)
     {
         g_graph = std::make_unique<nntile::TensorGraph>("torch_nntile");
-        set_logical_tensor_nodes_alive(true);
+        // 8.3 (F8.5): a staging session keeps the alive switch off.
+        if (!g_platform_staging.load(std::memory_order_acquire))
+        {
+            set_logical_tensor_nodes_alive(true);
+        }
     }
 
     const std::vector<nntile::Index> shape =
@@ -1849,6 +2018,31 @@ void init_nntile_input_from_cpu(
 
     if (g_platform_mode.load(std::memory_order_acquire))
     {
+        std::size_t const nbytes =
+            static_cast<std::size_t>(cpu_src.numel()) *
+            nntile::dtype_size(dtype);
+        if (g_platform_staging.load(std::memory_order_acquire))
+        {
+            // 8.2: a staging node with the tensor's shape and dtype, no
+            // TensorRef and no local tile. The bytes travel in Ingress;
+            // scatter/unregister are recorded exactly as the local branch.
+            auto *staging =
+                new_ephemeral_staging_node_locked(logical, "ingress");
+            if (staging == nullptr)
+            {
+                throw std::runtime_error(
+                    "torch_nntile: failed to create ingress staging "
+                    "tensor");
+            }
+            platform_ingress_unlocked(
+                lock,
+                staging,
+                cpu_src.data_ptr(),
+                nbytes);
+            nntile::tensor::scatter(staging, logical);
+            nntile::tensor::unregister(staging);
+            return;
+        }
         // The bytes now live daemon-side: mark the node produced so
         // recorders treat it like a scattered input and never emit
         // mutating fallback ops (e.g. the gemm operand fill) into it.
@@ -1857,8 +2051,7 @@ void init_nntile_input_from_cpu(
             lock,
             logical,
             cpu_src.data_ptr(),
-            static_cast<std::size_t>(cpu_src.numel()) *
-                nntile::dtype_size(dtype));
+            nbytes);
         return;
     }
 
@@ -1887,7 +2080,7 @@ void overwrite_bound_nntile_logical_from_cpu(
     const at::Tensor &cpu_src,
     const at::Tensor &nntile_bound)
 {
-    std::unique_lock<std::recursive_mutex> lock(g_recorder_mutex);
+    std::unique_lock<std::recursive_mutex> lock = lock_recorder_mutex();
     TORCH_CHECK(
         cpu_src.is_cpu(),
         "overwrite_bound_nntile_logical_from_cpu: expected CPU src");
@@ -1924,13 +2117,36 @@ void overwrite_bound_nntile_logical_from_cpu(
 
     if (g_platform_mode.load(std::memory_order_acquire))
     {
+        std::size_t const nbytes =
+            static_cast<std::size_t>(cpu_src.numel()) *
+            nntile::dtype_size(dtype);
+        if (g_platform_staging.load(std::memory_order_acquire))
+        {
+            // 8.2, as init_nntile_input_from_cpu: the bytes travel in
+            // Ingress instead of being written into a local tile.
+            auto *staging =
+                new_ephemeral_staging_node_locked(logical, "overwrite");
+            if (staging == nullptr)
+            {
+                throw std::runtime_error(
+                    "torch_nntile: failed to create overwrite staging "
+                    "tensor");
+            }
+            platform_ingress_unlocked(
+                lock,
+                staging,
+                cpu_src.data_ptr(),
+                nbytes);
+            nntile::tensor::scatter(staging, logical);
+            nntile::tensor::unregister(staging);
+            return;
+        }
         logical->note_produced();
         platform_ingress_unlocked(
             lock,
             logical,
             cpu_src.data_ptr(),
-            static_cast<std::size_t>(cpu_src.numel()) *
-                nntile::dtype_size(dtype));
+            nbytes);
         return;
     }
 
@@ -1973,11 +2189,15 @@ nntile::TensorGraph::TensorNode *get_or_create_data_node(
 {
     nntile::GraphFillScope fill;
     const SteadyClock::time_point t0 = SteadyClock::now();
-    std::lock_guard<std::recursive_mutex> lock(g_recorder_mutex);
+    auto lock = lock_recorder_mutex();
     if (g_graph == nullptr)
     {
         g_graph = std::make_unique<nntile::TensorGraph>("torch_nntile");
-        set_logical_tensor_nodes_alive(true);
+        // 8.3 (F8.5): a staging session keeps the alive switch off.
+        if (!g_platform_staging.load(std::memory_order_acquire))
+        {
+            set_logical_tensor_nodes_alive(true);
+        }
     }
 
     const std::size_t data_before = g_graph->num_data();
@@ -2006,7 +2226,7 @@ void register_data_node(
 {
     nntile::GraphFillScope fill;
     const SteadyClock::time_point t0 = SteadyClock::now();
-    std::lock_guard<std::recursive_mutex> lock(g_recorder_mutex);
+    auto lock = lock_recorder_mutex();
     TORCH_CHECK(node != nullptr, "register_data_node: null node");
     TORCH_CHECK(
         static_cast<std::size_t>(tensor.numel()) ==
@@ -2074,7 +2294,7 @@ nntile::TensorGraph::TensorNode *lookup_data_node(
     const at::Tensor &tensor,
     const std::vector<nntile::Index> &shape)
 {
-    std::lock_guard<std::recursive_mutex> lock(g_recorder_mutex);
+    auto lock = lock_recorder_mutex();
     if (g_graph == nullptr)
     {
         return nullptr;
@@ -2093,7 +2313,7 @@ void register_param_grad_node(
     const at::Tensor &param,
     nntile::TensorGraph::TensorNode *grad_node)
 {
-    std::lock_guard<std::recursive_mutex> lock(g_recorder_mutex);
+    auto lock = lock_recorder_mutex();
     const TensorImplKey key = tensor_impl_key(param);
     g_param_grad_registry[key] = ParamGradEntry{grad_node, param};
 }
@@ -2101,7 +2321,7 @@ void register_param_grad_node(
 nntile::TensorGraph::TensorNode *lookup_param_grad_node(
     const at::Tensor &param)
 {
-    std::lock_guard<std::recursive_mutex> lock(g_recorder_mutex);
+    auto lock = lock_recorder_mutex();
     const auto found = g_param_grad_registry.find(tensor_impl_key(param));
     if (found == g_param_grad_registry.end())
     {
@@ -2114,17 +2334,32 @@ void register_grad_alias_for_host_copy(
     at::Tensor &grad,
     nntile::TensorGraph::TensorNode *grad_node)
 {
-    std::lock_guard<std::recursive_mutex> lock(g_recorder_mutex);
+    auto lock = lock_recorder_mutex();
     register_grad_alias_for_host_copy_locked(grad, grad_node);
     // Do not pin: ``param.grad`` is Python-reachable; pinning would fight
     // ``zero_grad(set_to_none=True)`` until compile.
 }
 
-void on_tensor_impl_released(TensorImplKey key)
+void on_tensor_impl_released(TensorImplKey key) noexcept
 {
-    std::lock_guard<std::recursive_mutex> lock(g_recorder_mutex);
-    g_param_grad_registry.erase(key);
-    g_axis_name_hints.erase(key);
+    // 8.5: the storage deleter runs under noexcept, so a forked child
+    // returns at once - a throw here would be std::terminate, and its
+    // session is dead and the registry is the parent's.
+    if (recorder_in_forked_child())
+    {
+        return;
+    }
+    try
+    {
+        auto lock = lock_recorder_mutex();
+        g_param_grad_registry.erase(key);
+        g_axis_name_hints.erase(key);
+    }
+    catch (...)
+    {
+        // noexcept storage deleter: never let a throw reach std::terminate.
+        return;
+    }
 }
 
 void record_view_alias(const at::Tensor &self, const at::Tensor &view)
@@ -2155,7 +2390,7 @@ void set_axis_group_name(
     const at::Tensor &tensor,
     const std::unordered_map<int, std::string> &names)
 {
-    std::lock_guard<std::recursive_mutex> lock(g_recorder_mutex);
+    auto lock = lock_recorder_mutex();
     const TensorImplKey impl_key = tensor_impl_key(tensor);
     const int ndim = static_cast<int>(tensor.dim());
     nntile::TensorGraph::TensorNode *bound_node = nntile_node(tensor);
@@ -2187,7 +2422,7 @@ void set_axis_group_name(
 
 bool is_tensor_graph_output(const at::Tensor &tensor)
 {
-    std::lock_guard<std::recursive_mutex> lock(g_recorder_mutex);
+    auto lock = lock_recorder_mutex();
     return static_cast<bool>(tensor_ref(tensor));
 }
 
@@ -2222,7 +2457,7 @@ void set_axis_group_tiling(
         }
         sizes.push_back(static_cast<nntile::Index>(value));
     }
-    std::lock_guard<std::recursive_mutex> lock(g_recorder_mutex);
+    auto lock = lock_recorder_mutex();
     g_axis_tiling_by_name[name] = std::move(sizes);
 }
 
@@ -2307,7 +2542,7 @@ std::string format_axis_groups_locked()
 
 std::string format_axis_groups()
 {
-    std::lock_guard<std::recursive_mutex> lock(g_recorder_mutex);
+    auto lock = lock_recorder_mutex();
     return format_axis_groups_locked();
 }
 
@@ -2327,7 +2562,7 @@ void print_axis_groups()
 
 std::vector<std::string> pending_op_names()
 {
-    std::lock_guard<std::recursive_mutex> lock(g_recorder_mutex);
+    auto lock = lock_recorder_mutex();
     std::vector<std::string> names;
     if (g_graph == nullptr)
     {
@@ -2345,7 +2580,7 @@ std::vector<std::string> pending_op_names()
 
 std::string format_pending_data_sizes()
 {
-    std::lock_guard<std::recursive_mutex> lock(g_recorder_mutex);
+    auto lock = lock_recorder_mutex();
     if (g_graph == nullptr)
     {
         return "Pending TensorGraph data: (no graph)\n";
@@ -2618,7 +2853,7 @@ void print_info()
 {
     std::string text;
     {
-        std::lock_guard<std::recursive_mutex> lock(g_recorder_mutex);
+        auto lock = lock_recorder_mutex();
         text = format_info_locked();
     }
     std::fputs(text.c_str(), stdout);

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import atexit
 import os
+import sys
 
 import torch
 
@@ -33,6 +34,43 @@ _registered = False
 _atexit_shutdown_registered = False
 
 
+def _install_nntile_tensor_printing() -> None:
+    """Print nntile tensors by reading a host copy.
+
+    PyTorch's ``_tensor_str`` formats through ``isfinite``/``abs``/``ne`` and
+    a few more aten ops that the nntile device intentionally does not
+    implement. ``print(tensor)`` and ``repr(tensor)`` are diagnostics, so
+    gather the values to CPU instead of failing.
+    """
+    if getattr(torch.Tensor, "_nntile_print_installed", False):
+        return
+    original_repr = torch.Tensor.__repr__
+
+    def _repr(self, *, tensor_contents=None):
+        if self.device.type != "nntile":
+            return original_repr(self, tensor_contents=tensor_contents)
+        try:
+            host = self.to("cpu")
+            return original_repr(host, tensor_contents=tensor_contents)
+        except Exception:
+            # A dead session or an unflushed local graph still gets a repr.
+            return (
+                f"tensor(..., device='{self.device}', "
+                f"dtype={self.dtype})"
+            )
+
+    def _str(self):
+        # ``str(tensor)`` mirrors ``repr(tensor)`` for every device.
+        return _repr(self)
+
+    torch.Tensor.__repr__ = _repr
+    torch.Tensor.__str__ = _str
+    torch.Tensor._nntile_print_installed = True
+
+
+_install_nntile_tensor_printing()
+
+
 def built_with_cuda() -> bool:
     """Return whether this install was compiled with CUDA support."""
     return bool(BUILT_WITH_CUDA)
@@ -47,6 +85,11 @@ def _register_shutdown_atexit() -> None:
 
 
 def _shutdown_on_exit() -> None:
+    remote = sys.modules.get(__name__ + ".remote")
+    if remote is not None and remote._session_installed():
+        # C-4: a remote session has no local engine; disconnect ends it.
+        shutdown_context()
+        return
     if is_context_initialized():
         try:
             wait()
@@ -273,7 +316,13 @@ def shutdown_context() -> None:
     Flushes any pending TensorGraph and graph session, waits for workers, then
     calls ``Context::shutdown``. Safe to call multiple times. An ``atexit`` hook
     registered by :func:`init_context` runs the same teardown automatically.
+    A remote session is disconnected instead: there is no local engine.
     """
+    remote = sys.modules.get(__name__ + ".remote")
+    if remote is not None and remote._session_installed():
+        remote._check_not_forked_child()
+        remote.disconnect()
+        return
     if _C.platform_session_active():
         from . import _platform
 
@@ -347,6 +396,27 @@ def record_nntile_seconds() -> float:
     return float(_C.record_nntile_seconds())
 
 
+_REMOTE_EXPORTS = frozenset(
+    {
+        "connect",
+        "disconnect",
+        "is_remote",
+        "RemoteSession",
+        "RemoteDriverError",
+        "DriverUnavailableError",
+    }
+)
+
+
+def __getattr__(name: str):
+    """Lazily expose the experimental remote-engine client (PEP 562)."""
+    if name in _REMOTE_EXPORTS:
+        from . import remote
+
+        return getattr(remote, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 __all__ = [
     "device",
     "_C",
@@ -373,6 +443,12 @@ __all__ = [
     "format_pending_data_sizes",
     "print_info",
     "record_nntile_seconds",
+    "connect",
+    "disconnect",
+    "is_remote",
+    "RemoteSession",
+    "RemoteDriverError",
+    "DriverUnavailableError",
     "nn",
     "kernels",
 ]

@@ -243,6 +243,14 @@ def _nntile_extension_kwargs() -> dict:
         str(nntile_inc),
         str(nntile_source / "nntile" / "include"),
     ]
+    # The public execution-driver header includes nlohmann/json.hpp. In a
+    # CMake build tree the dependency lives under _deps; an installed prefix
+    # finds it through nntileConfig instead.
+    for parent in (Path(nntile_lib_dir).parent, Path(torch_lib_dir).parent):
+        candidate = parent / "_deps" / "nlohmann_json-src" / "include"
+        if (candidate / "nlohmann" / "json.hpp").is_file():
+            include_dirs.append(str(candidate))
+            break
     library_dirs: list[str] = [str(nntile_lib_dir), str(torch_lib_dir)]
     libraries: list[str] = ["torch_nntile", "nntile"]
     extra_link_args: list[str] = []

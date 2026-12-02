@@ -36,8 +36,9 @@ void throw_unknown_op(std::string const &name)
 
 void throw_missing_node(std::int64_t id)
 {
-    throw std::runtime_error(
-        "UnknownOp: missing node " + std::to_string(id));
+    // A well-formed op that names an undefined node is a bad phase
+    // (InvalidPhase), not an unknown op name.
+    throw std::runtime_error("missing node " + std::to_string(id));
 }
 
 DataType dtype_from_phase_name(std::string const &name)
@@ -300,23 +301,66 @@ void parse_phase_nodes(
     }
 }
 
+// Drop a held node without recording an UNREGISTER op. A stale id would hand
+// a later phase a node with the old shape (e.g. MULTIPLY_SLICE slice 1 vs
+// tensor N); the client reuses ids after INVALIDATE.
+void forget_phase_node(PhaseNodeMap &refs, std::int64_t id)
+{
+    auto it = refs.find(id);
+    if (it == refs.end())
+    {
+        return;
+    }
+    bool const alive = tensor_nodes_alive();
+    set_tensor_nodes_alive(false);
+    refs.erase(it);
+    set_tensor_nodes_alive(alive);
+}
+
+void reconcile_phase_nodes(
+    PhaseNodeMap &refs,
+    PhaseNodeSpecs const &specs)
+{
+    for (auto const &[id, spec] : specs)
+    {
+        auto it = refs.find(id);
+        if (it == refs.end() || !it->second)
+        {
+            continue;
+        }
+        if (it->second->shape() != spec.shape ||
+            it->second->dtype() != spec.dtype)
+        {
+            forget_phase_node(refs, id);
+        }
+    }
+}
+
 TensorRef ensure_phase_node(
     TensorGraph &graph,
     PhaseNodeMap &refs,
     PhaseNodeSpecs const &specs,
     std::int64_t id)
 {
-    auto it = refs.find(id);
-    if (it != refs.end() && it->second)
-    {
-        return it->second;
-    }
     auto spec_it = specs.find(id);
     if (spec_it == specs.end())
     {
         throw_missing_node(id);
     }
     PhaseNodeSpec const &spec = spec_it->second;
+    auto it = refs.find(id);
+    if (it != refs.end() && it->second)
+    {
+        // A held id must agree with this phase's spec. A mismatch means the
+        // client reused a freed id (an INVALIDATE that was not replayed, or
+        // a session that skipped one); replace the stale node.
+        if (it->second->shape() == spec.shape &&
+            it->second->dtype() == spec.dtype)
+        {
+            return it->second;
+        }
+        forget_phase_node(refs, id);
+    }
     TensorRef t = graph.data(spec.shape, spec.dtype);
     if (!spec.name.empty())
     {
@@ -666,22 +710,14 @@ void record_phase_op(
     {
         Scalar const alpha = attr_scalar(a, "alpha", 1);
         Index const axis = attr_index(a, "axis", 0);
-        if (rec.has_out(0))
-        {
-            scale_slice(
-                alpha, rec.in_at(0), rec.need(rec.outputs[0]), axis);
-        }
-        else
-        {
-            TensorRef const src = rec.in_at(0);
-            Index axis_size = 1;
-            if (axis >= 0 &&
-                static_cast<size_t>(axis) < src->shape().size())
-            {
-                axis_size = src->shape()[static_cast<size_t>(axis)];
-            }
-            rec.set_out(0, scale_slice(alpha, src, axis, axis_size));
-        }
+        // PhaseIR always names the output node and its shape. Use it instead
+        // of inferring axis_size from the source: a scalar source would
+        // produce a 1-element node where the client recorded e.g. [N].
+        scale_slice(
+            alpha,
+            rec.in_at(0),
+            rec.ensure_out(0),
+            axis);
         return;
     }
     if (name == "SCALE_FIBER")
@@ -1338,6 +1374,7 @@ void apply_phase(
     auto decoded = decode_phase(blob);
     PhaseNodeSpecs specs;
     parse_phase_nodes(decoded.first, specs);
+    reconcile_phase_nodes(refs, specs);
     for (auto const &op : decoded.second)
     {
         auto const inputs = id_list(op, "inputs");

@@ -114,6 +114,12 @@ void total_sum_accum(
         throw std::invalid_argument(
             "total_sum_accum: input tensors must be non-null");
     }
+    // The optional accumulators are created only after the always-present
+    // operands are known to be distinct, so a refused call leaves the graph
+    // untouched.
+    validate_distinct_operands("total_sum_accum",
+        {{"logsumexp", logsumexp}, {"src", src},
+         {"class_labels", class_labels}, {"val", val}});
     // Tests and sum-only callers need not pass the accumulation scalars;
     // create graph-private ones when omitted.
     if(count == nullptr)
@@ -126,6 +132,10 @@ void total_sum_accum(
         inv_count = logsumexp->graph()->emplace_data(
             {}, DataType::FP32)->set_name("inv_count");
     }
+    validate_distinct_operands("total_sum_accum",
+        {{"logsumexp", logsumexp}, {"src", src},
+         {"class_labels", class_labels}, {"val", val},
+         {"count", count}, {"inv_count", inv_count}});
     if(logsumexp->graph() != src->graph() ||
        logsumexp->graph() != class_labels->graph() ||
        logsumexp->graph() != val->graph() ||

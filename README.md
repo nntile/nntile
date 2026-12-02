@@ -85,6 +85,12 @@ Full documentation lives under **[docs/](docs/README.md)**. Start at
 | Build, Docker, CMake, testing | [docs/build/README.md](docs/build/README.md) |
 | C++ stack (kernel → TensorGraph → Runtime) | [docs/cpp/README.md](docs/cpp/README.md) |
 
+### Experimental
+
+| Topic | Guide |
+|-------|-------|
+| Remote engine (proof of concept) | [docs/remote-engine.md](docs/remote-engine.md) |
+
 CUDA 12.x and compute capability **7.0+** are required ([docs/README.md](docs/README.md)).
 
 ## Authors
