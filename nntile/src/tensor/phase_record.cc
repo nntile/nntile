@@ -101,7 +101,7 @@ Scalar attr_scalar(
     char const *key,
     Scalar def)
 {
-    if (!attrs.contains(key))
+    if (!attrs.contains(key) || attrs[key].is_null())
     {
         return def;
     }
@@ -113,7 +113,7 @@ Index attr_index(
     char const *key,
     Index def)
 {
-    if (!attrs.contains(key))
+    if (!attrs.contains(key) || attrs[key].is_null())
     {
         return def;
     }
@@ -125,7 +125,7 @@ int attr_int(
     char const *key,
     int def)
 {
-    if (!attrs.contains(key))
+    if (!attrs.contains(key) || attrs[key].is_null())
     {
         return def;
     }
@@ -137,7 +137,7 @@ bool attr_bool(
     char const *key,
     bool def)
 {
-    if (!attrs.contains(key))
+    if (!attrs.contains(key) || attrs[key].is_null())
     {
         return def;
     }
@@ -149,7 +149,7 @@ unsigned long long attr_ull(
     char const *key,
     unsigned long long def)
 {
-    if (!attrs.contains(key))
+    if (!attrs.contains(key) || attrs[key].is_null())
     {
         return def;
     }
@@ -161,7 +161,7 @@ std::string attr_string(
     char const *key,
     std::string const &def)
 {
-    if (!attrs.contains(key))
+    if (!attrs.contains(key) || attrs[key].is_null())
     {
         return def;
     }
