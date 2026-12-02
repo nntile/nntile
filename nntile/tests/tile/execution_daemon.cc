@@ -667,7 +667,10 @@ TEST_CASE_METHOD(nntile::test::ContextFixture,
         {
             REQUIRE(err.code == 3);
         }
-        // Nothing was left behind.
+        // This is the pre-bind bind failure (the parent directory does not
+        // exist), so the assertion is that bind created nothing. A failure
+        // after bind (CUDA init) also unlinking its socket is untested; see
+        // the plan's Not-tested list.
         struct stat st{};
         REQUIRE(::lstat(path.c_str(), &st) != 0);
         // A failed start consumed the one attempt: a retry is 64.
@@ -680,6 +683,19 @@ TEST_CASE_METHOD(nntile::test::ContextFixture,
         {
             REQUIRE(err.code == 64);
         }
+        // A first handler install after a failed start is also 64: the
+        // attempt, not the install, is what start() consumed.
+        bool handler_threw = false;
+        try
+        {
+            daemon.set_handshake_handler([](int) {});
+        }
+        catch(DaemonError const &err)
+        {
+            handler_threw = true;
+            REQUIRE(err.code == 64);
+        }
+        REQUIRE(handler_threw);
     }
     remove_dir(dir);
 }

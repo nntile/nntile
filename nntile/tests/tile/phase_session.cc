@@ -429,6 +429,37 @@ TEST_CASE_METHOD(nntile::test::ContextFixture,
 }
 
 TEST_CASE_METHOD(nntile::test::ContextFixture,
+    "PhaseSession maps an unknown node dtype to UnknownOp", "[phase_session]")
+{
+    // The library's dtype parser is the "UnknownOp:" throw; the node-spec
+    // catch must classify it like the op loop, not as InvalidPhase.
+    PhaseSession session;
+    nlohmann::json const bad = {
+        {"nodes", nlohmann::json::array({
+            {{"id", 0}, {"shape", {4}}, {"dtype", "int32"},
+                {"name", "a"}},
+        })},
+        {"ops", nlohmann::json::array({
+            {{"op_name", "FILL"}, {"inputs", nlohmann::json::array()},
+                {"outputs", {0}}, {"attrs", {{"val", 1.0}}}},
+        })},
+    };
+    bool threw = false;
+    try
+    {
+        session.flush(bad, {}, {});
+    }
+    catch(PhaseSessionError const &err)
+    {
+        threw = true;
+        REQUIRE(err.code == "UnknownOp");
+        // The message names the offending dtype (and so the node spec).
+        REQUIRE(std::string(err.what()).find("int32") != std::string::npos);
+    }
+    REQUIRE(threw);
+}
+
+TEST_CASE_METHOD(nntile::test::ContextFixture,
     "PhaseSession maps non-array nodes and ops to InvalidPhase",
     "[phase_session]")
 {

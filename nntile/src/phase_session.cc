@@ -527,7 +527,14 @@ std::vector<std::uint8_t> PhaseSession::flush(
         }
         catch(std::exception const &err)
         {
-            throw PhaseSessionError("InvalidPhase", err.what());
+            // An unknown node dtype is the library's "UnknownOp:" throw, the
+            // same classification the op loop below uses; everything else
+            // here (a W-10 shape/dtype mismatch) is InvalidPhase.
+            std::string const what = err.what();
+            throw PhaseSessionError(
+                starts_with(what, "UnknownOp:")
+                    ? "UnknownOp" : "InvalidPhase",
+                what);
         }
         for(std::size_t index = 0; index < ops.size(); ++index)
         {

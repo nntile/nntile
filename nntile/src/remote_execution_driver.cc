@@ -213,11 +213,16 @@ void drain_after_error(int fd, std::atomic<bool> const *abort = nullptr)
         }
         auto const left = std::chrono::duration_cast<
             std::chrono::milliseconds>(deadline - now).count();
-        // Poll in short slices so stop() is not delayed by up to a full
-        // second when the peer stays silent.
-        int const slice = static_cast<int>(std::min<long long>(left, 100));
+        // With no abort pointer (a fatal Error) wait out the whole
+        // remaining second in one poll, so an Error written just before a
+        // reset is not lost to a short quiet window. With an abort pointer
+        // (a Busy answer) poll in short slices and keep waiting until the
+        // deadline, re-checking abort, so stop() is delayed by at most one
+        // slice.
+        int const slice = static_cast<int>(abort != nullptr
+            ? std::min<long long>(left, 100) : left);
         pollfd pfd{fd, POLLIN, 0};
-        int const rc = ::poll(&pfd, 1, slice);
+        int const rc = ::poll(&pfd, 1, std::max(1, slice));
         if(rc < 0)
         {
             if(errno == EINTR)
@@ -228,6 +233,12 @@ void drain_after_error(int fd, std::atomic<bool> const *abort = nullptr)
         }
         if(rc == 0)
         {
+            // A slice timeout only advances the loop; a full timeout with no
+            // abort pointer is the deadline.
+            if(abort != nullptr)
+            {
+                continue;
+            }
             break;
         }
         if((pfd.revents & (POLLIN | POLLHUP | POLLERR)) == 0)
@@ -777,8 +788,10 @@ struct ExecutionDaemon::Impl
                 }
                 return -2;
             }
-            if(pfd.revents & POLLNVAL)
+            if(pfd.revents & (POLLNVAL | POLLERR | POLLHUP))
             {
+                // The listener is invalid or failed permanently; spinning
+                // on it would never accept anything.
                 return -2;
             }
             if(rc == 0 || (pfd.revents & POLLIN) == 0)
@@ -873,7 +886,21 @@ struct ExecutionDaemon::Impl
             if(fd == -2)
             {
                 // A permanent poll/accept error (e.g. the listener became
-                // invalid): stop the loop rather than spin forever.
+                // invalid): stop the loop rather than spin forever. Mark the
+                // daemon stopping and shut the live session down, then join
+                // that thread, so this exit matches a normal stop().
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    stopping.store(true);
+                    if(session_fd >= 0)
+                    {
+                        ::shutdown(session_fd, SHUT_RDWR);
+                    }
+                }
+                if(session_thread.joinable())
+                {
+                    session_thread.join();
+                }
                 break;
             }
             if(fd < 0)
@@ -1241,16 +1268,29 @@ bool ExecutionDaemon::Impl::serve_impl(int fd)
             }
             catch(WireError const &err)
             {
-                // A WireError while writing FlushDone takes the same path as
-                // every other Error: write it, shut the write side down and
-                // drain the peer, so the client can still read it.
+                // A WireError is thrown before any byte is written (header
+                // validation, serialisation or a size cap; the write_all
+                // failures are plain exceptions), so the client has not seen
+                // a partial FlushDone: send one Error and drain.
                 send_error_and_close(fd, err.code, err.what());
                 break;
             }
             catch(...)
             {
-                send_error_and_close(fd, "Internal",
-                    "failed to write FlushDone");
+                // The write failed after it may have started: an Error frame
+                // now would follow a partial FlushDone and desync the client.
+                // Close without appending anything.
+                std::fprintf(stderr,
+                    "nntile-executiond: failed to write FlushDone; "
+                    "closing the connection\n");
+                try
+                {
+                    ::shutdown(fd, SHUT_WR);
+                    drain_after_error(fd);
+                }
+                catch(...)
+                {
+                }
                 break;
             }
         }

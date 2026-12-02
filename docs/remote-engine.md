@@ -42,8 +42,9 @@ torch_nntile.disconnect()
 
 The daemon prints one `listening` event on stdout when it is ready and one
 trace line per Flush on stderr (op count, gathered bytes, compile and run
-time, resident nodes); a failed Flush prints the same fields plus the code
-and message. That trace is the example of what a phase looks like.
+time, resident nodes); a failed phase emits its trace line plus a separate
+`nntile-executiond: error` line with the code and message. That trace is
+the example of what a phase looks like.
 
 ## Trust model
 
@@ -79,6 +80,12 @@ unusable; 1 the engine failed to start.
 
 Every op, `.to("nntile")`, `.to("cpu")`, `.item()`, printing, `wait()`,
 and a training step end to end. Weights stay resident across phases.
+
+Importing `torch_nntile` installs a process-global override of
+`torch.Tensor.__repr__`/`__str__`. It delegates to the original formatting
+for every non-nntile tensor, and only intercepts nntile-backed tensors so
+printing works before a gather; local torch tensors print exactly as
+before.
 
 ## What does not
 

@@ -514,6 +514,32 @@ def test_real_daemon_op_errors_name_the_op(daemon, phase_ir, code, name):
     assert name in message, message
 
 
+def test_real_daemon_unknown_node_dtype_is_unknown_op(daemon):
+    path, _ = daemon
+    # An unknown node dtype is the library's "UnknownOp:" throw. It must
+    # keep that code (not InvalidPhase) and name the dtype.
+    reply = raw_flush_reply(
+        path,
+        {
+            "nodes": [
+                {"id": 0, "shape": [4], "dtype": "int32", "name": "a"}
+            ],
+            "ops": [
+                {
+                    "op_name": "FILL",
+                    "inputs": [],
+                    "outputs": [0],
+                    "attrs": {"val": 1.0},
+                }
+            ],
+        },
+    )
+    assert reply.get("type") == "Error", reply
+    assert reply.get("code") == "UnknownOp", reply
+    message = str(reply.get("message", ""))
+    assert "int32" in message, message
+
+
 def test_busy_same_process_and_second_process(daemon):
     path, _ = daemon
     script = textwrap.dedent(

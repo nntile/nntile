@@ -145,10 +145,12 @@ void parse_phase_nodes(
     nlohmann::json const &nodes,
     PhaseNodeSpecs &specs);
 
-//! Drop held ids whose shape/dtype disagree with this phase's specs. The
-//! client reuses node ids after INVALIDATE; a stale entry must not be handed
-//! to an in-place op (``has_out``) or read by ``need`` before
-//! ``ensure_phase_node`` gets a chance to replace it.
+//! Reject a phase that re-declares a still-held id with a different shape or
+//! dtype: that is ``InvalidPhase`` naming the id, never a silent replacement
+//! (W-10). An id released by ``INVALIDATE``/``UNREGISTER`` (or by
+//! ``invalidate_ids``) is no longer held, so a later phase may declare it
+//! again with a new shape/dtype and ``ensure_phase_node`` creates it afresh;
+//! this function only reconciles ids the session still holds.
 void reconcile_phase_nodes(
     PhaseNodeMap &refs,
     PhaseNodeSpecs const &specs);

@@ -85,11 +85,21 @@ struct DaemonError: std::runtime_error
 //! The descriptor is owned by the daemon: the handler must not close or
 //! shut it down. A custom handler must supply its own ``device`` string in
 //! its ``HandshakeOk`` reply; it may read ``ExecutionDaemon::device_name()``
-//! (public, cached by ``start()``). The handler runs on the session thread,
-//! which holds no GIL guarantee: a private handler that touches Python must
+//! (public, cached by ``start()``; the cached value itself is private but
+//! this accessor is not). The handler runs on the session thread, which
+//! holds no GIL guarantee: a private handler that touches Python must
 //! acquire it itself. The handler is held by reference after ``start()``
 //! (the setter is forbidden then); the daemon never copies it on the
 //! session thread.
+//!
+//! A handler that captures Python objects must be destroyed with the GIL
+//! held. It lives in the daemon until the daemon is destroyed, so tear the
+//! daemon down on a thread that holds the GIL (the pybind wrapper does).
+//!
+//! Forking during the handshake window is unguarded by the client's session
+//! guard, but harmless: the child inherits no installed session object (the
+//! client installs one only after the handshake succeeds), so its at-fork
+//! path is the ordinary no-session path.
 using HandshakeHandler = std::function<void(int fd)>;
 
 //! A daemon on an absolute Unix socket path or ``HOST:PORT``. It owns the
@@ -127,8 +137,10 @@ class ExecutionDaemon
 
     std::string const &listen() const;
 
-    //! The device name cached by ``start()``; valid once ``start()`` has
-    //! returned. A custom handshake handler may use it in its reply.
+    //! Public accessor for the device name cached by ``start()``; valid once
+    //! ``start()`` has returned. A custom handshake handler may use it in
+    //! its reply. (The cached member is private; this getter is the public
+    //! way to read it.)
     std::string const &device_name() const;
 
   private:

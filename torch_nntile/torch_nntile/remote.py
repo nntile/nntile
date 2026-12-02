@@ -129,9 +129,13 @@ def _fork_child() -> None:
     try:
         # Only a session still installed in the recorder needs the guard: a
         # process that already disconnected can use a local engine in the
-        # child (8.5).
+        # child (8.5). The C at-fork handler runs inside fork() and must not
+        # touch Python or a mutex, so the hook drop (which destroys the
+        # captured callables) and the staging alive-switch restore happen
+        # here, after the socket is closed, under the GIL.
         if _C.platform_session_active():
             _C.set_recorder_forked_child(True)
+            _C.drop_platform_hooks_at_fork_child()
     except Exception:
         pass
 

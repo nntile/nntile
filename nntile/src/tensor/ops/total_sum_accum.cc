@@ -143,6 +143,77 @@ void total_sum_accum(
             {{"logsumexp", logsumexp}, {"src", src},
              {"class_labels", class_labels}, {"val", val}});
     }
+    // Validate the caller-supplied operands before creating a missing
+    // optional, so a refused call leaves no orphan node behind. The full
+    // six-way alias check and the checks that include the created
+    // ``count``/``inv_count`` still run after creation.
+    if(logsumexp->graph() != src->graph() ||
+       logsumexp->graph() != class_labels->graph() ||
+       logsumexp->graph() != val->graph())
+    {
+        throw std::invalid_argument(
+            "total_sum_accum: input tensors must belong to the same graph");
+    }
+    if(logsumexp->dtype() != src->dtype())
+    {
+        throw std::invalid_argument(
+            "total_sum_accum: logsumexp and src must have the same dtype");
+    }
+    if(class_labels->dtype() != DataType::INT64)
+    {
+        throw std::invalid_argument(
+            "total_sum_accum: class_labels must have INT64 dtype");
+    }
+    if(val->ndim() != 0)
+    {
+        throw std::invalid_argument(
+            "total_sum_accum: val, count and inv_count must be scalars");
+    }
+    if(val->dtype() != DataType::FP32)
+    {
+        throw std::invalid_argument(
+            "total_sum_accum: val and inv_count must have FP32 dtype");
+    }
+    // A supplied accumulator is checked here too, so a bad one cannot leave
+    // the other, default-created accumulator orphaned.
+    if(count != nullptr)
+    {
+        if(count->graph() != logsumexp->graph())
+        {
+            throw std::invalid_argument(
+                "total_sum_accum: input tensors must belong to the same graph");
+        }
+        if(count->ndim() != 0)
+        {
+            throw std::invalid_argument(
+                "total_sum_accum: val, count and inv_count must be scalars");
+        }
+        if(count->dtype() != DataType::INT64)
+        {
+            throw std::invalid_argument(
+                "total_sum_accum: count must have INT64 dtype");
+        }
+    }
+    if(inv_count != nullptr)
+    {
+        if(inv_count->graph() != logsumexp->graph())
+        {
+            throw std::invalid_argument(
+                "total_sum_accum: input tensors must belong to the same graph");
+        }
+        if(inv_count->ndim() != 0)
+        {
+            throw std::invalid_argument(
+                "total_sum_accum: val, count and inv_count must be scalars");
+        }
+        if(inv_count->dtype() != DataType::FP32)
+        {
+            throw std::invalid_argument(
+                "total_sum_accum: val and inv_count must have FP32 dtype");
+        }
+    }
+    validate_same_shape_and_merge(logsumexp, class_labels, "total_sum_accum");
+    validate_logsumexp_shape_and_merge(src, logsumexp, "total_sum_accum");
     // Tests and sum-only callers need not pass the accumulation scalars;
     // create graph-private ones when omitted.
     if(count == nullptr)
@@ -159,31 +230,18 @@ void total_sum_accum(
         {{"logsumexp", logsumexp}, {"src", src},
          {"class_labels", class_labels}, {"val", val},
          {"count", count}, {"inv_count", inv_count}});
-    if(logsumexp->graph() != src->graph() ||
-       logsumexp->graph() != class_labels->graph() ||
-       logsumexp->graph() != val->graph() ||
-       logsumexp->graph() != count->graph() ||
+    if(logsumexp->graph() != count->graph() ||
        logsumexp->graph() != inv_count->graph())
     {
         throw std::invalid_argument(
             "total_sum_accum: input tensors must belong to the same graph");
     }
-    if(logsumexp->dtype() != src->dtype())
-    {
-        throw std::invalid_argument(
-            "total_sum_accum: logsumexp and src must have the same dtype");
-    }
-    if(class_labels->dtype() != DataType::INT64)
-    {
-        throw std::invalid_argument(
-            "total_sum_accum: class_labels must have INT64 dtype");
-    }
-    if(val->ndim() != 0 || count->ndim() != 0 || inv_count->ndim() != 0)
+    if(count->ndim() != 0 || inv_count->ndim() != 0)
     {
         throw std::invalid_argument(
             "total_sum_accum: val, count and inv_count must be scalars");
     }
-    if(val->dtype() != DataType::FP32 || inv_count->dtype() != DataType::FP32)
+    if(inv_count->dtype() != DataType::FP32)
     {
         throw std::invalid_argument(
             "total_sum_accum: val and inv_count must have FP32 dtype");
@@ -193,8 +251,6 @@ void total_sum_accum(
         throw std::invalid_argument(
             "total_sum_accum: count must have INT64 dtype");
     }
-    validate_same_shape_and_merge(logsumexp, class_labels, "total_sum_accum");
-    validate_logsumexp_shape_and_merge(src, logsumexp, "total_sum_accum");
 
     // Both accumulators start at zero; earlier callers may also clear them,
     // which is harmless.

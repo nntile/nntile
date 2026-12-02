@@ -31,23 +31,20 @@ namespace torch_nntile
 namespace platform_bind_detail
 {
 
-//! at-fork child handler (8.5). Runs in the forked child. It arms the
-//! recorder's fork guard only when a session is still installed
-//! (``platform_session_active``), so a process that connected and then
-//! disconnected can fork and keep using a local engine in the child. When
-//! the session is active it also drops the captured Python hook objects
-//! here, under the GIL that the forking thread holds, so a normally
-//! exiting child never destroys them after ``Py_Finalize``.
+//! at-fork child handler (8.5). Runs in the forked child between ``fork()``
+//! and the caller's return, so it must not touch Python or any mutex: both
+//! may be mid-update on a thread that does not exist in the child. It only
+//! arms the recorder's fork guard (an atomic) when a session is still
+//! installed (``platform_session_active``, also atomic), so a process that
+//! connected and then disconnected can fork and keep using a local engine in
+//! the child. Dropping the captured Python hooks and restoring the staging
+//! alive switch happens later, in ``remote._fork_child``, under the GIL via
+//! ``_C.drop_platform_hooks_at_fork_child()``.
 inline void fork_child_handler()
 {
-    if (!platform_session_active())
+    if (platform_session_active())
     {
-        return;
-    }
-    set_recorder_forked_child(true);
-    if (PyGILState_Check())
-    {
-        drop_platform_hooks_at_fork_child();
+        set_recorder_forked_child(true);
     }
 }
 
@@ -186,6 +183,18 @@ inline void clear_platform_hooks_py()
     clear_platform_hooks();
 }
 
+//! Python-facing at-fork child drop. The C ``pthread_atfork`` handler must
+//! not touch Python or a mutex, so ``remote._fork_child`` calls this after
+//! ``fork()`` returns, with the GIL held (the forking thread holds it). It
+//! takes no recorder mutex, and it destroys the captured callables now so a
+//! normally exiting child never does so after ``Py_Finalize``.
+inline void drop_platform_hooks_at_fork_child_py()
+{
+    platform_bind_detail::require_gil(
+        "drop_platform_hooks_at_fork_child");
+    drop_platform_hooks_at_fork_child();
+}
+
 inline void bind_platform_hooks(py::module_ &m)
 {
     m.def(
@@ -199,6 +208,11 @@ inline void bind_platform_hooks(py::module_ &m)
         "clear_platform_hooks",
         &clear_platform_hooks_py,
         "Drop platform Ingress / Flush hooks");
+    m.def(
+        "drop_platform_hooks_at_fork_child",
+        &drop_platform_hooks_at_fork_child_py,
+        "Forked child: drop the inherited platform hooks and restore the "
+        "staging alive switch (call with the GIL held, after fork)");
     m.def(
         "platform_session_active",
         &platform_session_active,
