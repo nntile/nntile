@@ -738,5 +738,3 @@ TEST_CASE("PhaseSession reports a plan-time census as NoMemory",
     REQUIRE(WIFEXITED(status));
     REQUIRE(WEXITSTATUS(status) == 0);
 }
-
-
