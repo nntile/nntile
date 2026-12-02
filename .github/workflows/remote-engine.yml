@@ -1,0 +1,166 @@
+# @copyright (c) 2026-present Skolkovo Institute of Science and Technology
+#                              (Skoltech), Russia. All rights reserved.
+#                2023-2026    Artificial Intelligence Research Institute
+#                              (AIRI), Russia. All rights reserved.
+#
+# @file .github/workflows/remote-engine.yml
+# Gate for the public remote-engine proof of concept: the guard, codec,
+# session and daemon C++ suites and the torch_nntile remote Python tests.
+#
+# GPU work is not triggered by pull_request, for the reason documented in
+# nnhaul.yml: the runner group is shared with private projects, so a fork
+# PR must not be able to request it. Pull requests get the static job;
+# branch pushes and workflow_dispatch get the GPU gate.
+#
+# @version 2.0.0
+
+name: Remote engine
+
+on:
+  pull_request:
+    branches: [main, nntile-2.0]
+  push:
+    branches: [main, nntile-2.0]
+    paths:
+      - "nntile/**"
+      - "torch_nntile/**"
+      - "docs/remote-engine.md"
+      - "README.md"
+      - ".github/workflows/remote-engine.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: remote-engine-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static:
+    name: Remote-engine static checks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - name: Python surface compiles
+        run: |
+          set -eu
+          python3 -m py_compile \
+            torch_nntile/torch_nntile/remote.py \
+            torch_nntile/torch_nntile/executiond.py \
+            torch_nntile/tests/test_remote_driver.py \
+            torch_nntile/tests/test_remote_client_errors.py \
+            torch_nntile/tests/test_executiond_cli.py \
+            torch_nntile/tests/test_platform_readout.py
+      - name: New tests are registered
+        run: |
+          set -eu
+          grep -q '"execution_daemon"' nntile/tests/tile/CMakeLists.txt
+          grep -q '"phase_session"' nntile/tests/tile/CMakeLists.txt
+          grep -q '"remote_execution_driver"' nntile/tests/tile/CMakeLists.txt
+          grep -q '"phase_session.cc"' nntile/src/CMakeLists.txt
+          grep -q 'nntile-executiond = "torch_nntile.executiond:main"' \
+            torch_nntile/pyproject.toml
+      - name: Documentation is present and linked
+        run: |
+          set -eu
+          test -f docs/remote-engine.md
+          grep -q 'remote-engine.md' README.md
+          grep -q 'remote-engine.md' docs/README.md
+
+  gpu:
+    name: Remote-engine GPU gate
+    if: github.event_name != 'pull_request'
+    runs-on:
+      group: cheems
+    container:
+      image: ghcr.io/nntile/nntile-sandbox:${{ github.ref_name }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      options: >-
+        --pull=always
+        --user 2004:2004
+        --read-only
+        --tmpfs /tmp:rw,exec,nosuid,nodev,size=24g
+        --cap-drop=ALL
+        --security-opt=no-new-privileges
+    env:
+      HOME: /tmp
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: image matches this Dockerfile
+        run: |
+          set -eu
+          expected=$(sha256sum Dockerfile | cut -d' ' -f1)
+          actual=$(cat /etc/nntile-dockerfile-sha)
+          if [ "${actual}" != "${expected}" ]; then
+            echo "::error::sandbox image was built from a different Dockerfile (image ${actual}, tree ${expected}); wait for docker-sandbox.yml and rerun"
+            exit 1
+          fi
+
+      # One configure/build: the C++ suites and the torch_nntile extension
+      # come from the same objects, as in nnhaul.yml.
+      - name: configure and build
+        run: |
+          set -eu
+          TORCH_PREFIX=$(python3 -c "import torch; print(torch.utils.cmake_prefix_path)")
+          NVRTC=$(ls /opt/venv/lib/python*/site-packages/nvidia/cuda_nvrtc/lib/libnvrtc.so.12)
+          cmake -S . -B build -GNinja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DBUILD_LIBTORCH_NNTILE=ON \
+            -DBUILD_TESTING=ON \
+            -DNNHAUL_BUILD_TESTS=ON \
+            -DCMAKE_PREFIX_PATH="/opt/deps;$TORCH_PREFIX" \
+            -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc \
+            -DCUDA_nvrtc_LIBRARY="$NVRTC" \
+            -DPython3_EXECUTABLE="$(command -v python3)" \
+            -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+          cmake --build build -j8
+
+      - name: C++ remote-engine suites at 1 MiB
+        run: |
+          set -eu
+          NNHAUL_CHUNK_SIZE_MB=1 \
+          NNHAUL_LIMIT_CUDA_MEM=2048 \
+          NNHAUL_LIMIT_CPU_MEM=256 \
+          ctest --test-dir build -j1 --output-on-failure \
+            -R '^tests_tile_(execution_daemon|remote_execution_driver|phase_session)$|^tests_tensor_ops_(adam_step|adamw_step|sgd_step|embedding|embedding_backward|total_sum_accum|rope|rope_backward)$'
+
+      - name: build the torch_nntile extension
+        run: |
+          set -eu
+          export NNTILE_BUILD_DIR="$GITHUB_WORKSPACE/build"
+          export TORCH_NNTILE_BUILD_DIR="$GITHUB_WORKSPACE/build"
+          export NNTILE_SOURCE_DIR="$GITHUB_WORKSPACE"
+          python3 -m pip install --no-build-isolation --no-deps \
+            --target /tmp/testenv ./torch_nntile
+
+      - name: Python remote-engine suites
+        run: |
+          set -eu
+          export PYTHONPATH=/tmp/testenv
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/build/nntile:$GITHUB_WORKSPACE/build/torch_nntile"
+          export NNTILE_ENABLE_LOCAL_COMPILER=1
+          export NNHAUL_CHUNK_SIZE_MB=1
+          cd /tmp
+          python3 -m pytest -q -rs -p no:cacheprovider \
+            "$GITHUB_WORKSPACE/torch_nntile/tests/test_remote_driver.py" \
+            "$GITHUB_WORKSPACE/torch_nntile/tests/test_remote_client_errors.py" \
+            "$GITHUB_WORKSPACE/torch_nntile/tests/test_executiond_cli.py" \
+            "$GITHUB_WORKSPACE/torch_nntile/tests/test_platform_readout.py" \
+            | tee /tmp/remote-pytest.log
+          if grep -q "SKIPPED" /tmp/remote-pytest.log; then
+            echo "::error::remote-engine pytest run contains skipped tests" >&2
+            exit 1
+          fi
