@@ -127,18 +127,19 @@ inline void set_platform_hooks_py(
         {
             py::gil_scoped_acquire gil;
             platform_bind_detail::require_gil("platform ingress hook");
-            // Zero-copy: expose the host buffer as a read-only memoryview.
-            // The buffer stays alive for the whole callable invocation, so
-            // the Python ingress hook can send it without materializing a
-            // second copy (a 2.4 GB py::bytes would OOM before the client
-            // cap check). An empty ingress keeps returning empty bytes.
-            py::object payload =
-                size == 0
-                ? py::object(py::bytes("", 0))
-                : py::object(py::memoryview::from_memory(
-                      const_cast<void *>(data),
-                      static_cast<py::ssize_t>(size),
-                      true));
+            // Copy the host buffer into an owned ``bytes`` object. A
+            // zero-copy memoryview would dangle: if the ingress hook raises
+            // (the client Limit, or a daemon Error), the traceback keeps the
+            // payload alive, and it could then outlive the CPU tensor that
+            // owns ``data`` (use-after-free when the traceback is walked).
+            // An owned copy keeps any retained traceback safe. The copy is
+            // finite (a py::bytes is bounded by the payload cap the client
+            // enforces in _send_frame); the tests pin the cap rule with
+            // allocation-free fake payloads rather than a multi-GB tensor.
+            // An empty ingress returns empty bytes.
+            py::object payload = py::bytes(
+                static_cast<char const *>(data),
+                static_cast<py::ssize_t>(size));
             py::list shape_list;
             for(nntile::Index dim: shape)
             {

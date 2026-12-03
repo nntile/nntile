@@ -322,36 +322,59 @@ def test_environment_address_and_explicit_argument(unix_daemon):
     )
 
 
-def test_limit_on_huge_host_copy(unix_daemon):
+def test_ingress_payload_bytes_survive_retained_traceback(unix_daemon):
+    # Regression: the ingress payload used to be a non-owning memoryview
+    # over the CPU tensor. A Limit raised during the send retains that
+    # memoryview in the traceback; once the tensor is freed the traceback
+    # dangles. The adapter now passes an owned bytes copy, so keeping the
+    # exception, dropping the tensor and collecting must leave readable
+    # payload locals.
     path, _ = unix_daemon
     script = _script(
         """
+        import gc
+
+        import torch_nntile.remote as remote
+
+        remote._MAX_PAYLOAD = 8
         torch_nntile.connect(LISTEN)
-        # 2.4 GB: torch reserves the address space but never touches the
-        # pages. The ingress hook now exposes this buffer as a read-only
-        # memoryview, so the client caps it before any copy: peak memory is
-        # the 2.4 GB virtual reservation only (plus normal client/daemon
-        # overhead), with no second 2.4 GB bytes/memory copy.
-        huge = torch.empty(600_000_000, dtype=torch.float32)
-        try:
-            with torch.no_grad():
-                huge.to("nntile")
-        except torch_nntile.RemoteDriverError as exc:
-            assert exc.code == "Limit", exc.code
-        else:
-            raise AssertionError("huge ingress did not raise Limit")
+        x = torch.ones(4, dtype=torch.float32)
+        with torch.no_grad():
+            try:
+                x.to("nntile")
+            except torch_nntile.RemoteDriverError as exc:
+                assert exc.code == "Limit", exc.code
+                kept = exc
+            else:
+                raise AssertionError("over-cap ingress did not raise Limit")
+        del x
+        gc.collect()
+        # Walk the retained traceback: every payload local must be owned
+        # bytes of the original length (4 * float32 = 16), never a view
+        # into the freed tensor.
+        saw_payload = False
+        tb = kept.__traceback__
+        while tb is not None:
+            local = tb.tb_frame.f_locals.get("payload")
+            if local is not None:
+                assert isinstance(local, bytes), type(local)
+                assert len(local) == 16, len(local)
+                saw_payload = True
+            tb = tb.tb_next
+        assert saw_payload, "traceback did not expose a payload local"
         assert not torch_nntile.is_remote()
         """,
         path,
     )
-    assert_client_ok(run_client(script, timeout=900.0))
+    assert_client_ok(run_client(script))
 
 
 def test_ingress_cap_is_checked_before_any_send():
-    # A bytes-like object that reports the new buffer length but would be
+    # A bytes-like object that reports the cap+1 length but would be
     # expensive to copy. The cap must reject it without calling sendall and
     # without materializing anything: this is the same len() check that
-    # protects an over-2-GiB ingress memoryview.
+    # rejects an over-cap ingress payload (now an owned bytes copy, so the
+    # real 2.4 GB case is a manual check rather than a CI test).
     import torch_nntile.remote as remote
 
     class HugePayload:
@@ -375,8 +398,8 @@ def test_ingress_cap_is_checked_before_any_send():
 
 
 def test_ingress_over_lowered_cap_ends_session(unix_daemon):
-    # End-to-end ingress path with a tiny cap: the read-only memoryview from
-    # the C++ adapter is measured in place and rejected before any send.
+    # End-to-end ingress path with a tiny cap: the owned bytes copy from
+    # the C++ adapter is measured and rejected before any send.
     path, _ = unix_daemon
     script = _script(
         """

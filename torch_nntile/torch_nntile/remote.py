@@ -279,8 +279,8 @@ def _send_frame(
         raise RemoteDriverError(
             "request header exceeds the 64 MiB cap", "Limit"
         )
-    # Check the buffer length before touching the socket: an ingress
-    # memoryview over a multi-GB host buffer must fail here, not be copied.
+    # Check the buffer length before touching the socket: an over-cap
+    # payload must fail here, before any send.
     if len(payload) > _MAX_PAYLOAD:
         raise RemoteDriverError(
             "request payload exceeds the 2 GiB cap", "Limit"
@@ -289,7 +289,7 @@ def _send_frame(
     # Three sends: never build a concatenated copy of prefix+header+payload.
     sock.sendall(prefix)
     sock.sendall(header_bytes)
-    # A memoryview is accepted directly by the socket, so no second buffer.
+    # Both bytes and a memoryview (the fake-payload tests) are accepted.
     sock.sendall(payload)
 
 
@@ -495,10 +495,12 @@ def _make_ingress_hook(session: RemoteSession):
             tuple(int(dim) for dim in shape),
             str(dtype),
         )
-        # ``payload`` is a read-only memoryview over the engine's host
-        # buffer. Pass it through untouched: _send_frame checks its length
-        # against the cap before any socket write, so an over-cap ingress
-        # never allocates or sends a second copy.
+        # ``payload`` is an owned ``bytes`` copy produced by the C++ adapter
+        # (it accepts a memoryview too). Passing it through untouched keeps
+        # _send_frame's length check allocation-free; the cap rejects an
+        # over-cap payload before any socket write. The copy is what makes a
+        # retained traceback safe: a zero-copy memoryview could outlive the
+        # CPU tensor that owns the buffer if the hook raises.
         _request(
             session,
             {"type": "Ingress", "node_id": node_id},
