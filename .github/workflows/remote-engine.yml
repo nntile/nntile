@@ -58,7 +58,9 @@ jobs:
             torch_nntile/tests/test_remote_driver.py \
             torch_nntile/tests/test_remote_client_errors.py \
             torch_nntile/tests/test_executiond_cli.py \
-            torch_nntile/tests/test_platform_readout.py
+            torch_nntile/tests/test_platform_readout.py \
+            torch_nntile/tests/test_remote_parity.py \
+            torch_nntile/tests/test_add_parity.py
       - name: New tests are registered
         run: |
           set -eu
@@ -68,6 +70,7 @@ jobs:
           grep -q '"phase_session.cc"' nntile/src/CMakeLists.txt
           grep -q 'nntile-executiond = "torch_nntile.executiond:main"' \
             torch_nntile/pyproject.toml
+          test -f torch_nntile/tests/test_remote_parity.py
       - name: Documentation is present and linked
         run: |
           set -eu
@@ -137,7 +140,7 @@ jobs:
           NNHAUL_LIMIT_CUDA_MEM=2048 \
           NNHAUL_LIMIT_CPU_MEM=256 \
           ctest --test-dir build -j1 --no-tests=error --output-on-failure \
-            -R '^tests_tile_(execution_daemon|remote_execution_driver|phase_session)$|^tests_tensor_ops_(adam_step|adamw_step|sgd_step|embedding|embedding_backward|total_sum_accum|rope|rope_backward)$'
+            -R '^tests_tile_(execution_daemon|remote_execution_driver|phase_session)$|^tests_tensor_phase_codec$|^tests_tensor_ops_(adam_step|adamw_step|sgd_step|embedding|embedding_backward|total_sum_accum|rope|rope_backward)$'
 
       - name: build the torch_nntile extension
         run: |

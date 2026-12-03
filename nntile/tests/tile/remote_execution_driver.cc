@@ -320,7 +320,7 @@ TEST_CASE("remote wire round trips every message type", "[remote_execution_drive
         {"message", "bad head"}}, {});
 }
 
-TEST_CASE("remote FlushDone payload length is the gather sum",
+TEST_CASE("remote FlushDone framing round trips a multi-id payload",
     "[remote_execution_driver]")
 {
     struct Spec
@@ -335,9 +335,11 @@ TEST_CASE("remote FlushDone payload length is the gather sum",
         {11, {5}, "int64"},
     };
 
-    // The reply header has always carried only the type, but the client
-    // reconciles the payload against every gather id it sent. Use the ids
-    // explicitly so the test pins the rule rather than one payload size.
+    // Framing only: this test sizes and writes its own payload. The
+    // production rule that PhaseSession::flush returns exactly the gather
+    // sum is asserted in phase_session.cc; the client's reconciliation of
+    // the same sum is test_remote_client_errors.py's. The ids are explicit
+    // so the frame still carries a multi-id FlushDone header.
     std::vector<std::int64_t> gather_ids;
     std::size_t expected = 0;
     for(Spec const &spec: specs)

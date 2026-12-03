@@ -40,13 +40,13 @@
 
 #include "context_fixture.hh"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <memory>
-#include <cstring>
 #include <string>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -461,6 +461,84 @@ TEST_CASE_METHOD(nntile::test::ContextFixture,
         REQUIRE(std::string(err.what()).find("int32") != std::string::npos);
     }
     REQUIRE(threw);
+}
+
+TEST_CASE_METHOD(nntile::test::ContextFixture,
+    "PhaseSession rejects bad scalar attributes as InvalidPhase",
+    "[phase_session]")
+{
+    auto reject = [](nlohmann::json const &value)
+    {
+        PhaseSession session;
+        nlohmann::json const bad = {
+            {"nodes", nlohmann::json::array({
+                {{"id", 0}, {"shape", {4}}, {"dtype", "float32"},
+                    {"name", "a"}},
+            })},
+            {"ops", nlohmann::json::array({
+                {{"op_name", "FILL"}, {"inputs", nlohmann::json::array()},
+                    {"outputs", {0}}, {"attrs", {{"val", value}}}},
+            })},
+        };
+        bool threw = false;
+        try
+        {
+            session.flush(bad, {}, {});
+        }
+        catch(PhaseSessionError const &err)
+        {
+            threw = true;
+            REQUIRE(err.code == "InvalidPhase");
+            REQUIRE(std::string(err.what()).find("val") !=
+                std::string::npos);
+        }
+        REQUIRE(threw);
+    };
+
+    SECTION("unknown string")
+    {
+        reject("bogus");
+    }
+    SECTION("boolean")
+    {
+        reject(true);
+    }
+    SECTION("array")
+    {
+        reject(nlohmann::json::array({1, 2}));
+    }
+}
+
+TEST_CASE_METHOD(nntile::test::ContextFixture,
+    "PhaseSession gather payload is the mixed-dtype gather sum",
+    "[phase_session]")
+{
+    TensorGraph client("client");
+    nntile::TensorRef a = client.data({2, 3}, DataType::FP32);
+    a->set_name("a");
+    nntile::TensorRef b = client.data({4}, DataType::FP64);
+    b->set_name("b");
+    nntile::TensorRef c = client.data({5}, DataType::FP16);
+    c->set_name("c");
+    tensor::fill(Scalar{1.0}, a);
+    tensor::fill(Scalar{2.0}, b);
+    tensor::fill(Scalar{3.0}, c);
+
+    PhaseSession session;
+    nlohmann::json const phase = tensor::encode_phase(client);
+    client.seal_phase();
+    std::vector<std::int64_t> const gather_ids = {
+        static_cast<std::int64_t>(a->id()),
+        static_cast<std::int64_t>(b->id()),
+        static_cast<std::int64_t>(c->id()),
+    };
+    std::vector<std::uint8_t> const payload =
+        session.flush(phase, gather_ids, {});
+    std::size_t const expected = 6 * sizeof(float) + 4 * sizeof(double)
+        + 5 * sizeof(nntile::fp16_t);
+    REQUIRE(expected == 66);
+    REQUIRE(payload.size() == expected);
+    REQUIRE(session.last_gather_bytes() == expected);
 }
 
 TEST_CASE_METHOD(nntile::test::ContextFixture,
