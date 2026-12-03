@@ -800,8 +800,6 @@ def test_process_exit_without_disconnect_frees_the_daemon_slot(daemon):
     # D10: connect() installs no atexit teardown hook. A process that
     # connects and exits without disconnect() must finish promptly (the
     # socket close is the teardown) and the daemon must free its slot.
-    import time
-
     path, _ = daemon
     result = run_client(
         textwrap.dedent(
