@@ -272,13 +272,15 @@ def _read_exact(sock: socket.socket, size: int) -> bytes:
 def _send_frame(
     sock: socket.socket,
     header: dict[str, Any],
-    payload: bytes = b"",
+    payload: bytes | memoryview = b"",
 ) -> None:
     header_bytes = json.dumps(header, separators=(",", ":")).encode("utf-8")
     if len(header_bytes) > _MAX_HEADER:
         raise RemoteDriverError(
             "request header exceeds the 64 MiB cap", "Limit"
         )
+    # Check the buffer length before touching the socket: an ingress
+    # memoryview over a multi-GB host buffer must fail here, not be copied.
     if len(payload) > _MAX_PAYLOAD:
         raise RemoteDriverError(
             "request payload exceeds the 2 GiB cap", "Limit"
@@ -287,6 +289,7 @@ def _send_frame(
     # Three sends: never build a concatenated copy of prefix+header+payload.
     sock.sendall(prefix)
     sock.sendall(header_bytes)
+    # A memoryview is accepted directly by the socket, so no second buffer.
     sock.sendall(payload)
 
 
@@ -387,7 +390,7 @@ def _end_session(session: RemoteSession) -> None:
 def _request(
     session: RemoteSession,
     header: dict[str, Any],
-    payload: bytes,
+    payload: bytes | memoryview,
     *,
     expected_type: str,
     expected_payload_len: int | None = None,
@@ -482,7 +485,7 @@ def _gather_bytes(session: RemoteSession, gather_ids: list[int]) -> int:
 def _make_ingress_hook(session: RemoteSession):
     def _ingress(
         node_id: int,
-        payload: bytes,
+        payload: bytes | memoryview,
         shape: list[int],
         dtype: str,
     ) -> None:
@@ -492,10 +495,14 @@ def _make_ingress_hook(session: RemoteSession):
             tuple(int(dim) for dim in shape),
             str(dtype),
         )
+        # ``payload`` is a read-only memoryview over the engine's host
+        # buffer. Pass it through untouched: _send_frame checks its length
+        # against the cap before any socket write, so an over-cap ingress
+        # never allocates or sends a second copy.
         _request(
             session,
             {"type": "Ingress", "node_id": node_id},
-            bytes(payload),
+            payload,
             expected_type="IngressDone",
         )
 

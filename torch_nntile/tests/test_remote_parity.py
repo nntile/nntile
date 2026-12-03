@@ -12,8 +12,8 @@ import json
 import textwrap
 
 import pytest
-from _remote_test_utils import (assert_client_ok, kill_daemon, run_client,
-                                start_daemon)
+from _remote_test_utils import (assert_client_ok, kill_daemon,
+                                read_daemon_trace, run_client, start_daemon)
 
 
 @pytest.fixture(scope="module")
@@ -41,9 +41,23 @@ def _run(mode: str, listen: str, body: str):
         MODE = {mode!r}
         LISTEN = {listen!r}
         if MODE == "remote":
-            torch_nntile.connect(LISTEN)
+            session = torch_nntile.connect(LISTEN)
+            assert torch_nntile.is_remote(), "remote session not installed"
+            assert isinstance(session.info.get("device"), str), session.info
+            assert session.info["device"], session.info
+        else:
+            assert not torch_nntile.is_remote(), "local mode is remote"
         """
-    ) + textwrap.dedent(body)
+    ) + textwrap.dedent(body) + textwrap.dedent(
+        """
+        if MODE == "remote":
+            # A no-op _install_hooks would leave the client with no remote
+            # activity: no Flush would have reached the daemon.
+            assert session.last_phase is not None, "no remote Flush recorded"
+            torch_nntile.disconnect()
+            assert not torch_nntile.is_remote()
+        """
+    )
     proc = run_client(script)
     out = assert_client_ok(proc)
     lines = [line for line in out.splitlines() if line.startswith("{")]
@@ -79,9 +93,11 @@ print(json.dumps({"out": result.flatten().tolist()}))
 
 
 def test_remote_masked_sdpa_matches_local(unix_daemon):
-    path, _ = unix_daemon
+    path, proc = unix_daemon
     local = _run("local", path, _SDPA_BODY)
     remote = _run("remote", path, _SDPA_BODY)
+    trace = read_daemon_trace(proc, timeout=5.0)
+    assert "session start" in trace, trace
     worst = _assert_close(remote["out"], local["out"], 1e-5)
     print(f"masked SDPA max abs diff: {worst:.6e}")
 
@@ -120,8 +136,10 @@ print(json.dumps({"logits": result.flatten().tolist()}))
 
 def test_remote_tiny_gpt2_matches_local(unix_daemon):
     pytest.importorskip("transformers")
-    path, _ = unix_daemon
+    path, proc = unix_daemon
     local = _run("local", path, _GPT2_BODY)
     remote = _run("remote", path, _GPT2_BODY)
+    trace = read_daemon_trace(proc, timeout=5.0)
+    assert "session start" in trace, trace
     worst = _assert_close(remote["logits"], local["logits"], 1e-5)
     print(f"tiny GPT-2 logits max abs diff: {worst:.6e}")

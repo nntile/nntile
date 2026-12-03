@@ -327,7 +327,11 @@ def test_limit_on_huge_host_copy(unix_daemon):
     script = _script(
         """
         torch_nntile.connect(LISTEN)
-        # 2.4 GB: allocated but never touched by torch.
+        # 2.4 GB: torch reserves the address space but never touches the
+        # pages. The ingress hook now exposes this buffer as a read-only
+        # memoryview, so the client caps it before any copy: peak memory is
+        # the 2.4 GB virtual reservation only (plus normal client/daemon
+        # overhead), with no second 2.4 GB bytes/memory copy.
         huge = torch.empty(600_000_000, dtype=torch.float32)
         try:
             with torch.no_grad():
@@ -341,6 +345,57 @@ def test_limit_on_huge_host_copy(unix_daemon):
         path,
     )
     assert_client_ok(run_client(script, timeout=900.0))
+
+
+def test_ingress_cap_is_checked_before_any_send():
+    # A bytes-like object that reports the new buffer length but would be
+    # expensive to copy. The cap must reject it without calling sendall and
+    # without materializing anything: this is the same len() check that
+    # protects an over-2-GiB ingress memoryview.
+    import torch_nntile.remote as remote
+
+    class HugePayload:
+        def __len__(self) -> int:
+            return remote._MAX_PAYLOAD + 1
+
+    class RecordingSocket:
+        def __init__(self) -> None:
+            self.calls: list[object] = []
+
+        def sendall(self, data: object) -> None:
+            self.calls.append(data)
+
+    sock = RecordingSocket()
+    with pytest.raises(remote.RemoteDriverError) as excinfo:
+        remote._send_frame(
+            sock, {"type": "Ingress", "node_id": 0}, HugePayload()
+        )
+    assert excinfo.value.code == "Limit"
+    assert sock.calls == []
+
+
+def test_ingress_over_lowered_cap_ends_session(unix_daemon):
+    # End-to-end ingress path with a tiny cap: the read-only memoryview from
+    # the C++ adapter is measured in place and rejected before any send.
+    path, _ = unix_daemon
+    script = _script(
+        """
+        import torch_nntile.remote as remote
+        remote._MAX_PAYLOAD = 8
+        torch_nntile.connect(LISTEN)
+        x = torch.ones(4, dtype=torch.float32)
+        try:
+            with torch.no_grad():
+                x.to("nntile")
+        except torch_nntile.RemoteDriverError as exc:
+            assert exc.code == "Limit", exc.code
+        else:
+            raise AssertionError("over-cap ingress did not raise Limit")
+        assert not torch_nntile.is_remote()
+        """,
+        path,
+    )
+    assert_client_ok(run_client(script))
 
 
 def test_no_memory_latches_and_repeats_after_reconnect(tmp_path):
