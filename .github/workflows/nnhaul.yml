@@ -163,7 +163,13 @@ jobs:
           PYTHONPATH=/tmp/testenv python3 torch_nntile/tools/smoke_test_wheel.py
           set +e
           (cd torch_nntile && NNTILE_ENABLE_LOCAL_COMPILER=1 PYTHONPATH=/tmp/testenv \
-            NNHAUL_CHUNK_SIZE_MB=1 python3 -m pytest -q -rs -p no:cacheprovider tests) \
+            NNHAUL_CHUNK_SIZE_MB=1 python3 -m pytest -q -rs -p no:cacheprovider tests \
+            --ignore=tests/test_remote_driver.py \
+            --ignore=tests/test_remote_client_errors.py \
+            --ignore=tests/test_executiond_cli.py \
+            --ignore=tests/test_platform_readout.py \
+            --ignore=tests/test_remote_parity.py \
+            --ignore=tests/test_add_parity.py) \
             | tee /tmp/pytest.log
           pytest_rc=${PIPESTATUS[0]}
           set -e
@@ -197,5 +203,31 @@ jobs:
           # without failing on ordinary machine noise.
           if [ "${elapsed}" -gt 180 ]; then
             echo "GPT-2 smoke regression: ${elapsed}s > 180s" >&2
+            exit 1
+          fi
+
+      # The remote-engine tests spawn their own daemons and client
+      # processes. Run them in a fresh pytest process with a capped local
+      # context: appended to the full suite, the session context has already
+      # grown and the extra arenas/workspaces exhaust the GPU.
+      - name: remote-engine product tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PYTHONPATH=/tmp/testenv
+          export NNTILE_ENABLE_LOCAL_COMPILER=1
+          export NNHAUL_CHUNK_SIZE_MB=1
+          export NNHAUL_LIMIT_CUDA_MEM=1024
+          export NNHAUL_LIMIT_CPU_MEM=256
+          cd "$GITHUB_WORKSPACE/torch_nntile"
+          python3 -m pytest -q -rs -p no:cacheprovider \
+            tests/test_remote_driver.py \
+            tests/test_remote_client_errors.py \
+            tests/test_executiond_cli.py \
+            tests/test_platform_readout.py \
+            tests/test_remote_parity.py \
+            tests/test_add_parity.py | tee /tmp/remote-pytest.log
+          if grep -q "SKIPPED" /tmp/remote-pytest.log; then
+            echo "::error::remote-engine pytest run contains skipped tests" >&2
             exit 1
           fi

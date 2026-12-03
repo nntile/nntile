@@ -152,13 +152,15 @@ jobs:
             --target /tmp/testenv ./torch_nntile
 
       - name: Python remote-engine suites
+        shell: bash
         run: |
-          set -eu
-          set -o pipefail
+          set -euo pipefail
           export PYTHONPATH=/tmp/testenv
-          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/build/nntile:$GITHUB_WORKSPACE/build/torch_nntile"
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/build/nntile:$GITHUB_WORKSPACE/build/nnhaul:$GITHUB_WORKSPACE/build/torch_nntile"
           export NNTILE_ENABLE_LOCAL_COMPILER=1
           export NNHAUL_CHUNK_SIZE_MB=1
+          export NNHAUL_LIMIT_CUDA_MEM=1024
+          export NNHAUL_LIMIT_CPU_MEM=256
           cd /tmp
           python3 -m pytest -q -rs -p no:cacheprovider \
             "$GITHUB_WORKSPACE/torch_nntile/tests/test_remote_driver.py" \
