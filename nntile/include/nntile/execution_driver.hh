@@ -27,7 +27,7 @@ namespace nntile
 
 //! Run a TileGraph on NNHaul. Does **not** lower a TensorGraph.
 //! In-process: ``RuntimeExecutionDriver``. Remote daemon:
-//! ``RemoteExecutionDriver`` (``NNTILE_DRIVER_SOCKET``).
+//! ``ExecutionDaemon`` (Wire v2, execution daemon v2).
 class ExecutionDriver
 {
   public:

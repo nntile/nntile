@@ -22,12 +22,14 @@
 #include "nntile/tensor.hh"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <catch2/generators/catch_generators_all.hpp>
 #include <numeric>
 
 using namespace nntile;
 using namespace nntile;
 namespace gt = nntile::tensor;
+using Catch::Matchers::ContainsSubstring;
 
 namespace
 {
@@ -70,6 +72,41 @@ TEST_CASE("TensorGraph adamw_step structure", "[graph][tensor]")
     REQUIRE(ops[0]->op_name() == "ADAMW_STEP");
     REQUIRE(ops[0]->inputs().size() == 4);
     REQUIRE(ops[0]->outputs().size() == 3);
+}
+
+TEST_CASE("TensorGraph adamw_step rejects aliased operands", "[graph][tensor]")
+{
+    TensorGraph graph("test");
+    nntile::TensorRef grad = graph.data({4, 5});
+    grad->set_name("grad");
+    nntile::TensorRef first_moment = graph.data({4, 5});
+    first_moment->set_name("first_moment");
+    nntile::TensorRef second_moment = graph.data({4, 5});
+    second_moment->set_name("second_moment");
+    nntile::TensorRef p = graph.data({4, 5});
+    p->set_name("p");
+
+    auto adamw = [](TensorGraph::TensorNode *g,
+                    TensorGraph::TensorNode *m,
+                    TensorGraph::TensorNode *v,
+                    TensorGraph::TensorNode *x)
+    {
+        gt::adamw_step(1, 0.9, 0.999, 1e-8, 0.001, 0.0, g, m, v, x);
+    };
+
+    REQUIRE_THROWS_WITH(adamw(grad, grad, second_moment, p),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE_THROWS_WITH(adamw(grad, first_moment, grad, p),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE_THROWS_WITH(adamw(grad, first_moment, second_moment, grad),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE_THROWS_WITH(adamw(grad, first_moment, first_moment, p),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE_THROWS_WITH(adamw(grad, first_moment, second_moment, first_moment),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE_THROWS_WITH(adamw(grad, first_moment, second_moment, second_moment),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE(graph.num_ops() == 0);
 }
 
 TEST_CASE("TensorGraph adamw_step rejects null tensors", "[graph][tensor]")

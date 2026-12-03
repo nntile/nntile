@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -105,79 +106,96 @@ nlohmann::json encode_index_pair(std::array<Index, 2> const &v)
 namespace
 {
 
+// Encode a floating-point scalar attribute exactly. nlohmann::json renders
+// non-finite values as JSON null, which PhaseIR consumers interpret as an
+// absent attribute. Represent them as explicit strings instead so that
+// -inf/inf/nan survive the wire round-trip unchanged.
+nlohmann::json encode_scalar(Scalar value)
+{
+    if (std::isnan(value))
+    {
+        return "nan";
+    }
+    if (std::isinf(value))
+    {
+        return value > 0 ? "inf" : "-inf";
+    }
+    return value;
+}
+
 nlohmann::json encode_op_attrs(
     [[maybe_unused]] TensorGraph::OpNode const &op)
 {
     nlohmann::json attrs = nlohmann::json::object();
     if (auto const *o = dynamic_cast<TensorAddOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
+        attrs["alpha"] = encode_scalar(o->alpha);
+        attrs["beta"] = encode_scalar(o->beta);
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorAddInplaceOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
+        attrs["alpha"] = encode_scalar(o->alpha);
+        attrs["beta"] = encode_scalar(o->beta);
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorAddFiberOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
+        attrs["alpha"] = encode_scalar(o->alpha);
+        attrs["beta"] = encode_scalar(o->beta);
         attrs["axis"] = o->axis;
         attrs["batch_ndim"] = o->batch_ndim;
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorAddFiberInplaceOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
+        attrs["alpha"] = encode_scalar(o->alpha);
+        attrs["beta"] = encode_scalar(o->beta);
         attrs["axis"] = o->axis;
         attrs["batch_ndim"] = o->batch_ndim;
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorAddSliceOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
+        attrs["alpha"] = encode_scalar(o->alpha);
+        attrs["beta"] = encode_scalar(o->beta);
         attrs["axis"] = o->axis;
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorAddSliceInplaceOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
+        attrs["alpha"] = encode_scalar(o->alpha);
+        attrs["beta"] = encode_scalar(o->beta);
         attrs["axis"] = o->axis;
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorAdamStepOp const *>(&op))
     {
         attrs["num_iter"] = o->num_iter;
-        attrs["beta_1"] = o->beta_1;
-        attrs["beta_2"] = o->beta_2;
-        attrs["eps"] = o->eps;
-        attrs["lr"] = o->lr;
-        attrs["weight_decay"] = o->weight_decay;
+        attrs["beta_1"] = encode_scalar(o->beta_1);
+        attrs["beta_2"] = encode_scalar(o->beta_2);
+        attrs["eps"] = encode_scalar(o->eps);
+        attrs["lr"] = encode_scalar(o->lr);
+        attrs["weight_decay"] = encode_scalar(o->weight_decay);
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorAdamwStepOp const *>(&op))
     {
         attrs["num_iter"] = o->num_iter;
-        attrs["beta_1"] = o->beta_1;
-        attrs["beta_2"] = o->beta_2;
-        attrs["eps"] = o->eps;
-        attrs["lr"] = o->lr;
-        attrs["weight_decay"] = o->weight_decay;
+        attrs["beta_1"] = encode_scalar(o->beta_1);
+        attrs["beta_2"] = encode_scalar(o->beta_2);
+        attrs["eps"] = encode_scalar(o->eps);
+        attrs["lr"] = encode_scalar(o->lr);
+        attrs["weight_decay"] = encode_scalar(o->weight_decay);
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorSgdStepOp const *>(&op))
     {
         attrs["num_iter"] = o->num_iter;
-        attrs["momentum"] = o->momentum;
-        attrs["lr"] = o->lr;
-        attrs["weight_decay"] = o->weight_decay;
-        attrs["dampening"] = o->dampening;
+        attrs["momentum"] = encode_scalar(o->momentum);
+        attrs["lr"] = encode_scalar(o->lr);
+        attrs["weight_decay"] = encode_scalar(o->weight_decay);
+        attrs["dampening"] = encode_scalar(o->dampening);
         attrs["nesterov"] = o->nesterov;
         return attrs;
     }
@@ -200,44 +218,44 @@ nlohmann::json encode_op_attrs(
     if (auto const *o = dynamic_cast<TensorEmbeddingBackwardOp const *>(&op))
     {
         attrs["axis"] = o->axis;
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
+        attrs["alpha"] = encode_scalar(o->alpha);
+        attrs["beta"] = encode_scalar(o->beta);
         attrs["redux"] = o->redux;
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorFillOp const *>(&op))
     {
-        attrs["val"] = o->val;
+        attrs["val"] = encode_scalar(o->val);
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorGeluBackwardOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
+        attrs["alpha"] = encode_scalar(o->alpha);
+        attrs["beta"] = encode_scalar(o->beta);
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorGelutanhBackwardOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
+        attrs["alpha"] = encode_scalar(o->alpha);
+        attrs["beta"] = encode_scalar(o->beta);
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorReluBackwardOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
+        attrs["alpha"] = encode_scalar(o->alpha);
+        attrs["beta"] = encode_scalar(o->beta);
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorSiluBackwardOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
+        attrs["alpha"] = encode_scalar(o->alpha);
+        attrs["beta"] = encode_scalar(o->beta);
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorGemmOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
+        attrs["alpha"] = encode_scalar(o->alpha);
+        attrs["beta"] = encode_scalar(o->beta);
         attrs["trans_a"] = o->trans_a;
         attrs["trans_b"] = o->trans_b;
         attrs["ndim"] = o->ndim;
@@ -246,74 +264,74 @@ nlohmann::json encode_op_attrs(
     }
     if (auto const *o = dynamic_cast<TensorHypotOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
+        attrs["alpha"] = encode_scalar(o->alpha);
+        attrs["beta"] = encode_scalar(o->beta);
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorHypotInplaceOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
+        attrs["alpha"] = encode_scalar(o->alpha);
+        attrs["beta"] = encode_scalar(o->beta);
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorHypotScalarInverseOp const *>(&op))
     {
-        attrs["eps"] = o->eps;
-        attrs["alpha"] = o->alpha;
+        attrs["eps"] = encode_scalar(o->eps);
+        attrs["alpha"] = encode_scalar(o->alpha);
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorMaskScalarOp const *>(&op))
     {
-        attrs["val"] = o->val;
+        attrs["val"] = encode_scalar(o->val);
         attrs["batch_ndim"] = o->batch_ndim;
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorMaxsumexpOp const *>(&op))
     {
         attrs["axis"] = o->axis;
-        attrs["beta"] = o->beta;
+        attrs["beta"] = encode_scalar(o->beta);
         attrs["redux"] = o->redux;
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorMultiplyOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
+        attrs["alpha"] = encode_scalar(o->alpha);
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorMultiplyInplaceOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
+        attrs["alpha"] = encode_scalar(o->alpha);
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorMultiplyFiberOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
+        attrs["alpha"] = encode_scalar(o->alpha);
         attrs["axis"] = o->axis;
         return attrs;
     }
     if (auto const *o =
             dynamic_cast<TensorMultiplyFiberInplaceOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
+        attrs["alpha"] = encode_scalar(o->alpha);
         attrs["axis"] = o->axis;
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorMultiplySliceOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
+        attrs["alpha"] = encode_scalar(o->alpha);
         attrs["axis"] = o->axis;
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorNormOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
+        attrs["alpha"] = encode_scalar(o->alpha);
+        attrs["beta"] = encode_scalar(o->beta);
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorNormFiberOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
+        attrs["alpha"] = encode_scalar(o->alpha);
+        attrs["beta"] = encode_scalar(o->beta);
         attrs["axis"] = o->axis;
         attrs["batch_ndim"] = o->batch_ndim;
         attrs["redux"] = o->redux;
@@ -321,8 +339,8 @@ nlohmann::json encode_op_attrs(
     }
     if (auto const *o = dynamic_cast<TensorNormFiberInplaceOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
+        attrs["alpha"] = encode_scalar(o->alpha);
+        attrs["beta"] = encode_scalar(o->beta);
         attrs["axis"] = o->axis;
         attrs["batch_ndim"] = o->batch_ndim;
         attrs["redux"] = o->redux;
@@ -330,16 +348,16 @@ nlohmann::json encode_op_attrs(
     }
     if (auto const *o = dynamic_cast<TensorNormSliceOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
+        attrs["alpha"] = encode_scalar(o->alpha);
+        attrs["beta"] = encode_scalar(o->beta);
         attrs["axis"] = o->axis;
         attrs["redux"] = o->redux;
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorNormSliceInplaceOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
+        attrs["alpha"] = encode_scalar(o->alpha);
+        attrs["beta"] = encode_scalar(o->beta);
         attrs["axis"] = o->axis;
         attrs["redux"] = o->redux;
         return attrs;
@@ -349,56 +367,56 @@ nlohmann::json encode_op_attrs(
         attrs["start"] = o->start;
         attrs["underlying_shape"] = o->underlying_shape;
         attrs["seed"] = o->seed;
-        attrs["mean"] = o->mean;
-        attrs["stddev"] = o->stddev;
+        attrs["mean"] = encode_scalar(o->mean);
+        attrs["stddev"] = encode_scalar(o->stddev);
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorScaleOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
+        attrs["alpha"] = encode_scalar(o->alpha);
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorScaleInplaceOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
+        attrs["alpha"] = encode_scalar(o->alpha);
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorScaleFiberOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
+        attrs["alpha"] = encode_scalar(o->alpha);
         attrs["axis"] = o->axis;
         attrs["batch_ndim"] = o->batch_ndim;
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorScaleSliceOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
+        attrs["alpha"] = encode_scalar(o->alpha);
         attrs["axis"] = o->axis;
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorSoftmaxOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
+        attrs["alpha"] = encode_scalar(o->alpha);
         attrs["axis"] = o->axis;
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorSoftmaxInplaceOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
+        attrs["alpha"] = encode_scalar(o->alpha);
         attrs["axis"] = o->axis;
         return attrs;
     }
     if (auto const *o =
             dynamic_cast<TensorSubtractIndexedOutputsOp const *>(&op))
     {
-        attrs["val"] = o->val;
+        attrs["val"] = encode_scalar(o->val);
         attrs["ignore_index"] = o->ignore_index;
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorSumOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
+        attrs["alpha"] = encode_scalar(o->alpha);
+        attrs["beta"] = encode_scalar(o->beta);
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorSumFiberOp const *>(&op))
@@ -406,32 +424,32 @@ nlohmann::json encode_op_attrs(
         attrs["axis"] = o->axis;
         attrs["batch_ndim"] = o->batch_ndim;
         attrs["redux"] = o->redux;
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
+        attrs["alpha"] = encode_scalar(o->alpha);
+        attrs["beta"] = encode_scalar(o->beta);
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorSumSliceOp const *>(&op))
     {
         attrs["axis"] = o->axis;
         attrs["redux"] = o->redux;
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
+        attrs["alpha"] = encode_scalar(o->alpha);
+        attrs["beta"] = encode_scalar(o->beta);
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorSumprodFiberOp const *>(&op))
     {
         attrs["axis"] = o->axis;
         attrs["redux"] = o->redux;
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
+        attrs["alpha"] = encode_scalar(o->alpha);
+        attrs["beta"] = encode_scalar(o->beta);
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorSumprodSliceOp const *>(&op))
     {
         attrs["axis"] = o->axis;
         attrs["redux"] = o->redux;
-        attrs["alpha"] = o->alpha;
-        attrs["beta"] = o->beta;
+        attrs["alpha"] = encode_scalar(o->alpha);
+        attrs["beta"] = encode_scalar(o->beta);
         return attrs;
     }
     if (auto const *o = dynamic_cast<TensorSwapTwoAxesOp const *>(&op))
@@ -442,7 +460,7 @@ nlohmann::json encode_op_attrs(
     }
     if (auto const *o = dynamic_cast<TensorTotalSumAccumOp const *>(&op))
     {
-        attrs["alpha"] = o->alpha;
+        attrs["alpha"] = encode_scalar(o->alpha);
         attrs["ignore_index"] = o->ignore_index;
         attrs["mean"] = o->mean;
         return attrs;
@@ -450,7 +468,7 @@ nlohmann::json encode_op_attrs(
     if (auto const *o = dynamic_cast<TensorTransposeOp const *>(&op))
     {
         attrs["ndim"] = o->ndim;
-        attrs["alpha"] = o->alpha;
+        attrs["alpha"] = encode_scalar(o->alpha);
         return attrs;
     }
     return attrs;

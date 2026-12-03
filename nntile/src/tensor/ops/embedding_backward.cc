@@ -72,6 +72,8 @@ void embedding_backward(TensorGraph::TensorNode* index,
 {
     if(index == nullptr || embed == nullptr || vocab == nullptr)
         throw std::invalid_argument("embedding_backward: tensors must be non-null");
+    validate_distinct_operands("embedding_backward",
+        {{"index", index}, {"embed", embed}, {"vocab", vocab}});
     if(index->graph() != embed->graph() || embed->graph() != vocab->graph())
         throw std::invalid_argument("embedding_backward: tensors must belong to same graph");
     if(index->dtype() != DataType::INT64)

@@ -18,7 +18,9 @@
 #include <nntile/tensor.hh>
 
 #include <array>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -36,6 +38,8 @@ void throw_unknown_op(std::string const &name)
 
 void throw_missing_node(std::int64_t id)
 {
+    // W-14: an op that names a node the phase does not declare is an
+    // unknown operand, so the daemon reports UnknownOp (not InvalidPhase).
     throw std::runtime_error(
         "UnknownOp: missing node " + std::to_string(id));
 }
@@ -100,9 +104,36 @@ Scalar attr_scalar(
     char const *key,
     Scalar def)
 {
-    if (!attrs.contains(key))
+    // An absent or JSON-null attribute uses the caller's default. The codec
+    // never emits null for a live scalar: non-finite values are written as
+    // explicit strings ("inf", "-inf", "nan") so they survive the wire.
+    if (!attrs.contains(key) || attrs[key].is_null())
     {
         return def;
+    }
+    if (attrs[key].is_string())
+    {
+        std::string const text = attrs[key].get<std::string>();
+        if (text == "inf" || text == "+inf")
+        {
+            return std::numeric_limits<Scalar>::infinity();
+        }
+        if (text == "-inf")
+        {
+            return -std::numeric_limits<Scalar>::infinity();
+        }
+        if (text == "nan")
+        {
+            return std::numeric_limits<Scalar>::quiet_NaN();
+        }
+        throw std::runtime_error(
+            "InvalidPhase: bad scalar attribute " + std::string(key) + "="
+            + text);
+    }
+    if (!attrs[key].is_number())
+    {
+        throw std::runtime_error(
+            "InvalidPhase: non-numeric scalar attribute " + std::string(key));
     }
     return attrs[key].get<Scalar>();
 }
@@ -112,7 +143,7 @@ Index attr_index(
     char const *key,
     Index def)
 {
-    if (!attrs.contains(key))
+    if (!attrs.contains(key) || attrs[key].is_null())
     {
         return def;
     }
@@ -124,7 +155,7 @@ int attr_int(
     char const *key,
     int def)
 {
-    if (!attrs.contains(key))
+    if (!attrs.contains(key) || attrs[key].is_null())
     {
         return def;
     }
@@ -136,7 +167,7 @@ bool attr_bool(
     char const *key,
     bool def)
 {
-    if (!attrs.contains(key))
+    if (!attrs.contains(key) || attrs[key].is_null())
     {
         return def;
     }
@@ -148,7 +179,7 @@ unsigned long long attr_ull(
     char const *key,
     unsigned long long def)
 {
-    if (!attrs.contains(key))
+    if (!attrs.contains(key) || attrs[key].is_null())
     {
         return def;
     }
@@ -160,7 +191,7 @@ std::string attr_string(
     char const *key,
     std::string const &def)
 {
-    if (!attrs.contains(key))
+    if (!attrs.contains(key) || attrs[key].is_null())
     {
         return def;
     }
@@ -300,23 +331,62 @@ void parse_phase_nodes(
     }
 }
 
+// W-10: a node's shape and dtype are fixed when a phase first declares it.
+// A held id whose new spec disagrees is a bad phase, not a licence to
+// silently replace the node (which would drop values the client may still
+// hold). An id reused after INVALIDATE is not held, so it is simply
+// created by ensure_phase_node below.
+void throw_node_spec_mismatch(std::int64_t id)
+{
+    throw std::runtime_error(
+        "node " + std::to_string(id) +
+        " is already declared with a different shape or dtype");
+}
+
+void reconcile_phase_nodes(
+    PhaseNodeMap &refs,
+    PhaseNodeSpecs const &specs)
+{
+    for (auto const &[id, spec] : specs)
+    {
+        auto it = refs.find(id);
+        if (it == refs.end() || !it->second)
+        {
+            continue;
+        }
+        if (it->second->shape() != spec.shape ||
+            it->second->dtype() != spec.dtype)
+        {
+            throw_node_spec_mismatch(id);
+        }
+    }
+}
+
 TensorRef ensure_phase_node(
     TensorGraph &graph,
     PhaseNodeMap &refs,
     PhaseNodeSpecs const &specs,
     std::int64_t id)
 {
-    auto it = refs.find(id);
-    if (it != refs.end() && it->second)
-    {
-        return it->second;
-    }
     auto spec_it = specs.find(id);
     if (spec_it == specs.end())
     {
         throw_missing_node(id);
     }
     PhaseNodeSpec const &spec = spec_it->second;
+    auto it = refs.find(id);
+    if (it != refs.end() && it->second)
+    {
+        // W-10: a held id is fixed by its first declaration. A mismatch is
+        // an InvalidPhase naming the id, not a silent replacement; a freed
+        // id (after INVALIDATE) is no longer in refs and is created below.
+        if (it->second->shape() != spec.shape ||
+            it->second->dtype() != spec.dtype)
+        {
+            throw_node_spec_mismatch(id);
+        }
+        return it->second;
+    }
     TensorRef t = graph.data(spec.shape, spec.dtype);
     if (!spec.name.empty())
     {
@@ -666,22 +736,14 @@ void record_phase_op(
     {
         Scalar const alpha = attr_scalar(a, "alpha", 1);
         Index const axis = attr_index(a, "axis", 0);
-        if (rec.has_out(0))
-        {
-            scale_slice(
-                alpha, rec.in_at(0), rec.need(rec.outputs[0]), axis);
-        }
-        else
-        {
-            TensorRef const src = rec.in_at(0);
-            Index axis_size = 1;
-            if (axis >= 0 &&
-                static_cast<size_t>(axis) < src->shape().size())
-            {
-                axis_size = src->shape()[static_cast<size_t>(axis)];
-            }
-            rec.set_out(0, scale_slice(alpha, src, axis, axis_size));
-        }
+        // PhaseIR always names the output node and its shape. Use it instead
+        // of inferring axis_size from the source: a scalar source would
+        // produce a 1-element node where the client recorded e.g. [N].
+        scale_slice(
+            alpha,
+            rec.in_at(0),
+            rec.ensure_out(0),
+            axis);
         return;
     }
     if (name == "SCALE_FIBER")
@@ -1338,6 +1400,7 @@ void apply_phase(
     auto decoded = decode_phase(blob);
     PhaseNodeSpecs specs;
     parse_phase_nodes(decoded.first, specs);
+    reconcile_phase_nodes(refs, specs);
     for (auto const &op : decoded.second)
     {
         auto const inputs = id_list(op, "inputs");

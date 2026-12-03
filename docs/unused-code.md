@@ -51,15 +51,16 @@ deleted with them.
 
 ### Optional remote execution transport
 
-`nntile/src/remote_execution_driver.cc`, `nntile/src/remote_tile_codec.cc`,
+`nntile/src/remote_execution_driver.cc`,
 `nntile/include/nntile/remote_execution_driver.hh`,
-`nntile/include/nntile/remote_tile_codec.hh`, and the tile tests
-`remote_execution_driver` / `daemon_robustness`.
+`nntile/src/phase_session.cc`, `nntile/include/nntile/phase_session.hh`, and
+the tile tests `remote_execution_driver` / `execution_daemon` /
+`phase_session`.
 
 - **Status:** optional out-of-process transport (`nntile-executiond`); not used
   by the default in-process product path.
-- **Why kept:** it runs the same NNHaul stack on a server and is exercised by
-  the tile tests; it is not a second backend.
+- **Why kept:** it replays recorded PhaseIR and runs the same NNHaul stack on a
+  server and is exercised by the tile tests; it is not a second backend.
 
 ### PhaseIR codec
 
@@ -151,8 +152,7 @@ rather than marked:
   `TileGraph::data_names`, `has_tiled_axis_group`, `num_untiled_groups`,
   `reset_phase_seal_cursor`, `TileNode::clear_tensor_info`,
   `TensorNode::is_compatible`, `AxisDescriptor::num_tiles`,
-  `TensorAxisLayout::tile_nelems_at`,
-  `RemoteExecutionDriver::gather_int64/gather_bool`.
+  `TensorAxisLayout::tile_nelems_at`.
 - Removed compile switches and backend selection earlier in the 2.0 series:
   the 1.x distributed/CPU/macOS backends, `USE_CUDA`, `USE_CUDA_FP8`,
   `TORCH_NNTILE_USE_CUDA`, `NNTILE_FORCE_CHUNKED_KERNELS`, flash-SDPA,

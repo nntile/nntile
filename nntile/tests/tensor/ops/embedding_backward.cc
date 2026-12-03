@@ -22,6 +22,7 @@
 #include "nntile/tensor.hh"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <catch2/generators/catch_generators_all.hpp>
 #include <numeric>
 #include <vector>
@@ -29,6 +30,7 @@
 using namespace nntile;
 using namespace nntile;
 namespace gt = nntile::tensor;
+using Catch::Matchers::ContainsSubstring;
 
 namespace
 {
@@ -69,6 +71,40 @@ TEST_CASE("TensorGraph embedding_backward structure", "[graph][tensor]")
     REQUIRE(ops[0]->inputs().size() == 3);
     REQUIRE(ops[0]->outputs().size() == 1);
     REQUIRE(ops[0]->outputs()[0] == vocab);
+}
+
+TEST_CASE(
+    "TensorGraph embedding_backward rejects aliased operands",
+    "[graph][tensor]")
+{
+    TensorGraph graph("test");
+    nntile::TensorRef index = graph.data({4}, DataType::INT64);
+    index->set_name("index");
+    nntile::TensorRef embed = graph.data({4, 100});
+    embed->set_name("embed");
+    nntile::TensorRef vocab = graph.data({10, 100});
+    vocab->set_name("vocab");
+
+    auto backward = [](TensorGraph::TensorNode *i,
+                       TensorGraph::TensorNode *e,
+                       TensorGraph::TensorNode *v)
+    {
+        gt::embedding_backward(i, e, v, 1, Scalar{1.0}, Scalar{1.0}, 0);
+    };
+
+    REQUIRE_THROWS_WITH(backward(index, index, vocab),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE_THROWS_WITH(backward(index, embed, index),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE_THROWS_WITH(backward(index, embed, embed),
+        ContainsSubstring("must be distinct tensors"));
+    // The output-creating overload must refuse before it
+    // allocates the output node.
+    REQUIRE_THROWS_WITH(gt::embedding_backward(index, index,
+            vocab, 1, Scalar{1.0}, Scalar{1.0}, 0),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE(graph.num_data() == 3);
+    REQUIRE(graph.num_ops() == 0);
 }
 
 TEST_CASE(

@@ -87,12 +87,13 @@ set(TESTS_TILE_ROOT_CATCH2
     "chunked_big"
     "chunked_staged_probe"
     "chunked_swap_conv_randn_ab"
-    "daemon_robustness"
     "add_mixed_tile"
     "execution_schedule"
     "tile_graph"
     "execution_driver"
+    "execution_daemon"
     "remote_execution_driver"
+    "phase_session"
 )
 
 
@@ -124,6 +125,11 @@ foreach(test IN LISTS TESTS_TILE_ROOT_CATCH2)
         ${CMAKE_CURRENT_SOURCE_DIR}/..)
 endforeach()
 
+# The daemon suite includes a deliberate 11 s idle-session case and
+# concurrent start/stop stress.
+set_tests_properties(tests_tile_execution_daemon PROPERTIES TIMEOUT 120)
+# The phase suite re-execs a census child and runs the FP16/BF16 cases.
+set_tests_properties(tests_tile_phase_session PROPERTIES TIMEOUT 120)
 # The chunked big-tile graph test re-execs itself for the deep-chunk
 # ladder mode (two full legs).
 set_tests_properties(tests_tile_chunked_big PROPERTIES TIMEOUT 120)

@@ -54,6 +54,8 @@ TensorGraph::TensorNode *rope(TensorGraph::TensorNode *sin,
     {
         throw std::invalid_argument("rope: input tensors must be non-null");
     }
+    validate_distinct_operands("rope",
+        {{"sin", sin}, {"cos", cos}, {"src", src}});
     if (sin->graph() != cos->graph() || sin->graph() != src->graph())
     {
         throw std::invalid_argument(
@@ -83,6 +85,8 @@ void rope(TensorGraph::TensorNode *sin,
     {
         throw std::invalid_argument("rope: input tensors must be non-null");
     }
+    validate_distinct_operands("rope",
+        {{"sin", sin}, {"cos", cos}, {"src", src}, {"dst", dst}});
     if (sin->graph() != cos->graph() || sin->graph() != src->graph() ||
         sin->graph() != dst->graph())
     {

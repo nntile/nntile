@@ -26,7 +26,7 @@ class Tensor;
 namespace torch_nntile
 {
 
-void on_tensor_impl_released(TensorImplKey key);
+void on_tensor_impl_released(TensorImplKey key) noexcept;
 
 void init_nntile_input_from_cpu(
     const at::Tensor &cpu_src,

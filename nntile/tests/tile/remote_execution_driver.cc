@@ -7,435 +7,356 @@
  * distributed-memory heterogeneous systems with GPU acceleration.
  *
  * @file nntile/tests/tile/remote_execution_driver.cc
- * RemoteExecutionDriver submits a TileGraph over a Unix socket.
+ * Test wire v2 framing and message heads (W-1..W-7).
  *
  * @version 2.0.0
  * */
 
-#include "context_fixture.hh"
-#include "test_frobenius.hh"
-
-#include <nntile/execution_driver.hh>
 #include <nntile/remote_execution_driver.hh>
-#include <nntile/tile.hh>
-#include <nntile/tile/ops/add.hh>
-#include <nntile/tile/ops/add_inplace.hh>
-#include <nntile/tile/ops/add_slice.hh>
-#include <nntile/tile/ops/clear.hh>
-#include <nntile/tile/ops/copy.hh>
-#include <nntile/tile/ops/embedding.hh>
-#include <nntile/tile/ops/fill.hh>
-#include <nntile/tile/ops/gelu.hh>
-#include <nntile/tile/ops/gemm.hh>
-#include <nntile/tile/ops/multiply.hh>
-#include <nntile/tile/ops/relu.hh>
-#include <nntile/tile/ops/scale.hh>
-#include <nntile/tile/ops/sum_slice.hh>
-#include <nntile/tile/ops/transpose.hh>
-#include <nntile/tile/ops/unregister.hh>
+
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include <catch2/catch_test_macros.hpp>
-#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <cstdint>
-#include <grp.h>
-#include <memory>
-#include <stdexcept>
-#include <string>
-#include <sys/stat.h>
-#include <unistd.h>
+#include <cstring>
 #include <vector>
 
 using namespace nntile;
-namespace tg = nntile::tile;
 
 namespace
 {
 
-std::string test_socket_path(char const *tag)
+struct SocketPair
 {
-    return std::string("/tmp/nntile-driver-") + tag + "-" +
-        std::to_string(::getpid()) + ".sock";
-}
+    int fds[2] = {-1, -1};
 
-void require_socket_acl(std::string const &path)
-{
-    struct stat st{};
-    REQUIRE(::stat(path.c_str(), &st) == 0);
-    REQUIRE(std::string(driver_socket_group_name()) == "nntile-ops");
-    struct group *gr = ::getgrnam(driver_socket_group_name());
-    mode_t expected = static_cast<mode_t>(S_IRUSR | S_IWUSR);
-    if (gr != nullptr && st.st_gid == gr->gr_gid)
+    SocketPair()
     {
-        // chown landed: the group grant is real (0660).
-        expected = static_cast<mode_t>(
-            S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP);
+        REQUIRE(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
     }
-    REQUIRE((st.st_mode & 0777) == expected);
+
+    ~SocketPair()
+    {
+        if(fds[0] >= 0)
+        {
+            ::close(fds[0]);
+        }
+        if(fds[1] >= 0)
+        {
+            ::close(fds[1]);
+        }
+    }
+};
+
+void write_raw(int fd, void const *data, std::size_t size)
+{
+    auto const *p = static_cast<std::uint8_t const *>(data);
+    std::size_t offset = 0;
+    while(offset < size)
+    {
+        ssize_t const sent = ::write(fd, p + offset, size - offset);
+        REQUIRE(sent > 0);
+        offset += static_cast<std::size_t>(sent);
+    }
 }
 
 } // namespace
 
-TEST_CASE_METHOD(nntile::test::ContextFixture,
-    "RemoteExecutionDriver submit over NNTILE_DRIVER_SOCKET",
-    "[graph][tile][driver][remote]")
+TEST_CASE("remote wire round trips a frame and a payload", "[remote_execution_driver]")
 {
-    std::string const path = test_socket_path("add");
-    ExecutionDaemon daemon(path);
-    daemon.start();
-    require_socket_acl(path);
+    SocketPair pair;
+    WireFrame frame;
+    nlohmann::json const handshake = {
+        {"type", "Handshake"}, {"protocol_version", 2}};
+    wire_write(pair.fds[0], handshake);
+    REQUIRE(wire_read(pair.fds[1], frame));
+    REQUIRE(frame.header == handshake);
+    REQUIRE(frame.payload.empty());
 
-    std::vector<Index> shape = {4};
-    TileGraph graph("driver_remote");
-    auto *x = graph.data(shape, "x", DataType::FP32);
-    auto *y = graph.data(shape, "y", DataType::FP32);
-    tg::add_inplace(Scalar(2.0), x, Scalar(1.0), y);
-
-    RemoteExecutionDriver driver(path);
-    driver.bind(x->id(), {1, 2, 3, 4});
-    driver.bind(y->id(), {10, 20, 30, 40});
-    driver.submit(graph);
-    driver.wait();
-    auto const result = driver.gather(y->id());
-    nntile::test::require_relative_element_error(
-        result, {12.f, 24.f, 36.f, 48.f});
+    std::vector<std::uint8_t> const payload{1, 2, 3, 4};
+    nlohmann::json const done = {{"type", "FlushDone"}};
+    wire_write(pair.fds[0], done, payload);
+    REQUIRE(wire_read(pair.fds[1], frame));
+    REQUIRE(frame.header == done);
+    REQUIRE(frame.payload == payload);
 }
 
-TEST_CASE_METHOD(nntile::test::ContextFixture,
-    "RemoteExecutionDriver rejects unknown tile ops",
-    "[graph][tile][driver][remote]")
+TEST_CASE("remote wire rejects malformed heads", "[remote_execution_driver]")
 {
-    std::string const path = test_socket_path("unknown");
-    ExecutionDaemon daemon(path);
-    daemon.start();
-
-    struct FakeFftOp : TileGraph::OpNode
+    SECTION("not an object")
     {
-        explicit FakeFftOp(TileGraph::TileNode *x)
-        {
-            inputs_ = {x};
-            outputs_ = {x};
-        }
+        SocketPair pair;
+        REQUIRE_THROWS_AS(
+            wire_write(pair.fds[0], nlohmann::json::array()), WireError);
+    }
+    SECTION("no string type")
+    {
+        SocketPair pair;
+        REQUIRE_THROWS_AS(
+            wire_write(pair.fds[0], nlohmann::json{{"type", 7}}), WireError);
+    }
+    SECTION("unknown type")
+    {
+        SocketPair pair;
+        REQUIRE_THROWS_AS(
+            wire_write(pair.fds[0], nlohmann::json{{"type", "Bogus"}}),
+            WireError);
+    }
+    SECTION("payload on a head that forbids it")
+    {
+        SocketPair pair;
+        REQUIRE_THROWS_AS(
+            wire_write(pair.fds[0], nlohmann::json{{"type", "Handshake"}},
+                std::vector<std::uint8_t>{1}),
+            WireError);
+    }
+}
 
-        std::string op_name() const override
-        {
-            return "TILE_FFT";
-        }
+TEST_CASE("remote wire reads a protocol error from bytes", "[remote_execution_driver]")
+{
+    SocketPair pair;
+    std::string const bad = "not json";
+    std::uint32_t prefix[2] = {htonl(static_cast<std::uint32_t>(bad.size())),
+        htonl(0)};
+    write_raw(pair.fds[0], prefix, sizeof(prefix));
+    write_raw(pair.fds[0], bad.data(), bad.size());
+    WireFrame frame;
+    bool threw = false;
+    try
+    {
+        wire_read(pair.fds[1], frame);
+    }
+    catch(WireError const &err)
+    {
+        threw = true;
+        REQUIRE(err.code == "Protocol");
+    }
+    REQUIRE(threw);
+}
 
-        void execute(Runtime &) const override
+TEST_CASE("remote wire caps the counts before payload", "[remote_execution_driver]")
+{
+    SECTION("header over 64 MiB")
+    {
+        SocketPair pair;
+        std::uint32_t prefix[2] = {htonl(kWireMaxHeader + 1), htonl(0)};
+        write_raw(pair.fds[0], prefix, sizeof(prefix));
+        WireFrame frame;
+        bool threw = false;
+        try
         {
+            wire_read(pair.fds[1], frame);
         }
+        catch(WireError const &err)
+        {
+            threw = true;
+            REQUIRE(err.code == "Limit");
+        }
+        REQUIRE(threw);
+    }
+    SECTION("payload over 2 GiB")
+    {
+        SocketPair pair;
+        std::uint32_t prefix[2] = {htonl(2), htonl(kWireMaxPayload + 1)};
+        write_raw(pair.fds[0], prefix, sizeof(prefix));
+        WireFrame frame;
+        bool threw = false;
+        try
+        {
+            wire_read(pair.fds[1], frame);
+        }
+        catch(WireError const &err)
+        {
+            threw = true;
+            REQUIRE(err.code == "Limit");
+        }
+        REQUIRE(threw);
+    }
+}
 
-        std::shared_ptr<OpNode> clone() const override
+TEST_CASE("remote wire treats a cut frame as end of stream", "[remote_execution_driver]")
+{
+    SECTION("no bytes")
+    {
+        SocketPair pair;
+        ::close(pair.fds[0]);
+        pair.fds[0] = -1;
+        WireFrame frame;
+        REQUIRE_FALSE(wire_read(pair.fds[1], frame));
+    }
+    SECTION("part of the prefix")
+    {
+        SocketPair pair;
+        std::uint32_t const first = htonl(10);
+        write_raw(pair.fds[0], &first, 3);
+        ::close(pair.fds[0]);
+        pair.fds[0] = -1;
+        WireFrame frame;
+        REQUIRE_FALSE(wire_read(pair.fds[1], frame));
+    }
+    SECTION("header cut short")
+    {
+        SocketPair pair;
+        std::uint32_t prefix[2] = {htonl(10), htonl(0)};
+        write_raw(pair.fds[0], prefix, sizeof(prefix));
+        ::close(pair.fds[0]);
+        pair.fds[0] = -1;
+        WireFrame frame;
+        REQUIRE_FALSE(wire_read(pair.fds[1], frame));
+    }
+    SECTION("payload cut short")
+    {
+        SocketPair pair;
+        std::string const head = "{\"type\":\"Ingress\"}";
+        std::uint32_t prefix[2] = {
+            htonl(static_cast<std::uint32_t>(head.size())), htonl(8)};
+        write_raw(pair.fds[0], prefix, sizeof(prefix));
+        write_raw(pair.fds[0], head.data(), head.size());
+        ::close(pair.fds[0]);
+        pair.fds[0] = -1;
+        WireFrame frame;
+        REQUIRE_FALSE(wire_read(pair.fds[1], frame));
+    }
+}
+
+TEST_CASE("remote wire rejects malformed heads on read", "[remote_execution_driver]")
+{
+    auto feed = [](char const *head)
+    {
+        SocketPair pair;
+        std::uint32_t prefix[2] = {
+            htonl(static_cast<std::uint32_t>(std::strlen(head))), htonl(0)};
+        write_raw(pair.fds[0], prefix, sizeof(prefix));
+        write_raw(pair.fds[0], head, std::strlen(head));
+        WireFrame frame;
+        bool threw = false;
+        try
         {
-            return std::make_shared<FakeFftOp>(*this);
+            wire_read(pair.fds[1], frame);
         }
+        catch(WireError const &err)
+        {
+            threw = true;
+            REQUIRE(err.code == "Protocol");
+        }
+        REQUIRE(threw);
+    };
+    feed("[]");
+    feed("{}");
+    feed("{\"type\":7}");
+    feed("{\"type\":\"Bogus\"}");
+}
+
+namespace
+{
+
+std::size_t wire_itemsize(std::string const &dtype)
+{
+    if(dtype == "float16" || dtype == "bfloat16")
+    {
+        return 2;
+    }
+    if(dtype == "float32" || dtype == "int32")
+    {
+        return 4;
+    }
+    if(dtype == "float64" || dtype == "int64")
+    {
+        return 8;
+    }
+    if(dtype == "bool")
+    {
+        return 1;
+    }
+    FAIL("unsupported test dtype " << dtype);
+    return 0;
+}
+
+std::size_t wire_nelems(std::vector<std::int64_t> const &shape)
+{
+    std::size_t count = 1;
+    for(std::int64_t dim: shape)
+    {
+        count *= static_cast<std::size_t>(dim);
+    }
+    return count;
+}
+
+} // namespace
+
+TEST_CASE("remote wire round trips every message type", "[remote_execution_driver]")
+{
+    auto round_trip = [](nlohmann::json const &header,
+                         std::vector<std::uint8_t> const &payload)
+    {
+        SocketPair pair;
+        wire_write(pair.fds[0], header, payload);
+        WireFrame frame;
+        REQUIRE(wire_read(pair.fds[1], frame));
+        REQUIRE(frame.header == header);
+        REQUIRE(frame.payload == payload);
     };
 
-    TileGraph graph("driver_remote_unknown");
-    auto *a = graph.data({2}, "a", DataType::FP32);
-    graph.add_op(std::make_shared<FakeFftOp>(a));
-
-    RemoteExecutionDriver driver(path);
-    REQUIRE_THROWS_WITH(
-        driver.submit(graph),
-        Catch::Matchers::ContainsSubstring("UnknownOp"));
+    round_trip({{"type", "Handshake"}, {"protocol_version", 2}}, {});
+    round_trip({{"type", "HandshakeOk"}, {"device", "test-gpu"}}, {});
+    round_trip({{"type", "Ingress"}, {"id", 5}, {"dtype", "float32"}},
+        std::vector<std::uint8_t>{1, 2, 3, 4});
+    round_trip({{"type", "IngressDone"}}, {});
+    round_trip({
+        {"type", "Flush"},
+        {"phase_ir", {
+            {"nodes", nlohmann::json::array()},
+            {"ops", nlohmann::json::array()},
+        }},
+        {"gather_ids", {1, 2}},
+        {"invalidate_ids", {3}},
+    }, {});
+    round_trip({{"type", "FlushDone"}, {"gather_ids", {1}}},
+        std::vector<std::uint8_t>{9, 9, 9, 9});
+    round_trip({{"type", "Error"}, {"code", "Protocol"},
+        {"message", "bad head"}}, {});
 }
 
-TEST_CASE_METHOD(nntile::test::ContextFixture,
-    "RemoteExecutionDriver TILE_GELU family",
-    "[graph][tile][driver][remote]")
+TEST_CASE("remote FlushDone framing round trips a multi-id payload",
+    "[remote_execution_driver]")
 {
-    std::string const path = test_socket_path("gelu");
-    ExecutionDaemon daemon(path);
-    daemon.start();
-
-    TileGraph local_g("driver_local_gelu");
-    auto *lx = local_g.data({4}, "x", DataType::FP32);
-    auto *ly = local_g.data({4}, "y", DataType::FP32);
-    tg::gelu(lx, ly);
-    RuntimeExecutionDriver local(local_g);
-    local.runtime().compile();
-    local.runtime().bind_data(
-        lx, std::vector<float>{-1.f, 0.f, 1.f, 2.f});
-    local.runtime().bind_data(
-        ly, std::vector<float>{0.f, 0.f, 0.f, 0.f});
-    local.submit(local_g);
-    local.wait();
-    auto const expect = local.runtime().get_output<float>(ly);
-
-    TileGraph graph("driver_remote_gelu");
-    auto *x = graph.data({4}, "x", DataType::FP32);
-    auto *y = graph.data({4}, "y", DataType::FP32);
-    tg::gelu(x, y);
-    RemoteExecutionDriver driver(path);
-    driver.bind(x->id(), {-1.f, 0.f, 1.f, 2.f});
-    driver.bind(y->id(), {0.f, 0.f, 0.f, 0.f});
-    driver.submit(graph);
-    driver.wait();
-    nntile::test::require_relative_element_error(
-        driver.gather(y->id()), expect);
-}
-
-TEST_CASE_METHOD(nntile::test::ContextFixture,
-    "RemoteExecutionDriver fill over NNTILE_DRIVER_SOCKET",
-    "[graph][tile][driver][remote]")
-{
-    std::string const path = test_socket_path("fill");
-    ExecutionDaemon daemon(path);
-    daemon.start();
-
-    TileGraph graph("driver_remote_fill");
-    auto *x = graph.data({4}, "x", DataType::FP32);
-    tg::fill(Scalar(3.0), x);
-
-    RemoteExecutionDriver driver(path);
-    driver.bind(x->id(), {0, 0, 0, 0});
-    driver.submit(graph);
-    driver.wait();
-    auto const result = driver.gather(x->id());
-    nntile::test::require_relative_element_error(
-        result, {3.f, 3.f, 3.f, 3.f});
-}
-
-TEST_CASE_METHOD(nntile::test::ContextFixture,
-    "RemoteExecutionDriver v1 Flush tile allowlist",
-    "[graph][tile][driver][remote]")
-{
-    std::string const path = test_socket_path("v1");
-    ExecutionDaemon daemon(path);
-    daemon.start();
-    RemoteExecutionDriver driver(path);
-
-    TileGraph graph("driver_remote_v1");
-    auto *x = graph.data({2, 2}, "x", DataType::FP32);
-    auto *y = graph.data({2, 2}, "y", DataType::FP32);
-    auto *add_out = graph.data({2, 2}, "add", DataType::FP32);
-    auto *mul_out = graph.data({2, 2}, "mul", DataType::FP32);
-    auto *mm_out = graph.data({2, 2}, "mm", DataType::FP32);
-    auto *relu_out = graph.data({2, 2}, "relu", DataType::FP32);
-    auto *copy_out = graph.data({2, 2}, "copy", DataType::FP32);
-    auto *bias = graph.data({2}, "bias", DataType::FP32);
-    auto *slice_out = graph.data({2, 2}, "slice", DataType::FP32);
-
-    tg::add(Scalar(1.0), x, Scalar(1.0), y, add_out);
-    tg::multiply(Scalar(1.0), x, y, mul_out);
-    tg::gemm(
-        x, y, mm_out, Scalar(1.0), Scalar(0.0), false, false, 1, 0);
-    tg::relu(x, relu_out);
-    tg::copy(x, copy_out);
-    tg::add_slice(
-        Scalar(1.0), bias, Scalar(1.0), add_out, slice_out, 0);
-
-    driver.bind(x->id(), {1, 2, 3, 4});
-    driver.bind(y->id(), {1, 0, 0, 1});
-    driver.bind(mm_out->id(), {0, 0, 0, 0});
-    driver.bind(bias->id(), {0.5f, -0.25f});
-    driver.bind(slice_out->id(), {0, 0, 0, 0});
-    driver.submit(graph);
-    driver.wait();
-
-    nntile::test::require_relative_element_error(
-        driver.gather(add_out->id()), {2.f, 2.f, 3.f, 5.f});
-    nntile::test::require_relative_element_error(
-        driver.gather(mul_out->id()), {1.f, 0.f, 0.f, 4.f});
-    nntile::test::require_relative_element_error(
-        driver.gather(copy_out->id()), {1.f, 2.f, 3.f, 4.f});
-    nntile::test::require_relative_element_error(
-        driver.gather(relu_out->id()), {1.f, 2.f, 3.f, 4.f});
-    nntile::test::require_relative_element_error(
-        driver.gather(mm_out->id()), {1.f, 2.f, 3.f, 4.f});
-    auto const slice = driver.gather(slice_out->id());
-    REQUIRE(slice.size() == 4);
-}
-
-TEST_CASE_METHOD(nntile::test::ContextFixture,
-    "RemoteExecutionDriver tiles survive two Flushes",
-    "[graph][tile][driver][remote]")
-{
-    std::string const path = test_socket_path("resident");
-    ExecutionDaemon daemon(path);
-    daemon.start();
-
-    TileGraph graph("driver_remote_resident");
-    auto *x = graph.data({2}, "x", DataType::FP32);
-    auto *y = graph.data({2}, "y", DataType::FP32);
-    tg::add_inplace(Scalar(1.0), x, Scalar(1.0), y);
-
-    RemoteExecutionDriver driver(path);
-    driver.bind(x->id(), {1, 2});
-    driver.bind(y->id(), {3, 4});
-    driver.submit(graph);
-    driver.wait();
-    nntile::test::require_relative_element_error(
-        driver.gather(y->id()), {4.f, 6.f});
-
-    auto *z = graph.data({2}, "z", DataType::FP32);
-    tg::add_inplace(Scalar(1.0), y, Scalar(1.0), z);
-    driver.bind(z->id(), {0, 0});
-    driver.submit(graph);
-    driver.wait();
-    nntile::test::require_relative_element_error(
-        driver.gather(y->id()), {4.f, 6.f});
-    nntile::test::require_relative_element_error(
-        driver.gather(z->id()), {4.f, 6.f});
-}
-
-
-TEST_CASE_METHOD(nntile::test::ContextFixture,
-    "RemoteExecutionDriver TILE_UNREGISTER",
-    "[graph][tile][driver][remote]")
-{
-    std::string const path = test_socket_path("unreg");
-    ExecutionDaemon daemon(path);
-    daemon.start();
-
-    TileGraph graph("driver_remote_unreg");
-    auto *x = graph.data({4}, "x", DataType::FP32);
-    auto *y = graph.data({4}, "y", DataType::FP32);
-    tg::fill(Scalar(1.0), x);
-    tg::copy(x, y);
-    tg::unregister(x);
-
-    RemoteExecutionDriver driver(path);
-    driver.bind(x->id(), {0, 0, 0, 0});
-    driver.bind(y->id(), {0, 0, 0, 0});
-    driver.submit(graph);
-    driver.wait();
-    nntile::test::require_relative_element_error(
-        driver.gather(y->id()), {1.f, 1.f, 1.f, 1.f});
-}
-
-TEST_CASE_METHOD(nntile::test::ContextFixture,
-    "RemoteExecutionDriver DCE keeps wire-observable sinks",
-    "[graph][tile][driver][remote]")
-{
-    // Regression: a tile produced but never consumed daemon-side (its
-    // only reader is the remote gather) used to be pruned by
-    // Runtime::eliminate_dead_ops as soon as any TILE_UNREGISTER was
-    // pending - the keep-sink fallback ran only when the work list was
-    // empty. The pruned op never wrote its tile and the gather aborted
-    // in the engine initialized check (nntile/platform#41 upstream
-    // ask 4).
-    std::string const path = test_socket_path("dce_wire");
-    ExecutionDaemon daemon(path);
-    daemon.start();
-    RemoteExecutionDriver driver(path);
-
-    TileGraph graph("driver_remote_dce_wire");
-    auto *kept = graph.data({4}, "kept", DataType::FP32);
-    auto *released = graph.data({4}, "released", DataType::FP32);
-    auto *sink = graph.data({4}, "sink", DataType::FP32);
-    tg::fill(Scalar(2.0), kept);
-    tg::fill(Scalar(1.0), released);
-    tg::copy(released, sink);
-    tg::unregister(released);
-
-    driver.bind(kept->id(), {0.f, 0.f, 0.f, 0.f});
-    driver.bind(released->id(), {0.f, 0.f, 0.f, 0.f});
-    driver.bind(sink->id(), {0.f, 0.f, 0.f, 0.f});
-    driver.submit(graph);
-    driver.wait();
-    nntile::test::require_relative_element_error(
-        driver.gather(kept->id()), {2.f, 2.f, 2.f, 2.f});
-    nntile::test::require_relative_element_error(
-        driver.gather(sink->id()), {1.f, 1.f, 1.f, 1.f});
-}
-
-TEST_CASE_METHOD(nntile::test::ContextFixture,
-    "RemoteExecutionDriver classic TILE families",
-    "[graph][tile][driver][remote]")
-{
-    std::string const path = test_socket_path("families");
-    ExecutionDaemon daemon(path);
-    daemon.start();
-    RemoteExecutionDriver driver(path);
-
-    TileGraph graph("driver_remote_families");
-    auto *src = graph.data({4}, "src", DataType::FP32);
-    auto *scaled = graph.data({4}, "scaled", DataType::FP32);
-    auto *cleared = graph.data({4}, "cleared", DataType::FP32);
-    auto *view = graph.data({2, 2}, "view", DataType::FP32);
-    auto *sum_src = graph.data({2, 3}, "sum_src", DataType::FP32);
-    auto *sum_dst = graph.data({3}, "sum_dst", DataType::FP32);
-    auto *tr_src = graph.data({2, 3}, "tr_src", DataType::FP32);
-    auto *tr_dst = graph.data({3, 2}, "tr_dst", DataType::FP32);
-    tg::scale(Scalar(2.0), src, scaled);
-    tg::clear(cleared);
-    tg::copy_same_numel(src, view);
-    tg::sum_slice(Scalar(1.0), sum_src, Scalar(0.0), sum_dst, 0, 0);
-    tg::transpose(Scalar(1.0), tr_src, tr_dst, 1);
-
-    driver.bind(src->id(), {1, 2, 3, 4});
-    driver.bind(scaled->id(), {0, 0, 0, 0});
-    driver.bind(cleared->id(), {9, 9, 9, 9});
-    driver.bind(view->id(), {0, 0, 0, 0});
-    driver.bind(sum_src->id(), {1, 2, 3, 4, 5, 6});
-    driver.bind(sum_dst->id(), {0, 0, 0});
-    driver.bind(tr_src->id(), {1, 2, 3, 4, 5, 6});
-    driver.bind(tr_dst->id(), {0, 0, 0, 0, 0, 0});
-    driver.submit(graph);
-    driver.wait();
-    nntile::test::require_relative_element_error(
-        driver.gather(scaled->id()), {2.f, 4.f, 6.f, 8.f});
-    nntile::test::require_relative_element_error(
-        driver.gather(cleared->id()), {0.f, 0.f, 0.f, 0.f});
-    nntile::test::require_relative_element_error(
-        driver.gather(view->id()), {1.f, 2.f, 3.f, 4.f});
-    nntile::test::require_relative_element_error(
-        driver.gather(sum_dst->id()), {5.f, 7.f, 9.f});
-    auto const tr = driver.gather(tr_dst->id());
-    REQUIRE(tr.size() == 6);
-}
-
-TEST_CASE_METHOD(nntile::test::ContextFixture,
-    "RemoteExecutionDriver TILE_EMBEDDING INT64",
-    "[graph][tile][driver][remote]")
-{
-    std::string const path = test_socket_path("emb");
-    ExecutionDaemon daemon(path);
-    daemon.start();
-
-    Index const m = 2, n = 2, k = 3, k0 = 0, ks = 3;
-    TileGraph graph("driver_remote_emb");
-    auto *index = graph.data({m, n}, "index", DataType::INT64);
-    auto *vocab = graph.data({ks, 5}, "vocab", DataType::FP32);
-    auto *embed = graph.data({m, k, n}, "embed", DataType::FP32);
-    tg::embedding(m, n, k, k0, ks, index, vocab, embed);
-
-    std::vector<float> voc(15);
-    for (int i = 0; i < 15; ++i)
+    struct Spec
     {
-        voc[static_cast<size_t>(i)] = static_cast<float>(i + 1);
+        std::int64_t id;
+        std::vector<std::int64_t> shape;
+        char const *dtype;
+    };
+    std::vector<Spec> const specs = {
+        {7, {2, 3}, "float32"},
+        {9, {4}, "float64"},
+        {11, {5}, "int64"},
+    };
+
+    // Framing only: this test sizes and writes its own payload. The
+    // production rule that PhaseSession::flush returns exactly the gather
+    // sum is asserted in phase_session.cc; the client's reconciliation of
+    // the same sum is test_remote_client_errors.py's. The ids are explicit
+    // so the frame still carries a multi-id FlushDone header.
+    std::vector<std::int64_t> gather_ids;
+    std::size_t expected = 0;
+    for(Spec const &spec: specs)
+    {
+        gather_ids.push_back(spec.id);
+        expected += wire_nelems(spec.shape) * wire_itemsize(spec.dtype);
     }
-    RemoteExecutionDriver driver(path);
-    driver.bind_int64(index->id(), {0, 2, 4, 1});
-    driver.bind(vocab->id(), voc);
-    driver.bind(embed->id(), std::vector<float>(12, 0.f));
-    driver.submit(graph);
-    driver.wait();
-    auto const out = driver.gather(embed->id());
-    REQUIRE(out.size() == 12);
-}
+    REQUIRE(expected == 6 * 4 + 4 * 8 + 5 * 8);
 
-
-TEST_CASE(
-    "ExecutionDaemon inits NNHaul when none exists",
-    "[graph][tile][driver][remote]")
-{
-    std::string const path = test_socket_path("nocontext");
-    ExecutionDaemon daemon(path);
-    daemon.start();
-    require_socket_acl(path);
-
-    TileGraph graph("driver_remote_nocontext");
-    auto *x = graph.data({4}, "x", DataType::FP32);
-    tg::fill(Scalar(2.0), x);
-
-    RemoteExecutionDriver driver(path);
-    driver.bind(x->id(), {0, 0, 0, 0});
-    driver.submit(graph);
-    driver.wait();
-    nntile::test::require_relative_element_error(
-        driver.gather(x->id()), {2.f, 2.f, 2.f, 2.f});
+    nlohmann::json const header = {
+        {"type", "FlushDone"}, {"gather_ids", gather_ids}};
+    std::vector<std::uint8_t> const payload(expected, 0x5a);
+    SocketPair pair;
+    wire_write(pair.fds[0], header, payload);
+    WireFrame frame;
+    REQUIRE(wire_read(pair.fds[1], frame));
+    REQUIRE(frame.header == header);
+    REQUIRE(frame.payload.size() == expected);
+    REQUIRE(frame.payload == payload);
 }

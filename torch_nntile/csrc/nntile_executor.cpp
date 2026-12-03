@@ -336,11 +336,25 @@ void classic_tensor_add_fp32(
         nntile::DataType::FP32,
         mark_as_input_for_operand(y));
 
-    auto *z_node = nntile::tensor::add(
-        static_cast<nntile::Scalar>(alpha),
-        x_node,
-        static_cast<nntile::Scalar>(beta),
-        y_node)->set_name("z");
+    auto *z_node = [&]() -> nntile::TensorGraph::TensorNode *
+    {
+        if (x_node == y_node)
+        {
+            // tensor::add requires distinct operands. x + x equals
+            // (alpha + beta) * x, so scale the single node instead of
+            // inserting an artificial copy.
+            return nntile::tensor::scale(
+                static_cast<nntile::Scalar>(alpha) +
+                    static_cast<nntile::Scalar>(beta),
+                x_node);
+        }
+        return nntile::tensor::add(
+            static_cast<nntile::Scalar>(alpha),
+            x_node,
+            static_cast<nntile::Scalar>(beta),
+            y_node);
+    }();
+    z_node->set_name("z");
     register_data_node(out, z_node);
 }
 

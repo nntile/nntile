@@ -12,6 +12,8 @@
 # @version 2.0.0
 
 build/
+build_docker/
+Testing/
 build-tests/
 build-torch/
 build-nnhaul/

@@ -37,6 +37,8 @@ void sgd_step(Index num_iter, Scalar momentum, Scalar lr,
 {
     if(grad == nullptr || velocity == nullptr || p == nullptr)
         throw std::invalid_argument("sgd_step: tensors must be non-null");
+    validate_distinct_operands("sgd_step",
+        {{"grad", grad}, {"velocity", velocity}, {"p", p}});
     if(grad->graph() != velocity->graph() || velocity->graph() != p->graph())
         throw std::invalid_argument("sgd_step: tensors must belong to same graph");
     if(grad->dtype() != velocity->dtype() || velocity->dtype() != p->dtype())

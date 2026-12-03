@@ -42,3 +42,24 @@ def test_add_2d_shape_parity():
     z_cpu = a_cpu + b_cpu
 
     assert torch.allclose(z_nntile, z_cpu, rtol=1e-5, atol=1e-5)
+
+
+def test_add_repeated_operand_matches_doubling():
+    # x + x lowers to a single scale, so gather the result and check the
+    # numeric value rather than only the node structure.
+    x_cpu = torch.tensor([1.5, -2.0, 0.25, 4.0], dtype=torch.float32)
+    x = x_cpu.to("nntile")
+
+    y_cpu = nntile_cpu(x + x)
+
+    assert torch.allclose(y_cpu, 2.0 * x_cpu, rtol=1e-6, atol=1e-6)
+
+
+def test_add_repeated_operand_with_scalars_matches_cpu():
+    x_cpu = torch.tensor([[1.0, -2.0], [3.5, 0.5]], dtype=torch.float32)
+    x = x_cpu.to("nntile")
+
+    y_cpu = nntile_cpu(torch.add(x, x, alpha=2.0))
+
+    assert torch.allclose(y_cpu, torch.add(x_cpu, x_cpu, alpha=2.0),
+        rtol=1e-6, atol=1e-6)

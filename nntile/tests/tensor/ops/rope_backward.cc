@@ -22,12 +22,14 @@
 #include "nntile/tensor.hh"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <catch2/generators/catch_generators_all.hpp>
 #include <numeric>
 
 using namespace nntile;
 using namespace nntile;
 namespace gt = nntile::tensor;
+using Catch::Matchers::ContainsSubstring;
 
 namespace
 {
@@ -98,6 +100,47 @@ TEST_CASE("TensorGraph rope_backward structure", "[graph][tensor]")
     REQUIRE(ops[0]->inputs().size() == 4);
     REQUIRE(ops[0]->outputs().size() == 1);
     REQUIRE(ops[0]->outputs()[0] == dx);
+}
+
+TEST_CASE(
+    "TensorGraph rope_backward rejects aliased operands", "[graph][tensor]")
+{
+    TensorGraph graph("test");
+    nntile::TensorRef sin = graph.data({2});
+    sin->set_name("sin");
+    nntile::TensorRef cos = graph.data({2});
+    cos->set_name("cos");
+    nntile::TensorRef dy = graph.data({4});
+    dy->set_name("dy");
+    nntile::TensorRef dx = graph.data({4});
+    dx->set_name("dx");
+
+    auto backward = [](TensorGraph::TensorNode *s,
+                       TensorGraph::TensorNode *c,
+                       TensorGraph::TensorNode *a,
+                       TensorGraph::TensorNode *b)
+    {
+        gt::rope_backward(s, c, a, b);
+    };
+
+    REQUIRE_THROWS_WITH(backward(sin, sin, dy, dx),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE_THROWS_WITH(backward(sin, cos, sin, dx),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE_THROWS_WITH(backward(sin, cos, dy, sin),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE_THROWS_WITH(backward(sin, cos, cos, dx),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE_THROWS_WITH(backward(sin, cos, dy, cos),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE_THROWS_WITH(backward(sin, cos, dy, dy),
+        ContainsSubstring("must be distinct tensors"));
+    // The output-creating overload must refuse before it
+    // allocates the output node.
+    REQUIRE_THROWS_WITH(gt::rope_backward(sin, sin, dy),
+        ContainsSubstring("must be distinct tensors"));
+    REQUIRE(graph.num_data() == 4);
+    REQUIRE(graph.num_ops() == 0);
 }
 
 TEST_CASE("TensorGraph rope_backward rejects null", "[graph][tensor]")

@@ -21,6 +21,7 @@
 #include <nntile/tensor/ops/gather.hh>
 #include <nntile/tensor/ops/gelu.hh>
 #include <nntile/tensor/ops/gemm.hh>
+#include <nntile/tensor/ops/mask_scalar.hh>
 #include <nntile/tensor/ops/randn.hh>
 #include <nntile/tensor/ops/scatter.hh>
 #include <nntile/tensor/ops/unregister.hh>
@@ -33,6 +34,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 
 using namespace nntile;
@@ -231,6 +233,45 @@ TEST_CASE(
     REQUIRE(replay.at("ops").at(0).at("op_name") == "GEMM");
     REQUIRE(replay.at("ops").at(0).at("attrs") ==
         blob.at("ops").at(0).at("attrs"));
+}
+
+TEST_CASE(
+    "encode_phase preserves non-finite scalar attributes",
+    "[graph][tensor][codec]")
+{
+    // -inf/inf/nan must not collapse to JSON null (which PhaseSession reads
+    // as an absent attribute and replaces with the op default).
+    struct Case
+    {
+        Scalar value;
+        char const *wire;
+    };
+    Case const cases[] = {
+        {-std::numeric_limits<Scalar>::infinity(), "-inf"},
+        {std::numeric_limits<Scalar>::infinity(), "inf"},
+        {std::numeric_limits<Scalar>::quiet_NaN(), "nan"},
+    };
+    for (Case const &cs : cases)
+    {
+        TensorGraph src("codec_mask");
+        TensorRef mask = src.data({2, 2}, DataType::BOOL);
+        mask->set_name("mask");
+        TensorRef a = src.data({2, 2});
+        a->set_name("a");
+        gt::mask_scalar(mask, cs.value, a, 0);
+
+        auto const blob = gt::encode_phase(src);
+        REQUIRE(blob.at("ops").at(0).at("op_name") == "MASK_SCALAR");
+        REQUIRE(blob.at("ops").at(0).at("attrs").at("val") == cs.wire);
+
+        // Replay decodes the wire string back to the scalar and re-encodes
+        // it identically, proving the round-trip is exact.
+        TensorGraph dst("codec_mask_replay");
+        gt::PhaseNodeMap refs;
+        gt::apply_phase(dst, blob, refs);
+        auto const replay = gt::encode_phase(dst);
+        REQUIRE(replay.at("ops").at(0).at("attrs").at("val") == cs.wire);
+    }
 }
 
 TEST_CASE(

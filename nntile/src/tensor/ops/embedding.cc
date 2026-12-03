@@ -71,6 +71,8 @@ TensorGraph::TensorNode *embedding(
 {
     if (index == nullptr || vocab == nullptr)
         throw std::invalid_argument("embedding: tensors must be non-null");
+    validate_distinct_operands("embedding",
+        {{"index", index}, {"vocab", vocab}});
     if (index->graph() != vocab->graph())
         throw std::invalid_argument(
             "embedding: tensors must belong to same graph");
@@ -97,6 +99,8 @@ void embedding(TensorGraph::TensorNode *index,
 {
     if (index == nullptr || vocab == nullptr || embed == nullptr)
         throw std::invalid_argument("embedding: tensors must be non-null");
+    validate_distinct_operands("embedding",
+        {{"index", index}, {"vocab", vocab}, {"embed", embed}});
     if (index->graph() != vocab->graph() || vocab->graph() != embed->graph())
         throw std::invalid_argument(
             "embedding: tensors must belong to same graph");

@@ -7,125 +7,145 @@
  * distributed-memory heterogeneous systems with GPU acceleration.
  *
  * @file include/nntile/remote_execution_driver.hh
- * RemoteExecutionDriver: submit an already-lowered TileGraph over
- * ``NNTILE_DRIVER_SOCKET``. Does not compile TensorGraph → TileGraph.
+ * Wire v2 framing and messages (W-1..W-7) and the remote execution daemon
+ * (6.2): one engine, one session at a time.
  *
  * @version 2.0.0
  * */
 
 #pragma once
 
-#include <nntile/execution_driver.hh>
-
-#include <atomic>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
-#include <sys/types.h>
-#include <thread>
-#include <unordered_map>
+#include <utility>
 #include <vector>
+
+#include <nlohmann/json.hpp>
 
 namespace nntile
 {
 
-class Context;
+//! 64 MiB header cap and 2 GiB payload cap (W-2).
+constexpr std::uint32_t kWireMaxHeader = 64u * 1024u * 1024u;
+constexpr std::uint32_t kWireMaxPayload = 2u * 1024u * 1024u * 1024u;
 
-//! Socket path: ``NNTILE_DRIVER_SOCKET`` or ``/tmp/nntile-driver.sock``.
-std::string default_driver_socket_path();
-
-//! Unix-socket group (``nntile-ops``). The node is 0600 unless the
-//! group exists and the daemon may chown it, in which case the mode is
-//! widened to 0660 for that group.
-char const *driver_socket_group_name();
-
-//! Client of ``nntile-executiond``. bind() before submit() is queued
-//! into the Submit payload; bind() after submit() is a Bind message.
-//! NNHaul stays in the daemon process.
-class RemoteExecutionDriver : public ExecutionDriver
+//! A framing or protocol failure. ``code`` is ``Protocol`` or ``Limit``.
+struct WireError: std::runtime_error
 {
-  public:
-    explicit RemoteExecutionDriver(std::string socket_path = {});
+    std::string code;
 
-    ~RemoteExecutionDriver() override;
-
-    RemoteExecutionDriver(RemoteExecutionDriver const &) = delete;
-    RemoteExecutionDriver &operator=(
-        RemoteExecutionDriver const &) = delete;
-
-    void submit(TileGraph const &graph) override;
-
-    void wait() override;
-
-    void bind(
-        TileGraph::NodeId id, std::vector<float> const &data);
-
-    void bind_int64(
-        TileGraph::NodeId id, std::vector<std::int64_t> const &data);
-
-    void bind_bool(
-        TileGraph::NodeId id, std::vector<std::uint8_t> const &data);
-
-    std::vector<float> gather(TileGraph::NodeId id);
-
-  private:
-    std::string path_;
-    int fd_ = -1;
-    bool submitted_ = false;
-    std::unordered_map<TileGraph::NodeId, std::vector<float>>
-        pending_bind_;
-    std::unordered_map<TileGraph::NodeId, std::vector<std::int64_t>>
-        pending_bind_i64_;
-    std::unordered_map<TileGraph::NodeId, std::vector<std::uint8_t>>
-        pending_bind_bool_;
+    WireError(std::string code_, std::string message):
+        std::runtime_error(std::move(message)),
+        code(std::move(code_))
+    {
+    }
 };
 
-//! Listen on a Unix socket (same-user only by default; mode 0600, or
-//! 0660 for group ``nntile-ops`` when present) and keep one
-//! RuntimeExecutionDriver for the connection. Other local users must
-//! present ``NNTILE_DRIVER_TOKEN`` in the handshake.
+struct WireFrame
+{
+    nlohmann::json header;
+    std::vector<std::uint8_t> payload;
+};
+
+//! Read one frame. Returns false on a clean end of stream before the
+//! first byte of a prefix; a frame cut short is also a plain end of
+//! stream (W-7). Throws ``WireError`` for a limit or protocol violation.
+bool wire_read(int fd, WireFrame &frame);
+
+//! Write one frame; the payload must be empty unless the message allows
+//! one (W-3). Throws ``WireError{Protocol}`` or ``WireError{Limit}``.
+void wire_write(int fd, nlohmann::json const &header,
+    std::vector<std::uint8_t> const &payload =
+        std::vector<std::uint8_t>());
+
+//! ``start()`` failure. Codes: 64 a bad address or a second start, 3 an
+//! address in use or unusable, 1 the engine or the accept loop thread
+//! failed to start.
+struct DaemonError: std::runtime_error
+{
+    int code;
+
+    DaemonError(int code_, std::string message):
+        std::runtime_error(std::move(message)),
+        code(code_)
+    {
+    }
+};
+
+//! A per-connection handshake handler: it receives the accepted socket
+//! and must complete its exchange before returning. It may use the public
+//! ``wire_read``/``wire_write`` and may throw ``WireError``; the daemon
+//! maps that to one ``Error`` and ends the session. Any other exception
+//! closes the connection silently.
+//!
+//! The descriptor is owned by the daemon: the handler must not close or
+//! shut it down. A custom handler must supply its own ``device`` string in
+//! its ``HandshakeOk`` reply; it may read ``ExecutionDaemon::device_name()``
+//! (public, cached by ``start()``; the cached value itself is private but
+//! this accessor is not). The handler runs on the session thread, which
+//! holds no GIL guarantee: a private handler that touches Python must
+//! acquire it itself. The handler is held by reference after ``start()``
+//! (the setter is forbidden then); the daemon never copies it on the
+//! session thread.
+//!
+//! A handler that captures Python objects must be destroyed with the GIL
+//! held. It lives in the daemon until the daemon is destroyed, so tear the
+//! daemon down on a thread that holds the GIL (the pybind wrapper does).
+//!
+//! Forking during the handshake window is unguarded by the client's session
+//! guard, but harmless: the child inherits no installed session object (the
+//! client installs one only after the handshake succeeds), so its at-fork
+//! path is the ordinary no-session path.
+using HandshakeHandler = std::function<void(int fd)>;
+
+//! A daemon on an absolute Unix socket path or ``HOST:PORT``. It owns the
+//! process's one engine and serves one session at a time.
 class ExecutionDaemon
 {
   public:
-    explicit ExecutionDaemon(std::string socket_path = {});
+    explicit ExecutionDaemon(std::string listen);
 
     ~ExecutionDaemon();
 
     ExecutionDaemon(ExecutionDaemon const &) = delete;
     ExecutionDaemon &operator=(ExecutionDaemon const &) = delete;
 
+    //! Bind, listen, probe the address, then initialise CUDA. May be
+    //! called once.
     void start();
 
-    void stop();
+    //! Install the per-connection handshake policy. The default is the
+    //! public version-only exchange (W-11): read one frame within 10 s,
+    //! require ``Handshake``/``protocol_version`` 2, answer ``HandshakeOk``
+    //! with the cached device name, ``Error{Protocol}`` on a violation and
+    //! a silent close on a timeout or end of stream. A private build may
+    //! install its own handler here to add authentication or a different
+    //! token; the public tree ships no security.
+    //!
+    //! Must be called before ``start()`` and at most once, with a
+    //! non-empty handler; otherwise throws ``DaemonError{64}``. An empty
+    //! ``std::function`` is rejected rather than silently selecting the
+    //! default.
+    void set_handshake_handler(HandshakeHandler handler);
 
-    std::string const &path() const
-    {
-        return path_;
-    }
+    //! Idempotent; shuts the session socket down and joins the threads.
+    void stop() noexcept;
+
+    std::string const &listen() const;
+
+    //! Public accessor for the device name cached by ``start()``; valid once
+    //! ``start()`` has returned. A custom handshake handler may use it in
+    //! its reply. (The cached member is private; this getter is the public
+    //! way to read it.)
+    std::string const &device_name() const;
 
   private:
-    void run();
-
-    std::string path_;
-    int listen_fd_ = -1;
-    //! True when the socket node was actually chowned to the group
-    //! (and therefore widened to 0660) at start().
-    bool socket_group_grant_ = false;
-    //! Group the node was granted to; meaningful only when
-    //! socket_group_grant_ is true.
-    gid_t socket_group_gid_ = 0;
-    //! Self-pipe written by stop() so run() wakes up promptly on
-    //! every platform (shutdown() of a listening Unix socket is a
-    //! no-op on macOS).
-    int wakeup_fd_[2] = {-1, -1};
-    //! Client fd currently serviced, so stop() can interrupt a
-    //! blocking read on it.
-    std::atomic<int> client_fd_{-1};
-    std::atomic<bool> stop_{false};
-    std::thread thread_;
-    //! Owned only when this process had no Context yet (production
-    //! ``executiond``). C++ tests use ContextFixture and leave this null.
-    std::unique_ptr<Context> ctx_;
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 } // namespace nntile
