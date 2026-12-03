@@ -20,6 +20,7 @@
 #include <nntile/runtime.hh>
 #include <nntile/tensor/graph.hh>
 #include <nntile/tensor/ops/add.hh>
+#include <nntile/tensor/ops/adam_step.hh>
 #include <nntile/tensor/ops/embedding.hh>
 #include <nntile/tensor/ops/embedding_backward.hh>
 #include <nntile/tensor/ops/fill.hh>
@@ -41,6 +42,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cmath>
 #include <memory>
 #include <cstring>
 #include <string>
@@ -774,6 +776,194 @@ TEST_CASE_METHOD(nntile::test::ContextFixture,
     std::vector<std::uint8_t> const payload = session.flush(phase,
         {static_cast<std::int64_t>(c->id())}, {});
     REQUIRE(as_floats(payload) == expected);
+}
+
+TEST_CASE_METHOD(nntile::test::ContextFixture,
+    "PhaseSession linear layer (gemm + add) matches a local Runtime",
+    "[phase_session]")
+{
+    // y = x @ W^T + bias. The bias is materialised at full output shape so
+    // the phase is exactly gemm followed by add, the pair a linear layer
+    // lowers to.
+    std::vector<float> const x_values = {
+        1, 2, 3, 4,
+        5, 6, 7, 8,
+        9, 10, 11, 12,
+    };
+    std::vector<float> const w_values = {
+        1, 0, -1, 2,
+        0.5, 1, 0, -0.5,
+    };
+    std::vector<float> const bias_values = {
+        0.25, -0.5,
+        1, 2,
+        -1, 0,
+    };
+
+    std::vector<float> expected;
+    {
+        TensorGraph local("local_linear");
+        nntile::TensorRef x = local.data({3, 4});
+        x->set_name("x");
+        nntile::TensorRef w = local.data({2, 4});
+        w->set_name("w");
+        nntile::TensorRef bias = local.data({3, 2});
+        bias->set_name("bias");
+        nntile::TensorRef y = nntile::TensorRef::adopt(
+            tensor::gemm(x, w, Scalar{1.0}, false, true, 1, 0));
+        y->set_name("y");
+        nntile::TensorRef out = nntile::TensorRef::adopt(
+            tensor::add(Scalar{1.0}, y, Scalar{1.0}, bias));
+        out->set_name("out");
+
+        TensorGraph::PhaseSnapshot const phase = local.seal_phase();
+        auto tiling = std::make_shared<TensorGraphTiling>();
+        tiling->ensure_phase_layouts(local, phase);
+        TileGraph tile("local_linear_tile");
+        TileGraphIncrementalState inc;
+        TensorNodeToTileMap map;
+        append_tensor_graph_phase(local, phase, tiling, tile, inc, map);
+        Runtime runtime(tile);
+        runtime.compile();
+        runtime.bind_data<float>(x, x_values);
+        runtime.bind_data<float>(w, w_values);
+        runtime.bind_data<float>(bias, bias_values);
+        runtime.execute_range(0, runtime.execution_op_count());
+        runtime.wait();
+        expected = runtime.get_output<float>(out);
+    }
+
+    TensorGraph client("client_linear");
+    nntile::TensorRef stage_x = client.data({3, 4});
+    nntile::TensorRef x = client.data({3, 4});
+    x->set_name("x");
+    nntile::TensorRef stage_w = client.data({2, 4});
+    nntile::TensorRef w = client.data({2, 4});
+    w->set_name("w");
+    nntile::TensorRef stage_bias = client.data({3, 2});
+    nntile::TensorRef bias = client.data({3, 2});
+    bias->set_name("bias");
+    tensor::scatter(stage_x, x);
+    tensor::scatter(stage_w, w);
+    tensor::scatter(stage_bias, bias);
+    nntile::TensorRef y = nntile::TensorRef::adopt(
+        tensor::gemm(x, w, Scalar{1.0}, false, true, 1, 0));
+    y->set_name("y");
+    nntile::TensorRef out = nntile::TensorRef::adopt(
+        tensor::add(Scalar{1.0}, y, Scalar{1.0}, bias));
+    out->set_name("out");
+    tensor::unregister(stage_x);
+    tensor::unregister(stage_w);
+    tensor::unregister(stage_bias);
+
+    nlohmann::json const phase = tensor::encode_phase(client);
+    client.seal_phase();
+    PhaseSession session;
+    session.stage_ingress(static_cast<std::int64_t>(stage_x->id()),
+        encode_values(DataType::FP32,
+            std::vector<double>(x_values.begin(), x_values.end())));
+    session.stage_ingress(static_cast<std::int64_t>(stage_w->id()),
+        encode_values(DataType::FP32,
+            std::vector<double>(w_values.begin(), w_values.end())));
+    session.stage_ingress(static_cast<std::int64_t>(stage_bias->id()),
+        encode_values(DataType::FP32,
+            std::vector<double>(bias_values.begin(), bias_values.end())));
+    std::vector<std::uint8_t> const payload = session.flush(phase,
+        {static_cast<std::int64_t>(out->id())}, {});
+    REQUIRE(as_floats(payload) == expected);
+}
+
+TEST_CASE_METHOD(nntile::test::ContextFixture,
+    "PhaseSession optimizer step matches a local Runtime",
+    "[phase_session]")
+{
+    std::vector<float> const grad_values = {
+        0.1f, -0.2f, 0.3f, -0.4f, 0.5f, -0.6f};
+    std::vector<float> const first_values = {
+        0.01f, 0.02f, -0.03f, 0.04f, -0.05f, 0.06f};
+    std::vector<float> const second_values = {
+        0.11f, 0.12f, 0.13f, 0.14f, 0.15f, 0.16f};
+    std::vector<float> const p_values = {
+        1.0f, -1.0f, 2.0f, -2.0f, 3.0f, -3.0f};
+
+    std::vector<float> expected_p;
+    {
+        TensorGraph local("local_adam");
+        nntile::TensorRef grad = local.data({2, 3});
+        grad->set_name("grad");
+        nntile::TensorRef first = local.data({2, 3});
+        first->set_name("first");
+        nntile::TensorRef second = local.data({2, 3});
+        second->set_name("second");
+        nntile::TensorRef p = local.data({2, 3});
+        p->set_name("p");
+        tensor::adam_step(Index{1}, Scalar{0.9}, Scalar{0.999},
+            Scalar{1e-8}, Scalar{0.001}, Scalar{0.0}, grad, first, second, p);
+
+        TensorGraph::PhaseSnapshot const phase = local.seal_phase();
+        auto tiling = std::make_shared<TensorGraphTiling>();
+        tiling->ensure_phase_layouts(local, phase);
+        TileGraph tile("local_adam_tile");
+        TileGraphIncrementalState inc;
+        TensorNodeToTileMap map;
+        append_tensor_graph_phase(local, phase, tiling, tile, inc, map);
+        Runtime runtime(tile);
+        runtime.compile();
+        runtime.bind_data<float>(grad, grad_values);
+        runtime.bind_data<float>(first, first_values);
+        runtime.bind_data<float>(second, second_values);
+        runtime.bind_data<float>(p, p_values);
+        runtime.execute_range(0, runtime.execution_op_count());
+        runtime.wait();
+        expected_p = runtime.get_output<float>(p);
+    }
+
+    TensorGraph client("client_adam");
+    nntile::TensorRef stage_grad = client.data({2, 3});
+    nntile::TensorRef grad = client.data({2, 3});
+    grad->set_name("grad");
+    nntile::TensorRef stage_first = client.data({2, 3});
+    nntile::TensorRef first = client.data({2, 3});
+    first->set_name("first");
+    nntile::TensorRef stage_second = client.data({2, 3});
+    nntile::TensorRef second = client.data({2, 3});
+    second->set_name("second");
+    nntile::TensorRef stage_p = client.data({2, 3});
+    nntile::TensorRef p = client.data({2, 3});
+    p->set_name("p");
+    tensor::scatter(stage_grad, grad);
+    tensor::scatter(stage_first, first);
+    tensor::scatter(stage_second, second);
+    tensor::scatter(stage_p, p);
+    tensor::adam_step(Index{1}, Scalar{0.9}, Scalar{0.999},
+        Scalar{1e-8}, Scalar{0.001}, Scalar{0.0}, grad, first, second, p);
+    tensor::unregister(stage_grad);
+    tensor::unregister(stage_first);
+    tensor::unregister(stage_second);
+    tensor::unregister(stage_p);
+
+    nlohmann::json const phase = tensor::encode_phase(client);
+    client.seal_phase();
+    PhaseSession session;
+    auto stage = [&](nntile::TensorRef const &node,
+                     std::vector<float> const &values)
+    {
+        session.stage_ingress(static_cast<std::int64_t>(node->id()),
+            encode_values(DataType::FP32,
+                std::vector<double>(values.begin(), values.end())));
+    };
+    stage(stage_grad, grad_values);
+    stage(stage_first, first_values);
+    stage(stage_second, second_values);
+    stage(stage_p, p_values);
+    std::vector<std::uint8_t> const payload = session.flush(phase,
+        {static_cast<std::int64_t>(p->id())}, {});
+    std::vector<float> const got = as_floats(payload);
+    REQUIRE(got.size() == expected_p.size());
+    for(std::size_t i = 0; i < got.size(); ++i)
+    {
+        REQUIRE(std::abs(got[i] - expected_p[i]) < 1e-6f);
+    }
 }
 
 TEST_CASE_METHOD(nntile::test::ContextFixture,

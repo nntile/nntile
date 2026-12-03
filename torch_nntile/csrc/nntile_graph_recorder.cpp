@@ -1774,7 +1774,13 @@ void drop_platform_hooks_at_fork_child()
     g_platform_session_ended.store(false, std::memory_order_release);
     if (was_staging)
     {
-        nntile::set_tensor_nodes_alive(g_saved_tensor_nodes_alive);
+        // This runs in the forked child, where the recorder mutex and
+        // tensor_ref's g_released_mutex may be held by threads that no
+        // longer exist. Use the atomic-only restore: the full setter would
+        // lock that mutex when the saved value is false and can deadlock.
+        // The child cannot use the engine (the fork guard raises), so the
+        // inherited release set is never consulted.
+        nntile::set_tensor_nodes_alive_at_fork(g_saved_tensor_nodes_alive);
     }
     // ingress and flush destruct here, under the caller's GIL.
 }

@@ -146,6 +146,64 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "TensorGraph total_sum_accum rejects aliased supplied scalars",
+    "[graph][tensor]")
+{
+    TensorGraph graph("test");
+    nntile::TensorRef logsumexp = graph.data({4});
+    logsumexp->set_name("logsumexp");
+    nntile::TensorRef src = graph.data({4, 3});
+    src->set_name("src");
+    nntile::TensorRef labels = graph.data({4}, DataType::INT64);
+    labels->set_name("labels");
+    nntile::TensorRef val = graph.data({}, DataType::FP32);
+    val->set_name("val");
+
+    // Every supplied optional is validated before a missing one is created,
+    // so each refusal must also leave the graph's node and op counts alone.
+    auto refuse = [&](nntile::TensorRef const &count,
+                      nntile::TensorRef const &inv_count)
+    {
+        std::size_t const data_before = graph.num_data();
+        std::size_t const ops_before = graph.num_ops();
+        REQUIRE_THROWS_WITH(
+            gt::total_sum_accum(alpha_one, logsumexp, src, labels, val,
+                ignore_index, count.operator->(), inv_count.operator->(),
+                false),
+            ContainsSubstring("must be distinct tensors"));
+        REQUIRE(graph.num_data() == data_before);
+        REQUIRE(graph.num_ops() == ops_before);
+    };
+
+    SECTION("val aliases the supplied count")
+    {
+        refuse(val, nntile::TensorRef{});
+    }
+    SECTION("val aliases the supplied inv_count")
+    {
+        refuse(nntile::TensorRef{}, val);
+    }
+    SECTION("count aliases the supplied inv_count")
+    {
+        // These dtypes differ (INT64/FP32), so the alias check is what
+        // refuses the pair, before any dtype validation.
+        nntile::TensorRef accum = graph.data({}, DataType::INT64);
+        accum->set_name("accum");
+        refuse(accum, accum);
+    }
+    SECTION("count aliases class_labels")
+    {
+        // Both INT64: a pair that is otherwise legal.
+        refuse(labels, nntile::TensorRef{});
+    }
+    SECTION("inv_count aliases src")
+    {
+        // Both FP32: a pair that is otherwise legal.
+        refuse(nntile::TensorRef{}, src);
+    }
+}
+
+TEST_CASE(
     "TensorGraph total_sum_accum rejects wrong dtypes", "[graph][tensor]")
 {
     TensorGraph graph("test");

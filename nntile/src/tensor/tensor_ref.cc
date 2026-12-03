@@ -44,6 +44,15 @@ void set_tensor_nodes_alive(bool alive)
     }
 }
 
+void set_tensor_nodes_alive_at_fork(bool alive) noexcept
+{
+    // Only the atomic flag: set_tensor_nodes_alive(false) would lock
+    // g_released_mutex, which a vanished parent thread may still hold in
+    // this forked child. The child cannot use the engine, so leaving the
+    // inherited release set untouched is safe.
+    g_tensor_nodes_alive.store(alive, std::memory_order_release);
+}
+
 bool tensor_nodes_alive() noexcept
 {
     return g_tensor_nodes_alive.load(std::memory_order_acquire);

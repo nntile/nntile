@@ -249,3 +249,112 @@ TEST_CASE("remote wire rejects malformed heads on read", "[remote_execution_driv
     feed("{\"type\":7}");
     feed("{\"type\":\"Bogus\"}");
 }
+
+namespace
+{
+
+std::size_t wire_itemsize(std::string const &dtype)
+{
+    if(dtype == "float16" || dtype == "bfloat16")
+    {
+        return 2;
+    }
+    if(dtype == "float32" || dtype == "int32")
+    {
+        return 4;
+    }
+    if(dtype == "float64" || dtype == "int64")
+    {
+        return 8;
+    }
+    if(dtype == "bool")
+    {
+        return 1;
+    }
+    FAIL("unsupported test dtype " << dtype);
+    return 0;
+}
+
+std::size_t wire_nelems(std::vector<std::int64_t> const &shape)
+{
+    std::size_t count = 1;
+    for(std::int64_t dim: shape)
+    {
+        count *= static_cast<std::size_t>(dim);
+    }
+    return count;
+}
+
+} // namespace
+
+TEST_CASE("remote wire round trips every message type", "[remote_execution_driver]")
+{
+    auto round_trip = [](nlohmann::json const &header,
+                         std::vector<std::uint8_t> const &payload)
+    {
+        SocketPair pair;
+        wire_write(pair.fds[0], header, payload);
+        WireFrame frame;
+        REQUIRE(wire_read(pair.fds[1], frame));
+        REQUIRE(frame.header == header);
+        REQUIRE(frame.payload == payload);
+    };
+
+    round_trip({{"type", "Handshake"}, {"protocol_version", 2}}, {});
+    round_trip({{"type", "HandshakeOk"}, {"device", "test-gpu"}}, {});
+    round_trip({{"type", "Ingress"}, {"id", 5}, {"dtype", "float32"}},
+        std::vector<std::uint8_t>{1, 2, 3, 4});
+    round_trip({{"type", "IngressDone"}}, {});
+    round_trip({
+        {"type", "Flush"},
+        {"phase_ir", {
+            {"nodes", nlohmann::json::array()},
+            {"ops", nlohmann::json::array()},
+        }},
+        {"gather_ids", {1, 2}},
+        {"invalidate_ids", {3}},
+    }, {});
+    round_trip({{"type", "FlushDone"}, {"gather_ids", {1}}},
+        std::vector<std::uint8_t>{9, 9, 9, 9});
+    round_trip({{"type", "Error"}, {"code", "Protocol"},
+        {"message", "bad head"}}, {});
+}
+
+TEST_CASE("remote FlushDone payload length is the gather sum",
+    "[remote_execution_driver]")
+{
+    struct Spec
+    {
+        std::int64_t id;
+        std::vector<std::int64_t> shape;
+        char const *dtype;
+    };
+    std::vector<Spec> const specs = {
+        {7, {2, 3}, "float32"},
+        {9, {4}, "float64"},
+        {11, {5}, "int64"},
+    };
+
+    // The reply header has always carried only the type, but the client
+    // reconciles the payload against every gather id it sent. Use the ids
+    // explicitly so the test pins the rule rather than one payload size.
+    std::vector<std::int64_t> gather_ids;
+    std::size_t expected = 0;
+    for(Spec const &spec: specs)
+    {
+        gather_ids.push_back(spec.id);
+        expected += wire_nelems(spec.shape) * wire_itemsize(spec.dtype);
+    }
+    REQUIRE(expected == 6 * 4 + 4 * 8 + 5 * 8);
+
+    nlohmann::json const header = {
+        {"type", "FlushDone"}, {"gather_ids", gather_ids}};
+    std::vector<std::uint8_t> const payload(expected, 0x5a);
+    SocketPair pair;
+    wire_write(pair.fds[0], header, payload);
+    WireFrame frame;
+    REQUIRE(wire_read(pair.fds[1], frame));
+    REQUIRE(frame.header == header);
+    REQUIRE(frame.payload.size() == expected);
+    REQUIRE(frame.payload == payload);
+}

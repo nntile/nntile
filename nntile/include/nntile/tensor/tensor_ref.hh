@@ -76,6 +76,14 @@ bool tensor_ref_is_live(TensorGraph::TensorNode const *node) noexcept;
 
 //! Gate ``TensorRef`` hold destructors (set false before destroying graphs).
 void set_tensor_nodes_alive(bool alive);
+//! Fork-safe variant: stores the flag only and never takes the released-set
+//! mutex. A forked child may inherit a lock held by a thread that does not
+//! exist there, so it must not call set_tensor_nodes_alive(false). The child
+//! cannot use the engine (the fork guard raises) and the released set is
+//! left as inherited, so skipping the clear is safe; the flag itself is
+//! restored so a child that tears the session down observes a consistent
+//! state.
+void set_tensor_nodes_alive_at_fork(bool alive) noexcept;
 bool tensor_nodes_alive() noexcept;
 
 //! Generation of the live node set. Bumped whenever node storage is
