@@ -290,6 +290,39 @@ def test_flush_done_wrong_length_is_protocol(tmp_path):
     assert_client_ok(_run_fake(body, str(tmp_path / "flush.sock")))
 
 
+def test_flush_done_multi_id_length_sum_is_protocol(tmp_path):
+    # The production rule is the sum of prod(shape)*itemsize over *every*
+    # gather id, including mixed dtypes. A reply whose payload is only the
+    # first id's size must be rejected, not silently accepted.
+    body = """
+        def handler(conn):
+            handshake_ok(conn)
+            recv_frame(conn)          # Flush
+            # Real answer would be 2*3*4 + 4*8 = 56 bytes; send 24.
+            send_frame(conn, {"type": "FlushDone"}, b"\\x00" * 24)
+
+        threading.Thread(target=serve, args=(handler,), daemon=True).start()
+        import json
+        import torch_nntile
+        from torch_nntile import remote
+        session = torch_nntile.connect(PATH)
+        session._specs = {
+            1: ((2, 3), "float32"),
+            2: ((4,), "float64"),
+        }
+        flush = remote._make_flush_hook(session)
+        try:
+            flush(json.dumps({"nodes": [], "ops": []}), [1, 2], False, [])
+        except torch_nntile.RemoteDriverError as exc:
+            assert exc.code == "Protocol", exc.code
+        else:
+            raise AssertionError(
+                "wrong multi-id FlushDone length did not raise"
+            )
+        """
+    assert_client_ok(_run_fake(body, str(tmp_path / "flush_sum.sock")))
+
+
 def test_silent_server_and_keyboard_interrupt(tmp_path):
     body = """
         eof = threading.Event()

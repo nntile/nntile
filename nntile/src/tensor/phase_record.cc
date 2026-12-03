@@ -18,7 +18,9 @@
 #include <nntile/tensor.hh>
 
 #include <array>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -102,9 +104,36 @@ Scalar attr_scalar(
     char const *key,
     Scalar def)
 {
+    // An absent or JSON-null attribute uses the caller's default. The codec
+    // never emits null for a live scalar: non-finite values are written as
+    // explicit strings ("inf", "-inf", "nan") so they survive the wire.
     if (!attrs.contains(key) || attrs[key].is_null())
     {
         return def;
+    }
+    if (attrs[key].is_string())
+    {
+        std::string const text = attrs[key].get<std::string>();
+        if (text == "inf" || text == "+inf")
+        {
+            return std::numeric_limits<Scalar>::infinity();
+        }
+        if (text == "-inf")
+        {
+            return -std::numeric_limits<Scalar>::infinity();
+        }
+        if (text == "nan")
+        {
+            return std::numeric_limits<Scalar>::quiet_NaN();
+        }
+        throw std::runtime_error(
+            "InvalidPhase: bad scalar attribute " + std::string(key) + "="
+            + text);
+    }
+    if (!attrs[key].is_number())
+    {
+        throw std::runtime_error(
+            "InvalidPhase: non-numeric scalar attribute " + std::string(key));
     }
     return attrs[key].get<Scalar>();
 }

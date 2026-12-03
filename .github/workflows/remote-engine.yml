@@ -162,6 +162,7 @@ jobs:
             "$GITHUB_WORKSPACE/torch_nntile/tests/test_remote_client_errors.py" \
             "$GITHUB_WORKSPACE/torch_nntile/tests/test_executiond_cli.py" \
             "$GITHUB_WORKSPACE/torch_nntile/tests/test_platform_readout.py" \
+            "$GITHUB_WORKSPACE/torch_nntile/tests/test_remote_parity.py" \
             | tee /tmp/remote-pytest.log
           if grep -q "SKIPPED" /tmp/remote-pytest.log; then
             echo "::error::remote-engine pytest run contains skipped tests" >&2

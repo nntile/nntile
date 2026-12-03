@@ -26,6 +26,7 @@
 #include <nntile/tensor/ops/fill.hh>
 #include <nntile/tensor/ops/gemm.hh>
 #include <nntile/tensor/ops/invalidate.hh>
+#include <nntile/tensor/ops/mask_scalar.hh>
 #include <nntile/tensor/ops/scale.hh>
 #include <nntile/tensor/ops/scatter.hh>
 #include <nntile/tensor/ops/unregister.hh>
@@ -41,8 +42,9 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <cmath>
+#include <cstdlib>
+#include <limits>
 #include <memory>
 #include <cstring>
 #include <string>
@@ -705,6 +707,95 @@ TEST_CASE_METHOD(nntile::test::ContextFixture,
 }
 
 TEST_CASE_METHOD(nntile::test::ContextFixture,
+    "PhaseSession MASK_SCALAR keeps a -inf value across the wire",
+    "[phase_session]")
+{
+    // Regression for the causal-mask P0: -inf used to serialize as JSON
+    // null and replay as the default 0, silently disabling the mask.
+    std::vector<float> const mask = {
+        0, 1, 0,
+        0, 0, 1,
+    };
+    std::vector<float> const A = {
+        1, 2, 3,
+        4, 5, 6,
+    };
+
+    // Local reference: the same tensor graph, compiled and run locally.
+    std::vector<float> expected;
+    {
+        TensorGraph local("local_mask");
+        nntile::TensorRef m = local.data({2, 3}, DataType::BOOL);
+        m->set_name("mask");
+        nntile::TensorRef a = local.data({2, 3});
+        a->set_name("a");
+        tensor::mask_scalar(
+            m, -std::numeric_limits<Scalar>::infinity(), a, 0);
+        a->set_name("a_out");
+
+        TensorGraph::PhaseSnapshot const phase = local.seal_phase();
+        auto tiling = std::make_shared<TensorGraphTiling>();
+        tiling->ensure_phase_layouts(local, phase);
+        TileGraph tile("local_mask_tile");
+        TileGraphIncrementalState inc;
+        TensorNodeToTileMap map;
+        append_tensor_graph_phase(local, phase, tiling, tile, inc, map);
+        Runtime runtime(tile);
+        runtime.compile();
+        runtime.bind_data(m, mask);
+        runtime.bind_data(a, A);
+        runtime.execute_range(0, runtime.execution_op_count());
+        runtime.wait();
+        expected = runtime.get_output<float>(a);
+    }
+
+    // Remote: staged ingress for the mask and operand, then the same op.
+    TensorGraph client("client_mask");
+    nntile::TensorRef stage_m = client.data({2, 3}, DataType::BOOL);
+    nntile::TensorRef m = client.data({2, 3}, DataType::BOOL);
+    m->set_name("mask");
+    nntile::TensorRef stage_a = client.data({2, 3});
+    nntile::TensorRef a = client.data({2, 3});
+    a->set_name("a");
+    tensor::scatter(stage_m, m);
+    tensor::scatter(stage_a, a);
+    tensor::mask_scalar(
+        m, -std::numeric_limits<Scalar>::infinity(), a, 0);
+    tensor::unregister(stage_m);
+    tensor::unregister(stage_a);
+
+    nlohmann::json const phase = tensor::encode_phase(client);
+    client.seal_phase();
+    PhaseSession session;
+    session.stage_ingress(static_cast<std::int64_t>(stage_m->id()),
+        encode_values(DataType::BOOL,
+            std::vector<double>(mask.begin(), mask.end())));
+    session.stage_ingress(static_cast<std::int64_t>(stage_a->id()),
+        encode_values(DataType::FP32,
+            std::vector<double>(A.begin(), A.end())));
+    std::vector<std::uint8_t> const payload = session.flush(phase,
+        {static_cast<std::int64_t>(a->id())}, {});
+    std::vector<float> const remote = as_floats(payload);
+    REQUIRE(remote.size() == expected.size());
+    for(std::size_t i = 0; i < expected.size(); ++i)
+    {
+        if(std::isinf(expected[i]))
+        {
+            REQUIRE(std::isinf(remote[i]));
+            REQUIRE(std::signbit(remote[i]) == std::signbit(expected[i]));
+        }
+        else
+        {
+            REQUIRE(remote[i] == expected[i]);
+        }
+    }
+    // Masked positions (mask element false) must be -inf, not the old
+    // default 0.
+    REQUIRE(std::isinf(remote[0]));
+    REQUIRE(std::isinf(remote[2]));
+}
+
+TEST_CASE_METHOD(nntile::test::ContextFixture,
     "PhaseSession GEMM matches a local Runtime",
     "[phase_session]")
 {
@@ -761,6 +852,75 @@ TEST_CASE_METHOD(nntile::test::ContextFixture,
     nntile::TensorRef c = nntile::TensorRef::adopt(
         tensor::gemm(a, b, Scalar{1.0}, false, false, 1, 0));
     c->set_name("c");
+    tensor::unregister(stage_a);
+    tensor::unregister(stage_b);
+
+    nlohmann::json const phase = tensor::encode_phase(client);
+    client.seal_phase();
+    PhaseSession session;
+    session.stage_ingress(static_cast<std::int64_t>(stage_a->id()),
+        encode_values(DataType::FP32,
+            std::vector<double>(A.begin(), A.end())));
+    session.stage_ingress(static_cast<std::int64_t>(stage_b->id()),
+        encode_values(DataType::FP32,
+            std::vector<double>(B.begin(), B.end())));
+    std::vector<std::uint8_t> const payload = session.flush(phase,
+        {static_cast<std::int64_t>(c->id())}, {});
+    REQUIRE(as_floats(payload) == expected);
+}
+
+TEST_CASE_METHOD(nntile::test::ContextFixture,
+    "PhaseSession ADD matches a local Runtime",
+    "[phase_session]")
+{
+    std::vector<float> const A = {
+        1, 2, 3, 4,
+        5, 6, 7, 8,
+    };
+    std::vector<float> const B = {
+        10, 20, 30, 40,
+        50, 60, 70, 80,
+    };
+
+    std::vector<float> expected;
+    {
+        TensorGraph local("local_add");
+        nntile::TensorRef a = local.data({2, 4});
+        a->set_name("a");
+        nntile::TensorRef b = local.data({2, 4});
+        b->set_name("b");
+        nntile::TensorRef c = local.data({2, 4});
+        c->set_name("c");
+        tensor::add(Scalar{2.0}, a, Scalar{3.0}, b, c);
+
+        TensorGraph::PhaseSnapshot const phase = local.seal_phase();
+        auto tiling = std::make_shared<TensorGraphTiling>();
+        tiling->ensure_phase_layouts(local, phase);
+        TileGraph tile("local_add_tile");
+        TileGraphIncrementalState inc;
+        TensorNodeToTileMap map;
+        append_tensor_graph_phase(local, phase, tiling, tile, inc, map);
+        Runtime runtime(tile);
+        runtime.compile();
+        runtime.bind_data<float>(a, A);
+        runtime.bind_data<float>(b, B);
+        runtime.execute_range(0, runtime.execution_op_count());
+        runtime.wait();
+        expected = runtime.get_output<float>(c);
+    }
+
+    TensorGraph client("client_add");
+    nntile::TensorRef stage_a = client.data({2, 4});
+    nntile::TensorRef a = client.data({2, 4});
+    a->set_name("a");
+    nntile::TensorRef stage_b = client.data({2, 4});
+    nntile::TensorRef b = client.data({2, 4});
+    b->set_name("b");
+    nntile::TensorRef c = client.data({2, 4});
+    c->set_name("c");
+    tensor::scatter(stage_a, a);
+    tensor::scatter(stage_b, b);
+    tensor::add(Scalar{2.0}, a, Scalar{3.0}, b, c);
     tensor::unregister(stage_a);
     tensor::unregister(stage_b);
 
