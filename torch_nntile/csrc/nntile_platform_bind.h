@@ -132,10 +132,11 @@ inline void set_platform_hooks_py(
             // (the client Limit, or a daemon Error), the traceback keeps the
             // payload alive, and it could then outlive the CPU tensor that
             // owns ``data`` (use-after-free when the traceback is walked).
-            // An owned copy keeps any retained traceback safe. The copy is
-            // finite (a py::bytes is bounded by the payload cap the client
-            // enforces in _send_frame); the tests pin the cap rule with
-            // allocation-free fake payloads rather than a multi-GB tensor.
+            // An owned copy keeps any retained traceback safe. The adapter
+            // copies before the client checks the cap in _send_frame, so an
+            // over-cap tensor briefly holds a second full-size copy; the
+            // tests pin the cap rule with allocation-free fake payloads
+            // rather than a multi-GB tensor.
             // An empty ingress returns empty bytes.
             py::object payload = py::bytes(
                 static_cast<char const *>(data),

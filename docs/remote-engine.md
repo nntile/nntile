@@ -82,10 +82,14 @@ Every op, `.to("nntile")`, `.to("cpu")`, `.item()`, printing, `wait()`,
 and a training step end to end. Weights stay resident across phases.
 
 `.to("nntile")` copies the host tensor into the request payload (an owned
-`bytes` object, at most the 2 GiB cap). The copy is deliberate: a
-zero-copy view could outlive the source tensor if a failed send retained
-its traceback, causing a use-after-free. The payload cap is checked
-against its length before any socket write.
+`bytes` object). The copy is deliberate: a zero-copy view could outlive
+the source tensor if a failed send retained its traceback, causing a
+use-after-free. The adapter copies first, then the client checks the
+payload length against the 2 GiB cap before any socket write, so an
+over-cap tensor briefly costs a second full-size copy: a 2.4 GB tensor
+peaks at roughly 4.8 GB before raising `Limit`. That end-to-end case is
+checked by hand, not in CI; the cap rule itself is covered by
+allocation-free fake-payload tests.
 
 Importing `torch_nntile` installs a process-global override of
 `torch.Tensor.__repr__`/`__str__`. It delegates to the original formatting
