@@ -778,6 +778,33 @@ void test_zero_mean_nonzero_rmse_is_independent()
     CHECK(std::abs(pass.run_makespan_rmse() - expected) < 1e-9);
 }
 
+void test_multi_source_combination_counts_once()
+{
+    NodeInventory const inv = make_ii7_inventory();
+    DurationModel model = make_ii7_model();
+    model.task_node[key(kKernel, 0)] = 100;
+    model.task_node[key(kKernel, 1)] = 100;
+    model.task_node[key(kKernel, 2)] = 0;
+    model.task_node_rmse[key(kKernel, 0)] = 3.0;
+    model.task_node_rmse[key(kKernel, 1)] = 4.0;
+    model.task_node_rmse[key(kKernel, 2)] = 0.0;
+
+    Plan p;
+    p.plan_seq = 1;
+    p.queue.push_back(make_tile_op(
+        kKernel, 0, {operand(1, 0, Access::Write, 0, 0)}));
+    p.queue.push_back(make_tile_op(
+        kKernel, 1, {operand(2, 0, Access::Write, 1, 0)}));
+    p.queue.push_back(make_tile_op(
+        kKernel, 2, {operand(2, 0, Access::Read, 1, 0)}));
+    TimingPass pass(inv, model);
+    PlanTiming const t = pass.run_plan(p,
+        {{}, {}, {make_op_ref(1, 1)}});
+    double const expected = std::hypot(3.0, 4.0);
+    CHECK(std::abs(t.local_makespan_rmse - expected) < 1e-9);
+    CHECK(std::abs(pass.run_makespan_rmse() - expected) < 1e-9);
+}
+
 void test_partial_span_fallback()
 {
     NodeInventory const inv = make_ii7_inventory();
@@ -815,6 +842,7 @@ int main()
     test_derived_lane_provenance_across_plans();
     test_derived_chain_contributes_once();
     test_zero_mean_nonzero_rmse_is_independent();
+    test_multi_source_combination_counts_once();
     test_partial_span_fallback();
 
     if (g_checks_failed != 0)

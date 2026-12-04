@@ -342,6 +342,12 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         {
             source = sources.front();
         }
+        else if (own_rmse > 0.0 && own_source == l)
+        {
+            // This lane contributes its own independent term and folds
+            // the other tied sources; it can represent the combination.
+            source = l;
+        }
         lane_clock_[l] = end;
         lane_clock_rmse_[l] = end_rmse;
         lane_source_[l] = source;
@@ -378,7 +384,23 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         }
         else if (almost_equal(end, out.local_makespan))
         {
-            if (source != kNoLane)
+            if (source == kNoLane)
+            {
+                // A combination folds its constituent sources: drop the
+                // ones already counted here and add the combined term.
+                for (LaneId s : sources)
+                {
+                    local_max_terms.erase(s);
+                }
+                local_max_terms[l] = end_rmse;
+                double combined = 0.0;
+                for (auto const &kv : local_max_terms)
+                {
+                    combined = std::hypot(combined, kv.second);
+                }
+                out.local_makespan_rmse = combined;
+            }
+            else
             {
                 if (source == l)
                 {
@@ -421,6 +443,7 @@ void TimingPass::retire(std::vector<OpRef> const &live_refs)
         owed_end_.clear();
         owed_end_rmse_.clear();
         owed_end_lane_.clear();
+        owed_end_source_.clear();
         return;
     }
     std::unordered_set<OpRef> live(live_refs.begin(), live_refs.end());
@@ -430,6 +453,7 @@ void TimingPass::retire(std::vector<OpRef> const &live_refs)
         {
             owed_end_rmse_.erase(it->first);
             owed_end_lane_.erase(it->first);
+            owed_end_source_.erase(it->first);
             it = owed_end_.erase(it);
         }
         else
