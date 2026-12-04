@@ -105,6 +105,8 @@ int main()
     nnhaul::Codelet fill("pipe-fill", nullptr, slow_fill, nullptr);
     nnhaul::Codelet add1("pipe-add1", host_add1, nullptr, nullptr);
     nnhaul::Codelet reader("pipe-read", nullptr, dev_read, nullptr);
+    // A modeled duration so the execute-mode timing pass has a cost.
+    nnhaul::set_duration(fill, nnhaul::cuda_worker, 1.0);
 
     nnhaul::Handle a(1024);
     nnhaul::Handle c(1024);
@@ -169,6 +171,24 @@ int main()
     {
         auto av = a.acquire(nnhaul::Access::Read);
         CHECK(*av.get_ptr<unsigned int>() == 0x21212121u);
+    }
+
+    // ---- a boundary plan released while an older batch is unretired:
+    //      its simulation defers behind that batch, then drains ----
+    {
+        nnhaul::Handle dx(512);
+        nnhaul::insert(fill, {{&dx, nnhaul::Access::Write}}, &pattern,
+            sizeof(pattern), nnhaul::cuda_worker);
+        (void) nnhaul::signal_graph_end(); // unretired
+        {
+            nnhaul::Handle hb(512);
+            {
+                auto wb = hb.acquire(nnhaul::Access::Write);
+            } // release publishes a boundary plan behind dx
+        }
+        (void) nnhaul::join_predecessor();
+        nnhaul::wait();
+        CHECK(nnhaul::manager_stats().simulate_makespan > 0.0);
     }
 
     // ---- the loud third-batch abort (the last phase: it poisons the

@@ -274,6 +274,7 @@ int main()
         CHECK(nnhaul::trace_dump(kTracePath));
 
         std::ofstream side(kSidecarPath, std::ios::binary);
+        side.precision(17); // lane_busy is fractional microseconds
         side << "{\"batches\": " << m.plan_walks
              << ", \"planned_ops\": " << m.plan_ops_planned
              << ", \"issued_ops\": " << m.plan_ops_issued

@@ -2662,8 +2662,8 @@ void PlanExecutor::close_queue(Plan const &plan,
         {
             lane_parks += std::to_string(lane) + ":tr=" +
                 (trailing ? "1" : "0") + ",dr=" +
-                std::to_string(park_drain / 1000) + ",jn=" +
-                std::to_string(park_join / 1000) + "; ";
+                std::to_string(park_drain) + ",jn=" +
+                std::to_string(park_join) + "; ";
             tb_joins_done = now_us_local();
         }
         if (lane < slot.last_op_on_lane.size() &&

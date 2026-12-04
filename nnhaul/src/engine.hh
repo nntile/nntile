@@ -537,7 +537,7 @@ struct RuntimeState
     std::unordered_map<TaskId, std::string const *> symbol_name;
     std::atomic<bool> body_breakdown_{false};
     std::mutex body_mu;
-    std::unordered_map<std::string, std::pair<std::uint64_t, std::uint64_t>>
+    std::unordered_map<std::string, std::pair<double, std::uint64_t>>
         body;
     std::vector<CopyRecord> copy_log_;
     std::vector<TaskView> task_log;

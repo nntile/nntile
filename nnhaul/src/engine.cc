@@ -2096,16 +2096,16 @@ void echo_counters_at_shutdown(RuntimeState const &R)
         static_cast<unsigned long long>(R.bridge->record_waits()),
         static_cast<double>(R.executor ? R.executor->close_join()
                                        : 0) /
-            1.0e6,
+            1.0e3,
         static_cast<double>(R.executor ? R.executor->close_drain()
                                        : 0) /
-            1.0e6,
+            1.0e3,
         static_cast<double>(R.executor ? R.executor->close_host()
                                        : 0) /
-            1.0e6,
+            1.0e3,
         static_cast<double>(R.executor ? R.executor->close_total()
                                        : 0) /
-            1.0e6,
+            1.0e3,
         static_cast<double>(R.host_lane->launch_busy()) / 1.0e3,
         static_cast<unsigned long long>(R.host_lane->launch_count()));
     // The gate-family histogram (the executor's diagnosis line): the
@@ -2139,7 +2139,7 @@ void echo_counters_at_shutdown(RuntimeState const &R)
         // The per-codelet body histogram, busiest first (the breakdown
         // knob's artifact — the issue loop's work block attributed to
         // the codelet families).
-        std::vector<std::pair<std::uint64_t, std::string const *>> rows;
+        std::vector<std::pair<double, std::string const *>> rows;
         for (auto const &kv : R.body)
         {
             rows.emplace_back(kv.second.first, &kv.first);
@@ -2163,10 +2163,9 @@ void echo_counters_at_shutdown(RuntimeState const &R)
                 "[nnhaul-body] %s total_ms=%.1f launches=%llu "
                 "us_per=%.1f\n",
                 name.c_str(),
-                static_cast<double>(rows[i].first) / 1.0e3,
+                rows[i].first / 1.0e3,
                 static_cast<unsigned long long>(n),
-                n != 0 ? static_cast<double>(rows[i].first) /
-                             static_cast<double>(n) / 1.0e3
+                n != 0 ? rows[i].first / static_cast<double>(n)
                        : 0.0);
         }
     }

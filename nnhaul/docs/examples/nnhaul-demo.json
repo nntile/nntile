@@ -1,7 +1,7 @@
 {
  "_comment": [
   "Copyright (c) 2026-present Skolkovo Institute of Science and Technology (Skoltech), Russia. All rights reserved. Hand-written synthetic NNHaul trace example (format_version 1, one device + host, four lanes, one plan batch); it contains no measured workload or timing data.",
-  "@version 1.0.0",
+  "@version 2.0.0",
   "SPDX-License-Identifier: MIT"
  ],
  "traceEvents": [
@@ -155,7 +155,7 @@
  ],
  "metadata": {
   "format_version": 1,
-  "runtime_version": "1.0.0-fixture",
+  "runtime_version": "2.0.0-fixture",
   "lane_count": 4,
   "lanes": [
    {
