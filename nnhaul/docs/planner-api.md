@@ -39,7 +39,7 @@ inventory internally (see "Limits").
 | `node_count()`, `is_host()` | the inventory: devices `0..k-1`, host `k` |
 | `pool_capacity(node)` | soft ceiling of the node's chunk pool, in chunks (`0` = unlimited) |
 | `pool_chunks(node)`, `chunk_valid(node, chunk)` | the chunks the pool owns now; ids `0..pool_chunks-1` are valid |
-| `has_channel(a, b)`, `channel_rate(a, b)` | direct transfer channel and its relative rate (bytes/ns) |
+| `has_channel(a, b)`, `channel_rate(a, b)` | direct transfer channel and its relative rate (bytes/microsecond) |
 | `carries(tile)`, `tile_chunks(tile)`, `tile_bytes(tile)` | the tile decomposition and payload size |
 
 ## What a planner emits

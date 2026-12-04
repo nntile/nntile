@@ -24,7 +24,8 @@ function(nnhaul_wrapper_test name)
     add_test(NAME ${target} COMMAND ${target})
     set_tests_properties(${target} PROPERTIES
         TIMEOUT 120
-        LABELS "NNHAUL;SUBSYSTEM_KERNEL")
+        LABELS "NNHAUL;SUBSYSTEM_KERNEL"
+        ENVIRONMENT "NNHAUL_PROFILE_PATH=0;NNHAUL_SIMULATE=0;NNHAUL_SIM_DEFAULT=0;NNHAUL_SIM_PEERS=all")
 endfunction()
 
 set(NNHAUL_WRAPPER_TESTS

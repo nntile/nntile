@@ -689,11 +689,11 @@ bool PlanTrace::dump(std::string const &path)
     bool const reconcile_ok = reconcile_ok_;
 
     // The origin: the first emitted record's before-stamp — every ts
-    // is a whole-us floor against it, so the emitted min ts is exactly
-    // 0 and wall_clock_span_us (max ts − min ts over the emitted X
-    // events) is exact for the checker, all stamps on the one steady
-    // clock (every read is the host clock at the op's issue position,
-    // device lanes and host lane alike).
+    // is a fractional-microsecond offset from it, so the emitted min
+    // ts is exactly 0 and wall_clock_span_us (max ts − min ts over the
+    // emitted X events) is exact for the checker, all stamps on the
+    // one steady clock (every read is the host clock at the op's issue
+    // position, device lanes and host lane alike).
     double origin = 0.0;
     bool first = true;
     for (MeasuredTraceRecord const &rec : records)

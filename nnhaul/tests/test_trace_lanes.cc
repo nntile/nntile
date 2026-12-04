@@ -32,7 +32,7 @@
 // clean: the host read-back has already landed the tile's bytes, so
 // pressure costs bare UNLINKs, never data. After wait() the test dumps
 // trace-lanes.json plus a hand-written stats sidecar (batches, planned
-// == issued, copy ops, per-lane busy ns); the pipeline test re-runs
+// == issued, copy ops, per-lane busy microseconds); the pipeline test re-runs
 // this binary with NNHAUL_TEST_KEEP_TRACE and cross-checks the trace
 // against the sidecar.
 

@@ -38,6 +38,12 @@ namespace nnhaul
 namespace
 {
 
+bool almost_equal(double a, double b)
+{
+    double const scale = std::max({1.0, std::abs(a), std::abs(b)});
+    return std::abs(a - b) <= 1e-12 * scale;
+}
+
 char const *kind_name(PlanOpKind k)
 {
     switch (k)
@@ -234,6 +240,7 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         // registry-miss analog - loud.
         double start = lane_clock_[l];
         double start_rmse = lane_clock_rmse_[l];
+        OpRef start_src = kNoRef;
         if (p < owed_sets.size())
         {
             for (OpRef a : owed_sets[p])
@@ -255,14 +262,16 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
                     // contains its end and uncertainty.
                     continue;
                 }
-                if (it->second > start)
+                if (it->second > start &&
+                    !almost_equal(it->second, start))
                 {
                     start = it->second;
+                    start_src = a;
                     auto const rit = owed_end_rmse_.find(a);
                     start_rmse = rit == owed_end_rmse_.end()
                         ? 0.0 : rit->second;
                 }
-                else if (it->second == start)
+                else if (almost_equal(it->second, start))
                 {
                     auto const rit = owed_end_rmse_.find(a);
                     if (rit != owed_end_rmse_.end())
@@ -297,7 +306,9 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         SimTraceRecord const rec{p, op.kind, l, start, end, d_rmse};
         trace_.push_back(rec);
         out.records.push_back(rec);
-        if (!have_local_max || end > out.local_makespan)
+        if (!have_local_max ||
+            (end > out.local_makespan &&
+             !almost_equal(end, out.local_makespan)))
         {
             out.local_makespan = end; // the LOCAL makespan: the max
                                          // over this plan's OWN ops
@@ -306,15 +317,25 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
             local_max_terms[l] = end_rmse;
             have_local_max = true;
         }
-        else if (end == out.local_makespan)
+        else if (almost_equal(end, out.local_makespan))
         {
-            local_max_terms[l] = end_rmse;
-            double combined = 0.0;
-            for (auto const &kv : local_max_terms)
+            // A zero-duration op whose start came from another tied
+            // lane adds no new end information: its end_rmse already
+            // contains that lane's uncertainty.
+            bool const causal_dup = d == 0.0 && start_src != kNoRef &&
+                owed_end_lane_.find(start_src) != owed_end_lane_.end() &&
+                owed_end_lane_.at(start_src) != l &&
+                local_max_terms.count(owed_end_lane_.at(start_src)) != 0;
+            if (!causal_dup)
             {
-                combined = std::hypot(combined, kv.second);
+                local_max_terms[l] = end_rmse;
+                double combined = 0.0;
+                for (auto const &kv : local_max_terms)
+                {
+                    combined = std::hypot(combined, kv.second);
+                }
+                out.local_makespan_rmse = combined;
             }
-            out.local_makespan_rmse = combined;
         }
     }
 
@@ -381,13 +402,15 @@ double TimingPass::run_makespan_rmse() const
     {
         double const lr = l < lane_clock_rmse_.size()
             ? lane_clock_rmse_[l] : 0.0;
-        if (!have || lane_clock_[l] > best)
+        if (!have ||
+            (lane_clock_[l] > best &&
+             !almost_equal(lane_clock_[l], best)))
         {
             best = lane_clock_[l];
             rmse = lr;
             have = true;
         }
-        else if (lane_clock_[l] == best)
+        else if (almost_equal(lane_clock_[l], best))
         {
             // Distinct lanes: treated as independent, the conservative
             // choice when shared upstream uncertainty is unknown.
@@ -451,6 +474,10 @@ std::string format_microsec(double v)
     }
     return buf;
 }
+
+// Ties on a double clock are classified with a small relative tolerance:
+// equal means reached by different arithmetic may differ in the last
+// ulp, and dropping such a lane's rmse would under-report uncertainty.
 
 std::string render_swimlanes(
     SimSwimlanes const &lanes, NodeInventory const &inv)

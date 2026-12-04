@@ -1894,9 +1894,8 @@ void conf_submission_latency()
         }
         auto const t1 = std::chrono::steady_clock::now();
         double const us_per_op =
-            std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0)
-                .count() /
-            1000.0 / static_cast<double>(kEnqueues);
+            std::chrono::duration<double, std::micro>(t1 - t0).count() /
+            static_cast<double>(kEnqueues);
         std::cout << "[backend_conformance] conf_submission_latency: "
                   << "device lane " << us_per_op << " us/op over "
                   << kEnqueues << " enqueues (bound " << kBoundUsPerOp
@@ -1922,9 +1921,8 @@ void conf_submission_latency()
         }
         auto const t1 = std::chrono::steady_clock::now();
         double const us_per_op =
-            std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0)
-                .count() /
-            1000.0 / static_cast<double>(kEnqueues);
+            std::chrono::duration<double, std::micro>(t1 - t0).count() /
+            static_cast<double>(kEnqueues);
         std::cout << "[backend_conformance] conf_submission_latency: "
                   << "host lane " << us_per_op << " us/op over "
                   << kEnqueues << " enqueues (bound " << kBoundUsPerOp

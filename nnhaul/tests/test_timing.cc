@@ -676,6 +676,24 @@ void test_copy_is_exact_double_microseconds()
     CHECK(throws_loud([&] { (void) model.copy(3); }, "not finite"));
 }
 
+void test_partial_span_fallback()
+{
+    NodeInventory const inv = make_ii7_inventory();
+    DurationModel model;
+    model.channel_bytes_per_us.assign(9, 0.0); // no channel rate
+    model.copy_fallback = 160.0; // full class takes 160 us
+    TileTable tiles;
+    tiles.add(1, chunk_class_bytes() / 2);
+
+    Plan p;
+    p.plan_seq = 1;
+    p.queue.push_back(make_copy(1, 0, loc(0, 0), loc(1, 0)));
+    TimingPass pass(inv, model, &tiles);
+    PlanTiming const t = pass.run_plan(p, {{}});
+    CHECK(t.records.size() == 1);
+    CHECK(std::abs(t.records[0].end - 80.0) < 1e-9);
+}
+
 } // namespace
 
 int main()
@@ -691,6 +709,7 @@ int main()
     test_rmse_same_lane_tie_not_double_counted();
     test_rmse_cross_lane_tie_combines();
     test_copy_is_exact_double_microseconds();
+    test_partial_span_fallback();
 
     if (g_checks_failed != 0)
     {

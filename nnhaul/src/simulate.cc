@@ -85,6 +85,8 @@ double sim_default()
     if (g_sim_default_set.load(std::memory_order_relaxed) &&
         g_sim_default.load(std::memory_order_relaxed) != 0.0)
     {
+        // A nonzero explicit value wins; 0 clears the override so the
+        // documented NNHAUL_SIM_DEFAULT environment value can apply.
         return g_sim_default.load(std::memory_order_relaxed);
     }
     char const *e = std::getenv("NNHAUL_SIM_DEFAULT");

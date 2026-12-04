@@ -436,10 +436,19 @@ void Profile::load_text(std::string const &text)
             rmse = parse_double(fields[3], "rmse", false);
             if (version < 3)
             {
-                // Versions 1-2 stored nanoseconds; this format stores
-                // microseconds.
-                mean /= 1000.0;
-                rmse /= 1000.0;
+                // Versions 1-2 stored task durations in nanoseconds and
+                // channel rates in bytes per nanosecond; this format
+                // stores microseconds and bytes per microsecond.
+                if (fields[0] == "channel")
+                {
+                    mean *= 1000.0;
+                    rmse *= 1000.0;
+                }
+                else
+                {
+                    mean /= 1000.0;
+                    rmse /= 1000.0;
+                }
             }
             sum = mean * static_cast<double>(n);
             double const ms = mean * mean + rmse * rmse;

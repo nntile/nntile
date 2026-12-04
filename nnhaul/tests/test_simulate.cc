@@ -782,6 +782,21 @@ void test_profile_default_path()
     unsetenv("NNHAUL_PROFILE");
 }
 
+void test_fractional_fallback_is_not_truncated()
+{
+    nnhaul::set_simulation_default(0.5);
+    nnhaul::init_simulated(1, {}, 0, 0);
+    {
+        nnhaul::Handle h(1024);
+        nnhaul::Codelet w("frac-w", &noop_body, nullptr, nullptr);
+        nnhaul::insert(w, {{&h, nnhaul::Access::Write}}, nullptr, 0);
+        nnhaul::signal_graph_end();
+        CHECK(nnhaul::simulation_result().run_makespan == 0.5);
+    }
+    nnhaul::shutdown();
+    nnhaul::set_simulation_default(0);
+}
+
 void test_profile_editing_and_strict_load()
 {
     auto &prof = nnhaul::Profile::global();
@@ -849,6 +864,20 @@ void test_profile_editing_and_strict_load()
     CHECK(old_task.has_value());
     CHECK(old_chan->mean_rate() == 256000.0);
     CHECK(old_task->mean() == 0.01);
+
+    // Version 2 uses the same seven-column stat form as version 3, but
+    // its channel rates are bytes per nanosecond: scaling must differ
+    // by kind.
+    prof.clear();
+    prof.load_text("# nnhaul profile 2\n"
+                   "channel\tchan(0,1)\t256\t0\t2\t512\t362.03867196751237\n"
+                   "task\tk@node=0\t10\t0\t1\t10\t10\n");
+    auto v2_chan = prof.channel("chan(0,1)");
+    auto v2_task = prof.task("k@node=0");
+    CHECK(v2_chan.has_value());
+    CHECK(v2_task.has_value());
+    CHECK(v2_chan->mean_rate() == 256000.0);
+    CHECK(v2_task->mean() == 0.01);
 
     bool threw = false;
     try
@@ -1180,6 +1209,7 @@ int main()
     test_profile_collects_execution();
     test_profile_collects_device_pump();
     test_profile_disabled_records_nothing();
+    test_fractional_fallback_is_not_truncated();
     test_profile_editing_and_strict_load();
     test_profile_default_path();
     test_env_profile_malformed_and_untouched_save();

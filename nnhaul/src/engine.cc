@@ -2699,11 +2699,9 @@ GraphEnd engine_issue_batch(RuntimeState &R)
         // The planner sees the simulator's cost source. A missing
         // channel uses the constant fallback's effective rate.
         std::vector<double> planner_rates(R.inv->lane_count(), 0.0);
-        std::uint64_t const sim_fallback =
-            engine_sim_default_value();
-        double const fallback_rate = sim_fallback != 0
-            ? static_cast<double>(chunk_class_bytes()) /
-                static_cast<double>(sim_fallback)
+        double const sim_fallback = engine_sim_default_value();
+        double const fallback_rate = sim_fallback != 0.0
+            ? static_cast<double>(chunk_class_bytes()) / sim_fallback
             : 0.0;
         for (LaneId lane = 0; lane < R.inv->lane_count(); ++lane)
         {
@@ -3390,7 +3388,9 @@ static void engine_drain_deferred_sim(RuntimeState &R)
         }
         catch (std::exception const &)
         {
-            // Diagnostic-only; one bad entry must not poison the rest.
+            R.sim_stopped = true;
+            R.sim_pass.reset();
+            break;
         }
     }
 }
@@ -4941,6 +4941,10 @@ void engine_simulate_plan(RuntimeState &R, Plan const &plan,
     PlanDerivation const &deriv, bool required,
     std::vector<OpRef> const *live_refs)
 {
+    if (!required && R.sim_stopped)
+    {
+        return; // a prior fault already poisoned the diagnostic pass
+    }
     double const fallback = engine_sim_default_value();
     auto duration_of = [&](TaskId task, NodeId node,
                            double &out) -> bool {
@@ -5117,7 +5121,16 @@ void engine_simulate_plan_ordered(RuntimeState &R, Plan const &plan,
         R.deferred_sim.push_back({plan, deriv, required});
         return;
     }
-    engine_simulate_plan(R, plan, deriv, required, &deriv.live_refs);
+    try
+    {
+        engine_simulate_plan(R, plan, deriv, required, &deriv.live_refs);
+    }
+    catch (std::exception const &)
+    {
+        R.sim_stopped = true;
+        R.sim_pass.reset();
+        return;
+    }
     while (!R.deferred_sim.empty())
     {
         RuntimeState::DeferredSim &front = R.deferred_sim.front();
@@ -5134,7 +5147,9 @@ void engine_simulate_plan_ordered(RuntimeState &R, Plan const &plan,
         }
         catch (std::exception const &)
         {
-            // Diagnostic-only; skip this entry, keep the order intact.
+            R.sim_stopped = true;
+            R.sim_pass.reset();
+            break;
         }
     }
 }

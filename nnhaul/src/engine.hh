@@ -475,7 +475,10 @@ struct RuntimeState
     // plan closes.
     DurationModel sim_model;
     std::unique_ptr<TimingPass> sim_pass;
-    std::uint64_t simulate_makespan = 0;
+    double simulate_makespan = 0.0;
+    // Execute-mode diagnostics stop after a model/clock fault instead of
+    // consuming a partially advanced timing pass.
+    bool sim_stopped = false;
     bool model_read_only = false;
     // The plans the timing pass actually RAN (the exposure is
     // opportunistic — plans naming unmodeled symbols or channels

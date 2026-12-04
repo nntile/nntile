@@ -29,7 +29,7 @@ if(NNHAUL_IS_TOP_LEVEL AND NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
     set(CMAKE_CUDA_ARCHITECTURES 75 CACHE STRING "CUDA architectures")
 endif()
 
-project(nnhaul VERSION 1.0.0 LANGUAGES CXX CUDA)
+project(nnhaul VERSION 2.0.0 LANGUAGES CXX CUDA)
 
 # ---- the chunk class (runtime configuration) ----
 # The chunk size is the engine's page. It is a RUNTIME value, read on
@@ -275,8 +275,9 @@ if(NNHAUL_BUILD_TESTS)
         set_tests_properties(${_nnhaul_test_target} PROPERTIES
             TIMEOUT 60
             # Profiling is on by default and persists to $HOME/.nnhaul;
-            # tests must never load or overwrite a developer's profile.
-            ENVIRONMENT "NNHAUL_PROFILE_PATH=0")
+            # tests must never load or overwrite a developer's profile,
+            # and an inherited simulation switch must not change them.
+            ENVIRONMENT "NNHAUL_PROFILE_PATH=0;NNHAUL_SIMULATE=0;NNHAUL_SIM_DEFAULT=0;NNHAUL_SIM_PEERS=all")
     endfunction()
 
     # The unit suites over the engine's own types.

@@ -24,7 +24,7 @@ The workload binary (trace_lanes) sets its own NNHAUL_TRACE path, runs
 a cap-pressured workload over the inventory's lanes, dumps
 trace-lanes.json plus a trace-lanes.stats.json sidecar of the
 test_hooks counters (batches, the planned == issued witness, copy and
-tile op counts, per-lane busy ns), and exits nonzero on failure. This
+tile op counts, per-lane busy microseconds), and exits nonzero on failure. This
 script runs it with NNHAUL_TEST_KEEP_TRACE=1 in its own temporary
 directory, validates the dump with tools/trace_check.py, and asserts
 the trace agrees with its sidecar (op counts exact, the plan witness

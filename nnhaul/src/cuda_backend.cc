@@ -509,10 +509,14 @@ class CudaProfilePump
         if (free_.empty())
         {
             // Profiling must never stall the issuing thread. A full ring
-            // means the consumer is behind; drop this sample and mark
-            // the gap so the next completion re-baselines instead of
-            // charging the lost interval to an unrelated op.
-            lost_ = true;
+            // means the consumer is behind; enqueue a loss marker in
+            // completion order so the next real completion re-baselines
+            // instead of charging the lost interval to an unrelated op.
+            if (ready_.empty() || ready_.back() != kNoSlot)
+            {
+                ready_.push_back(kNoSlot);
+            }
+            cv_.notify_all();
             if (dropped_++ == 0)
             {
                 std::fprintf(stderr,
@@ -532,6 +536,12 @@ class CudaProfilePump
         if (err != cudaSuccess)
         {
             free_.push_back(idx);
+            // A failed record is a gap like a dropped sample: the next
+            // completion must re-baseline rather than absorb its time.
+            if (ready_.empty() || ready_.back() != kNoSlot)
+            {
+                ready_.push_back(kNoSlot);
+            }
             cv_.notify_all();
             std::fprintf(stderr,
                 "[nnhaul] cuda profile pump (device %d): "
@@ -553,7 +563,6 @@ class CudaProfilePump
         {
             std::size_t idx = kNoSlot;
             Slot meta;
-            bool lost = false;
             {
                 std::unique_lock<std::mutex> lock(mu_);
                 cv_.wait(lock, [this] {
@@ -569,9 +578,24 @@ class CudaProfilePump
                 }
                 idx = ready_.front();
                 ready_.pop_front();
+                if (idx == kNoSlot)
+                {
+                    // A loss marker: re-baseline the host clock and
+                    // publish nothing; the next real completion starts
+                    // a fresh interval.
+                    last_completion = std::chrono::duration<double,
+                        std::micro>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count();
+                    if (last_slot != kNoSlot)
+                    {
+                        free_.push_back(last_slot);
+                        last_slot = kNoSlot;
+                    }
+                    cv_.notify_all();
+                    continue;
+                }
                 meta = slots_[idx];
-                lost = lost_;
-                lost_ = false;
             }
             cudaError_t const err = cudaEventSynchronize(meta.event);
             if (err != cudaSuccess)
@@ -595,7 +619,7 @@ class CudaProfilePump
                 .count();
             double const microsec = last_completion != 0.0
                 ? now - last_completion : 0.0;
-            if (!lost && meta.key != nullptr && microsec != 0.0)
+            if (meta.key != nullptr && microsec != 0.0)
             {
                 try
                 {
@@ -651,7 +675,6 @@ class CudaProfilePump
     bool stop_ = false;
     std::size_t pending_ = 0;
     std::size_t dropped_ = 0;
-    bool lost_ = false;
     std::thread thread_;
 };
 

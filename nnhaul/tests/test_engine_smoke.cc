@@ -120,7 +120,7 @@ int main()
     nnhaul::set_duration(fill, 0, 1000);
     nnhaul::set_duration(scale, 1, 2000);
     nnhaul::set_duration(reader, 0, 3000);
-    nnhaul::set_channel_rate(0, 1, 1); // device -> host, bytes/ns
+    nnhaul::set_channel_rate(0, 1, 1); // device -> host, bytes per microsecond
     nnhaul::set_channel_rate(1, 0, 1); // host -> device
 
     // The end-of-sequence hint closes the batch (untraced runs;
