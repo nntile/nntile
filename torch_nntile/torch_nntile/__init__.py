@@ -336,14 +336,6 @@ def profile_text() -> str:
     return _C.profile_text()
 
 
-def set_simulation_default(microsec: float) -> None:
-    """Fallback duration in MICROSECONDS for unmodeled ops/channels.
-
-    0 clears the programmatic override; NNHAUL_SIM_DEFAULT still
-    applies."""
-    _C.set_simulation_default(float(microsec))
-
-
 def ensure_context() -> None:
     """Create the lazy nntile context (normally on the first op)."""
     _C.ensure_context()
@@ -485,7 +477,6 @@ __all__ = [
     "save_profile",
     "load_profile",
     "profile_text",
-    "set_simulation_default",
     "execute",
     "local_compiler_enabled",
     "join_predecessor",

@@ -24,11 +24,6 @@ void set_simulation_mode(bool enabled)
     ::nnhaul::set_simulation_mode(enabled);
 }
 
-void set_simulation_default(double microsec)
-{
-    ::nnhaul::set_simulation_default(microsec);
-}
-
 bool simulation_requested()
 {
     return ::nnhaul::simulation_requested();

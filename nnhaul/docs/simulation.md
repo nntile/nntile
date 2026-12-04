@@ -97,10 +97,9 @@ Durations/rates come from the process-global `nnhaul::Profile`
   `chan(a,b)`. `set_duration`/`set_channel_rate` write user entries.
   The simulators return both the mean makespan and its rmse, and each
   simulated op carries the rmse of its modeled duration.
-- **Fallback only when absent:** `NNHAUL_SIM_DEFAULT` /
-  `set_simulation_default(microseconds)` supplies a constant interval for an
-  unmodeled task and a full-chunk copy (rmse 0); without it a missing
-  entry is the loud `duration-model-miss` census.
+- **Unmodeled entries:** there is no fallback override. A task/node or
+  channel with no Profile entry has expected mean 0 and infinite rmse;
+  this is not an error. The Profile is the only cost source.
 
 Measured overhead (RTX 2080 Ti, `RelWithDebInfo`, GPT-2 small FP32,
 `T=1024`, B=1, 32 steps, uncapped, pipelined `join_predecessor` loop):
@@ -159,14 +158,13 @@ nnhaul::shutdown();
 Equivalent triggers:
 
 ```bash
-NNHAUL_SIMULATE=1 NNHAUL_SIM_DEFAULT=10 nntile-program
+NNHAUL_SIMULATE=1 nntile-program
 ```
 
 ```python
 import torch_nntile
 torch_nntile.init_context(simulate=True)
-torch_nntile.set_simulation_default(10)  # placeholder model
-# ... ordinary torch_nntile work ...
+# ... ordinary torch_nntile work (costs come from the cost profile) ...
 print(torch_nntile.simulation_result()["run_makespan"])
 ```
 
@@ -236,12 +234,9 @@ The lane-clock products follow the engine's timing pass; see
 `planner-api.md` for the plan vocabulary.
 
 - With no channel Profile entry the planner topology treats the channel
-  as neutral (1 B/microsecond). When `NNHAUL_SIM_DEFAULT` is set, the engine
-  converts it to an equivalent full-chunk rate before planning, so the
-  chosen topology and the timing pass agree for full-chunk COPYs. The
-  two can still differ for partial spans when only the fallback is
-  configured. Profile the channels (or provide channel entries) when
-  comparing candidate plans.
+  as neutral (1 B/microsecond), while the timing pass prices that COPY at
+  mean 0 with infinite rmse. Profile the channels (or provide channel
+  entries) when comparing candidate plans.
 - The Profile is the sole simulator cost source. `set_duration` and
   `set_channel_rate` write wildcard/channel Profile entries; they are
   not a second lookup tier, so `clear_profile()`/`load_profile()` fully

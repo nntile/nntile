@@ -374,9 +374,6 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
         "Load the global cost profile", py::arg("path"));
     m.def("profile_text", &nntile::profile_text,
         "Read the global cost profile as editable text");
-    m.def("set_simulation_default", &nntile::set_simulation_default,
-        "Fallback duration in microseconds for unmodeled simulation ops (0 clears)",
-        py::arg("microsec"));
     m.def(
         "is_cpu_fallback_enabled",
         &torch_nntile::is_cpu_fallback_enabled,

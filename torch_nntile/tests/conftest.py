@@ -22,7 +22,6 @@ os.environ["NNHAUL_PROFILE_PATH"] = "0"
 # An inherited whole-program simulation switch must not change the
 # session's real-context tests.
 os.environ.pop("NNHAUL_SIMULATE", None)
-os.environ.pop("NNHAUL_SIM_DEFAULT", None)
 os.environ.pop("NNHAUL_SIM_PEERS", None)
 
 # Layout is torch_nntile/torch_nntile/. Prefer the in-tree package only when a
@@ -92,7 +91,6 @@ def subprocess_environ(**extra: str) -> dict[str, str]:
     # A simulation switch inherited from the invoking shell must not turn
     # every child into a simulate-only run.
     env.pop("NNHAUL_SIMULATE", None)
-    env.pop("NNHAUL_SIM_DEFAULT", None)
     env.pop("NNHAUL_SIM_PEERS", None)
     # A child context shares the GPU with this pytest process; give it a
     # fixed cap so auto-sizing cannot compute zero from the free memory

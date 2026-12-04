@@ -3,7 +3,7 @@
  *
  * NNHaul is a task-based dynamic execution engine. This file tests the
  * timing pass: the three reference fragments reproduced number for
- * number, the concurrency case, and the duration-model-miss rows.
+ * number, the concurrency case, and the unmodeled rows.
  *
  * @file tests/test_timing.cc
  * The simulator's suite: the model over the node set with the full peer
@@ -11,8 +11,8 @@
  * record is asserted against hand-derived arithmetic - peer COPY
  * makespan 240, host-staged chain 2088, host-node TILE_OP 1084; the
  * concurrency case (disjoint TILE_OPs overlap at their own lane
- * clocks); duration-model-miss on a task/node hole and on a channel
- * hole; beside those, the pass's own rules - lane clocks continuous
+ * clocks); unmodeled task/node and channel holes priced at mean 0 with
+ * infinite rmse; beside those, the pass's own rules - lane clocks continuous
  * across plan boundaries with cross-plan owed ends, the retire()
  * displacement seam (hygiene, never arithmetic) and its owed-end-miss
  * belt, the run makespan over ALL lanes against a hiding local one,
@@ -136,6 +136,10 @@ DurationModel make_ii7_model()
     m.task_node[key(kKernel, 0)] = 40;
     m.task_node[key(kKernel, 1)] = 40;
     m.task_node[key(kHostOp, 2)] = 20;
+    m.task_node_rmse[key(kKernel, 0)] = 0.0;
+    m.task_node_rmse[key(kKernel, 1)] = 0.0;
+    m.task_node_rmse[key(kHostOp, 2)] = 0.0;
+    m.channel_rate_rmse.assign(9, 0.0);
     m.channel_bytes_per_us.assign(9, 0); // exec lanes 0..2: not channels
     m.channel_bytes_per_us[3] = r_peer;  // chan(0,1)
     m.channel_bytes_per_us[4] = r_host;  // chan(0,2)
@@ -340,29 +344,27 @@ void test_concurrency()
     CHECK(pass.run_makespan() == 80u);
 }
 
-// ---- duration-model-miss on a hole ----
+// ---- an unmodeled pair is zero mean with infinite rmse ----
 
 void test_duration_model_miss()
 {
     NodeInventory const inv = make_ii7_inventory();
     DurationModel const model = make_ii7_model();
 
-    // A task/node pair the model lacks: D(kGhost, g0) carries no
-    // entry - the census names duration-model-miss and the pair.
+    // A task/node pair the model lacks: mean 0, infinite variance.
     {
         Plan p;
         p.plan_seq = 0;
         p.queue.push_back(make_tile_op(kGhost, 0, {}));
         TimingPass pass(inv, model);
-        CHECK(throws_loud([&] { pass.run_plan(p, {}); },
-            "duration-model-miss"));
-        CHECK(throws_loud([&] { pass.run_plan(p, {}); },
-            "D(task 11, node 0)"));
+        PlanTiming const t = pass.run_plan(p, {});
+        CHECK(t.records.size() == 1);
+        CHECK(t.records[0].end == 0.0);
+        CHECK(std::isinf(t.records[0].rmse));
+        CHECK(std::isinf(t.local_makespan_rmse));
     }
 
-    // A channel the model lacks: the same model with chan(0,1)'s rate
-    // removed - a COPY over the peered pair censuses with the lane's
-    // name.
+    // A channel the model lacks: the same zero mean / infinite rmse.
     {
         DurationModel holed = make_ii7_model();
         holed.channel_bytes_per_us[inv.lane_of_chan(0, 1)] = 0;
@@ -370,9 +372,11 @@ void test_duration_model_miss()
         p.plan_seq = 0;
         p.queue.push_back(make_copy(1, 0, loc(0, 0), loc(1, 0)));
         TimingPass pass(inv, holed);
-        CHECK(throws_loud([&] { pass.run_plan(p, {}); },
-            "duration-model-miss"));
-        CHECK(throws_loud([&] { pass.run_plan(p, {}); }, "chan(0,1)"));
+        PlanTiming const t = pass.run_plan(p, {});
+        CHECK(t.records.size() == 1);
+        CHECK(t.records[0].end == 0.0);
+        CHECK(std::isinf(t.records[0].rmse));
+        CHECK(std::isinf(t.local_makespan_rmse));
     }
 
     // The belt behind the check: a COPY over a channel the INVENTORY
@@ -867,22 +871,27 @@ void test_tie_combination_on_existing_lane()
     CHECK(std::abs(pass.run_makespan_rmse() - expected) < 1e-9);
 }
 
-void test_partial_span_fallback()
+void test_missing_model_is_zero_mean_infinite_rmse()
 {
     NodeInventory const inv = make_ii7_inventory();
     DurationModel model;
     model.channel_bytes_per_us.assign(9, 0.0); // no channel rate
-    model.copy_fallback = 160.0; // full class takes 160 us
-    TileTable tiles;
-    tiles.add(1, chunk_class_bytes() / 2);
+    model.channel_rate_rmse.assign(9, 0.0);
 
     Plan p;
     p.plan_seq = 1;
+    p.queue.push_back(make_tile_op(
+        kKernel, 0, {operand(1, 0, Access::Write, 0, 0)}));
     p.queue.push_back(make_copy(1, 0, loc(0, 0), loc(1, 0)));
-    TimingPass pass(inv, model, &tiles);
-    PlanTiming const t = pass.run_plan(p, {{}});
-    CHECK(t.records.size() == 1);
-    CHECK(std::abs(t.records[0].end - 80.0) < 1e-9);
+    TimingPass pass(inv, model);
+    PlanTiming const t = pass.run_plan(p, {{}, {}});
+    CHECK(t.records.size() == 2);
+    CHECK(t.records[0].end == 0.0); // missing task: mean 0
+    CHECK(t.records[1].end == 0.0); // missing channel: mean 0
+    CHECK(std::isinf(t.records[0].rmse));
+    CHECK(std::isinf(t.records[1].rmse));
+    CHECK(std::isinf(t.local_makespan_rmse));
+    CHECK(std::isinf(pass.run_makespan_rmse()));
 }
 
 } // namespace
@@ -907,7 +916,7 @@ int main()
     test_multi_source_combination_counts_once();
     test_tie_combination_on_existing_lane();
     test_folded_combination_survives_later_ops();
-    test_partial_span_fallback();
+    test_missing_model_is_zero_mean_infinite_rmse();
 
     if (g_checks_failed != 0)
     {

@@ -596,13 +596,6 @@ bool simulation_requested();
  * a failed init restores. Not a user-facing mode query. */
 bool simulation_mode_pinned();
 
-/*! Fallback duration (microseconds) for an unmodeled task/node or channel in
- * simulate-only mode. 0 clears the programmatic override (the
- * NNHAUL_SIM_DEFAULT environment value, if any, still applies). The
- * global Profile is the first cost source; this is only its fallback.
- * Use set_profile_task()/set_profile_channel() for entries that save. */
-void set_simulation_default(double microsec);
-
 /*! Starts a SIMULATE-ONLY runtime over a virtual node inventory of
  * `ncuda` device nodes plus the host: no CUDA probe, no contexts, no
  * peer enable, no arenas, no lanes, no event provisions, no
@@ -614,9 +607,8 @@ void set_simulation_default(double microsec);
  * acquire/publish plans are derived and timed but not checked. Nothing
  * issues;
  * read the products with simulation_result(). acquire() returns a
- * zero-filled virtual host buffer (values are placeholders). A missing
- * duration/rate uses the explicit NNHAUL_SIM_DEFAULT fallback when
- * set, else it is the loud duration-model-miss census. */
+ * zero-filled virtual host buffer (values are placeholders). An
+ * unmodeled duration/rate has expected mean 0 and infinite rmse. */
 void init_simulated(int ncuda,
     std::vector<std::uint8_t> const &peer = {},
     std::size_t cpu_cap_bytes = 0,

@@ -118,7 +118,6 @@ int main()
     // only from the boundary plan (priced by the fallback), not from the
     // batch that carries it.
     nnhaul::set_duration(fill, nnhaul::cuda_worker, 0.0);
-    nnhaul::set_simulation_default(1000.0);
 
     nnhaul::Handle a(1024);
     nnhaul::Handle c(1024);

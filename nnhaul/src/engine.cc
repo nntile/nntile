@@ -2695,13 +2695,9 @@ GraphEnd engine_issue_batch(RuntimeState &R)
     PlannedBatch pb;
     try
     {
-        // The planner sees the simulator's cost source. A missing
-        // channel uses the constant fallback's effective rate.
+        // The planner sees the simulator's cost source; a channel with
+        // no measured rate is neutral there (planner_api's rule).
         std::vector<double> planner_rates(R.inv->lane_count(), 0.0);
-        double const sim_fallback = engine_sim_default_value();
-        double const fallback_rate = sim_fallback != 0.0
-            ? static_cast<double>(chunk_class_bytes()) / sim_fallback
-            : 0.0;
         for (LaneId lane = 0; lane < R.inv->lane_count(); ++lane)
         {
             if (auto c = Profile::global().channel(
@@ -2710,10 +2706,6 @@ GraphEnd engine_issue_batch(RuntimeState &R)
                 c->mean_rate() > 0.0)
             {
                 planner_rates[lane] = c->mean_rate();
-            }
-            else
-            {
-                planner_rates[lane] = fallback_rate;
             }
         }
         pb = planner::run(R.planner_plugin, req, *R.inv, R.tiles,
@@ -3489,7 +3481,6 @@ void sim_run_copy_plan(RuntimeState &R, std::vector<PlanOp> ops)
     R.sim_model.task_node_rmse.clear();
     R.sim_model.channel_bytes_per_us.assign(R.inv->lane_count(), 0);
     R.sim_model.channel_rate_rmse.assign(R.inv->lane_count(), 0.0);
-    double const fallback = engine_sim_default_value();
     for (PlanOp const &op : plan.queue)
     {
         if (op.kind == PlanOpKind::TileOp)
@@ -3514,28 +3505,6 @@ void sim_run_copy_plan(RuntimeState &R, std::vector<PlanOp> ops)
             }
         }
     }
-    for (PlanOp const &op : plan.queue)
-    {
-        if (op.kind != PlanOpKind::Copy)
-        {
-            continue;
-        }
-        LaneId const lane = R.inv->lane_of_chan(
-            op.u.copy.src.node, op.u.copy.dst.node);
-        double rate = 0.0;
-        if (!engine_sim_channel_rate(R, lane, rate) && fallback == 0.0)
-        {
-            std::string const msg =
-                "simulate boundary census: duration-model-miss for COPY "
-                "channel " + std::to_string(op.u.copy.src.node) + "->" +
-                std::to_string(op.u.copy.dst.node);
-            R.simulation_faulted = true;
-            R.set_error(msg);
-            throw Error(msg);
-        }
-    }
-
-    R.sim_model.copy_fallback = fallback;
 
     PlanDerivation const d = R.sim_derivation->run(plan);
     if (!R.sim_pass)
@@ -4867,12 +4836,6 @@ bool engine_sim_task_cost(RuntimeState &R, TaskId task, NodeId node,
         }
 
     }
-    double const fallback = engine_sim_default_value();
-    if (fallback != 0)
-    {
-        microsec = fallback;
-        return true;
-    }
     return false;
 }
 
@@ -4910,7 +4873,7 @@ double engine_sim_task_rmse(RuntimeState &R, TaskId task, NodeId node)
             }
         }
     }
-    return 0.0;
+    return std::numeric_limits<double>::infinity();
 }
 
 bool engine_sim_channel_rate(RuntimeState &R, LaneId lane,
@@ -4929,11 +4892,6 @@ bool engine_sim_channel_rate(RuntimeState &R, LaneId lane,
             return true;
         }
     }
-    if (engine_sim_default_value() != 0)
-    {
-        bytes_per_us = 0.0; // priced by copy_fallback
-        return true;
-    }
     return false;
 }
 
@@ -4945,50 +4903,13 @@ void engine_simulate_plan(RuntimeState &R, Plan const &plan,
     {
         return; // a prior fault already poisoned the diagnostic pass
     }
-    double const fallback = engine_sim_default_value();
     auto duration_of = [&](TaskId task, NodeId node,
                            double &out) -> bool {
         return engine_sim_task_cost(R, task, node, out);
     };
 
-    // Completeness: every TILE_OP's (codelet, node) and every COPY's
-    // channel rate must be modeled.
-    for (PlanOp const &op : plan.queue)
-    {
-        double tmp = 0.0;
-        if (op.kind == PlanOpKind::TileOp)
-        {
-            if (!duration_of(op.u.tile_op.task, op.u.tile_op.node, tmp))
-            {
-                if (required)
-                {
-                    throw std::runtime_error(
-                        "simulate: duration-model-miss for TILE_OP task " +
-                        std::to_string(op.u.tile_op.task) + " on node " +
-                        std::to_string(op.u.tile_op.node));
-                }
-                return;
-            }
-        }
-        else if (op.kind == PlanOpKind::Copy)
-        {
-            LaneId const lane = R.inv->lane_of_chan(
-                op.u.copy.src.node, op.u.copy.dst.node);
-            double rate = 0.0;
-            bool const rated = engine_sim_channel_rate(R, lane, rate);
-            if (!rated && fallback == 0.0)
-            {
-                if (required)
-                {
-                    throw std::runtime_error(
-                        "simulate: duration-model-miss for COPY channel " +
-                        std::to_string(op.u.copy.src.node) + "->" +
-                        std::to_string(op.u.copy.dst.node));
-                }
-                return;
-            }
-        }
-    }
+    // An unmodeled task or channel is not a fault: the timing pass
+    // prices it at mean 0 with infinite rmse.
 
     // The owed origins must be timed too (execute exposure only: in
     // required mode every plan is simulated, so no skipped origin).
@@ -5015,7 +4936,6 @@ void engine_simulate_plan(RuntimeState &R, Plan const &plan,
     R.sim_model.task_node_rmse.clear();
     R.sim_model.channel_bytes_per_us.assign(R.inv->lane_count(), 0);
     R.sim_model.channel_rate_rmse.assign(R.inv->lane_count(), 0.0);
-    R.sim_model.copy_fallback = fallback;
     for (LaneId lane = 0; lane < R.inv->lane_count(); ++lane)
     {
         double rate = 0.0;
@@ -5038,17 +4958,9 @@ void engine_simulate_plan(RuntimeState &R, Plan const &plan,
         double d = 0.0;
         if (!duration_of(op.u.tile_op.task, op.u.tile_op.node, d))
         {
-            // The completeness pass saw an entry, but the Profile is
-            // editable and may have changed since. Never store a zero
-            // duration for a missing entry.
-            if (required)
-            {
-                throw std::runtime_error(
-                    "simulate: duration-model-miss for TILE_OP task " +
-                    std::to_string(op.u.tile_op.task) + " on node " +
-                    std::to_string(op.u.tile_op.node));
-            }
-            return;
+            // Unmodeled: leave the entry absent; timing prices it at
+            // mean 0 with infinite rmse.
+            continue;
         }
         R.sim_model.task_node[(
             static_cast<std::uint64_t>(op.u.tile_op.task) << 8) |

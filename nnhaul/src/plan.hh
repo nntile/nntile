@@ -314,9 +314,8 @@ struct Census
 // ordered pair, one COPY = occupied span / R(A,B) with a tile
 // table, else chunk_class_bytes() / R(A,B); LINK and UNLINK
 // are exactly zero, compile-time — no entry, no lookup. A lookup that
-// misses is duration-model-miss (simulate's census, never
-// serviced); the timing pass checks carries()/carries_channel() first
-// and the throwing lookup is the belt. Check and execute never read
+// misses is expected mean 0 with infinite rmse; the timing pass checks
+// carries()/carries_channel() first. Check and execute never read
 // the model.
 struct DurationModel
 {
@@ -329,7 +328,6 @@ struct DurationModel
     std::vector<double> channel_rate_rmse;
     // R(A,B) per channel lane and its rmse, dense by LaneId; a slot of
     // zero is not an entry.
-    double copy_fallback = 0.0;
 
     bool carries(TaskId t, NodeId n) const;
     bool carries_channel(LaneId chan) const;

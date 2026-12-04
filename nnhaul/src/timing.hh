@@ -15,9 +15,8 @@
  * makespans, the run makespan, the swimlane frames) travel BESIDE the
  * plan, never plan fields and never inputs: no function here writes
  * into a Plan, and no planning or execution function may consume what
- * this file returns. A duration-model lookup that misses aborts the
- * pass loudly with a std::runtime_error naming duration-model-miss,
- * never serviced.
+ * this file returns. A duration-model lookup that misses has expected
+ * mean 0 and infinite rmse; it is not an error.
  *
  * The owed-sets seam (pinned for src/dependency.hh, a sibling piece):
  * this pass consumes the SAME folded owed set the executor issues, as a

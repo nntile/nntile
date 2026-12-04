@@ -75,10 +75,9 @@ std::string ref_decode(OpRef r)
 
 // The modeled duration of one lane-carrying op, in microseconds:
 // D(task, node) for a TILE_OP, occupied span / R for a COPY over its
-// channel lane (chunk_class / R when no tile table is supplied).
-// Completeness is checked up front: carries() first, then a
-// duration-model-miss — the model's own throwing lookup is the belt
-// (plan.cc), never the serviced path.
+// channel lane (chunk_class / R when no tile table is supplied). An
+// unmodeled task or channel has expected mean 0 and infinite rmse; it
+// is not an error.
 double modeled_duration(PlanOp const &op, LaneId lane,
     NodeInventory const &inv, DurationModel const &model,
     std::uint64_t plan_seq, std::size_t position,
@@ -90,11 +89,7 @@ double modeled_duration(PlanOp const &op, LaneId lane,
         NodeId const n = op.u.tile_op.node;
         if (!model.carries(t, n))
         {
-            throw std::runtime_error(
-                "duration-model-miss: D(task " + std::to_string(t) +
-                ", node " + std::to_string(n) + ") at " +
-                where(plan_seq, position) + " - the duration model "
-                "carries no (task, node) entry");
+            return 0.0;
         }
         return model.d(t, n);
     }
@@ -107,14 +102,7 @@ double modeled_duration(PlanOp const &op, LaneId lane,
         : static_cast<double>(chunk_class_bytes());
     if (!model.carries_channel(lane))
     {
-        if (model.copy_fallback != 0.0)
-        {
-            return span * model.copy_fallback /
-                static_cast<double>(chunk_class_bytes());
-        }
-        throw std::runtime_error("duration-model-miss: rate of " +
-            inv.lane_name(lane) + " at " + where(plan_seq, position) +
-            " - the duration model carries no channel rate");
+        return 0.0;
     }
     double const rate = model.channel_bytes_per_us[lane];
     if (span == 0.0)
@@ -144,17 +132,18 @@ double modeled_duration_rmse(PlanOp const &op, LaneId lane,
         auto const it = model.task_node_rmse.find(
             (static_cast<std::uint64_t>(op.u.tile_op.task) << 8) |
             op.u.tile_op.node);
-        return it == model.task_node_rmse.end() ? 0.0 : it->second;
+        return it == model.task_node_rmse.end()
+            ? std::numeric_limits<double>::infinity() : it->second;
     }
     if (lane >= model.channel_rate_rmse.size())
     {
-        return 0.0;
+        return std::numeric_limits<double>::infinity();
     }
     double const rate = lane < model.channel_bytes_per_us.size()
         ? model.channel_bytes_per_us[lane] : 0.0;
     if (!(rate > 0.0))
     {
-        return 0.0;
+        return std::numeric_limits<double>::infinity();
     }
     return static_cast<double>(mean) *
         (model.channel_rate_rmse[lane] / rate);
@@ -567,6 +556,7 @@ double TimingPass::run_makespan_rmse() const
         }
     }
     double rmse = 0.0;
+    bool counted = false;
     for (std::size_t const l : at_max)
     {
         // A lane whose clock already folds another tied lane's source
@@ -588,8 +578,21 @@ double TimingPass::run_makespan_rmse() const
         }
         if (!superseded)
         {
+            counted = true;
             rmse = std::hypot(rmse,
                 l < lane_clock_rmse_.size() ? lane_clock_rmse_[l] : 0.0);
+        }
+    }
+    if (!counted && !at_max.empty())
+    {
+        // Mutually superseding zero-duration lanes: each already folds
+        // the others, so the maximum is the conservative single term.
+        for (std::size_t const l : at_max)
+        {
+            if (l < lane_clock_rmse_.size())
+            {
+                rmse = std::max(rmse, lane_clock_rmse_[l]);
+            }
         }
     }
     return rmse;

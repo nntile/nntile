@@ -44,9 +44,8 @@ single candidate plan through `nnhaul::simulate::PlanSimulator`
 (`nnhaul/docs/simulation.md`). Durations come from the editable global cost
 profile (filled by execution measurements and persisted at
 `NNHAUL_PROFILE_PATH`; `nnhaul::set_duration`
-and `set_channel_rate` write entries into it), or from the constant
-`torch_nntile.set_simulation_default(microseconds)` / `NNHAUL_SIM_DEFAULT`
-fallback when an entry is absent. Python exposes
+and `set_channel_rate` write entries into it). An unmodeled entry has
+mean 0 and infinite rmse; there is no fallback override. Python exposes
 `torch_nntile.profile_text/save_profile/load_profile/clear_profile`.
 
 There is no second backend. See

@@ -72,11 +72,6 @@ struct SimulationResult
 //! NNHAUL_SIMULATE=1). Must be called before the context is created.
 void set_simulation_mode(bool enabled);
 
-//! Fallback duration (MICROSECONDS, double) for unmodeled ops/channels
-//! in simulation. 0 clears the programmatic override;
-//! NNHAUL_SIM_DEFAULT still applies if set.
-void set_simulation_default(double microsec);
-
 //! Whether the next context init will simulate.
 bool simulation_requested();
 

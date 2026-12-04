@@ -39,8 +39,6 @@ namespace
 {
 
 std::atomic<bool> g_simulate_requested{false};
-std::atomic<double> g_sim_default{0.0};
-std::atomic<bool> g_sim_default_set{false};
 
 bool env_truthy(char const *name)
 {
@@ -77,40 +75,6 @@ void validate_chunk_env()
     }
 }
 
-//! NNHAUL_SIM_DEFAULT: the explicit fallback for an unmodeled
-//! (task, node) / channel, in MICROSECONDS. 0 means "no fallback" (the
-//! loud census).
-double sim_default()
-{
-    if (g_sim_default_set.load(std::memory_order_relaxed) &&
-        g_sim_default.load(std::memory_order_relaxed) != 0.0)
-    {
-        // A nonzero explicit value wins; 0 clears the override so the
-        // documented NNHAUL_SIM_DEFAULT environment value can apply.
-        return g_sim_default.load(std::memory_order_relaxed);
-    }
-    char const *e = std::getenv("NNHAUL_SIM_DEFAULT");
-    if (e == nullptr || *e == '\0')
-    {
-        return 0.0;
-    }
-    char *end = nullptr;
-    errno = 0;
-    double const v = std::strtod(e, &end);
-    if (end == e || *end != '\0' || errno == ERANGE ||
-        !std::isfinite(v) || v < 0.0)
-    {
-        throw Error("NNHAUL_SIM_DEFAULT must be a finite non-negative "
-                    "number of microseconds");
-    }
-    constexpr double kMaxMicrosec = 1.0e12;
-    if (v > kMaxMicrosec)
-    {
-        throw Error("NNHAUL_SIM_DEFAULT is above the supported ceiling "
-                    "(1e12 microseconds)");
-    }
-    return v;
-}
 
 //! Parse NNHAUL_SIM_PEERS: absent or "all" = every directed device
 //! pair; "none" = no device-device pair; otherwise "a>b,c>d".
@@ -224,11 +188,6 @@ std::vector<std::uint8_t> engine_sim_peer_matrix(int ncuda)
     return sim_peer_matrix(static_cast<std::size_t>(ncuda));
 }
 
-double engine_sim_default_value()
-{
-    return sim_default();
-}
-
 bool simulation_mode_requested()
 {
     return g_simulate_requested.load(std::memory_order_relaxed) ||
@@ -241,7 +200,6 @@ void engine_init_simulated(int ncuda,
     std::size_t cuda_cap_bytes_each)
 {
     RuntimeState &R = *rt;
-    (void)sim_default(); // loud on a malformed NNHAUL_SIM_DEFAULT
     warn_retired_knobs();
     R.generation = g_runtime_generation.fetch_add(
         1, std::memory_order_relaxed) + 1;
@@ -363,70 +321,20 @@ void engine_init_simulated(int ncuda,
 void engine_validate_sim_model(RuntimeState &R, Plan const &plan,
     CheckInput const &checked)
 {
+    (void) checked;
+    // An unmodeled task or channel is priced at mean 0 with infinite
+    // rmse; only an unregistered task symbol is a structural fault.
     for (std::size_t p = 0; p < plan.queue.size(); ++p)
     {
         PlanOp const &op = plan.queue[p];
-        std::string missing;
-        if (op.kind == PlanOpKind::TileOp)
-        {
-            if (R.task_codelet.find(op.u.tile_op.task) ==
+        if (op.kind == PlanOpKind::TileOp &&
+            R.task_codelet.find(op.u.tile_op.task) ==
                 R.task_codelet.end())
-            {
-                throw Error("simulate: TILE_OP at position " +
-                            std::to_string(p) +
-                            " names an unregistered task symbol");
-            }
-            double microsec = 0.0;
-            if (!engine_sim_task_cost(R, op.u.tile_op.task,
-                    op.u.tile_op.node, microsec))
-            {
-                missing = "TILE_OP task " +
-                    std::to_string(op.u.tile_op.task) + " on node " +
-                    std::to_string(op.u.tile_op.node);
-            }
-        }
-        else if (op.kind == PlanOpKind::Copy)
         {
-            LaneId const lane = R.inv->lane_of_chan(
-                op.u.copy.src.node, op.u.copy.dst.node);
-            double rate = 0.0;
-            if (!engine_sim_channel_rate(R, lane, rate))
-            {
-                missing = "COPY channel " +
-                    std::to_string(op.u.copy.src.node) + "->" +
-                    std::to_string(op.u.copy.dst.node);
-            }
+            throw Error("simulate: TILE_OP at position " +
+                        std::to_string(p) +
+                        " names an unregistered task symbol");
         }
-        if (missing.empty())
-        {
-            continue;
-        }
-
-        Census c;
-        c.fault = "duration-model-miss at position " + std::to_string(p) +
-            ": " + render_op(op);
-        c.op = op;
-        c.entry = plan.entry;
-        c.prefix.assign(plan.queue.begin(),
-            plan.queue.begin() + static_cast<std::ptrdiff_t>(p));
-        CheckInput ci = checked;
-        ci.plan = &plan;
-        ci.fold_limit = p;
-        CheckResult const pref = check(ci);
-        if (pref.pass)
-        {
-            c.fold = pref.fold;
-        }
-        else if (pref.census.has_value())
-        {
-            c.fold = pref.census->fold;
-        }
-        c.inputs = "plan_seq=" + std::to_string(plan.plan_seq) +
-            "\nmissing: " + missing + "\n";
-        std::string const msg = census_full_text(c);
-        std::fprintf(stderr, "nnhaul: %s\n", msg.c_str());
-        R.set_error(msg);
-        throw Error(msg);
     }
 }
 
@@ -789,7 +697,6 @@ try
     ::nnhaul::DurationModel internal;
     internal.channel_bytes_per_us.assign(inv.lane_count(), 0);
     internal.channel_rate_rmse.assign(inv.lane_count(), 0.0);
-    double const fallback = sim_default();
     for (PlanOp const &op : plan.queue)
     {
         if (op.kind == PlanOpKind::TileOp)
@@ -830,14 +737,6 @@ try
                 internal.task_node[k] = dm;
                 internal.task_node_rmse[k] = cost->rmse();
             }
-            else if (fallback != 0.0)
-            {
-                std::uint64_t const k =
-                    (static_cast<std::uint64_t>(op.u.tile_op.task) << 8) |
-                    op.u.tile_op.node;
-                internal.task_node[k] = fallback;
-                internal.task_node_rmse[k] = 0.0;
-            }
         }
     }
     for (LaneId lane = 0; lane < inv.lane_count(); ++lane)
@@ -851,7 +750,6 @@ try
         }
     }
 
-    internal.copy_fallback = fallback;
 
     TimingPass pass(inv, internal, &tiles);
     PlanTiming timings;
@@ -978,21 +876,6 @@ bool simulation_mode_pinned()
     return g_simulate_requested.load(std::memory_order_relaxed);
 }
 
-void set_simulation_default(double microsec)
-{
-    if (!std::isfinite(microsec) || microsec < 0.0)
-    {
-        throw Error("set_simulation_default must be a finite non-negative "
-                    "number of microseconds");
-    }
-    if (microsec > 1.0e12)
-    {
-        throw Error("set_simulation_default is above the supported "
-                    "ceiling (1e12 microseconds)");
-    }
-    g_sim_default.store(microsec, std::memory_order_relaxed);
-    g_sim_default_set.store(true, std::memory_order_relaxed);
-}
 
 bool is_simulated()
 {
@@ -1030,7 +913,6 @@ void init_simulated(int ncuda, std::vector<std::uint8_t> const &peer,
     }
     validate_chunk_env();
     (void)chunk_class();
-    (void)sim_default(); // loud on a malformed NNHAUL_SIM_DEFAULT
     rt = std::make_unique<RuntimeState>();
     try
     {

@@ -573,9 +573,6 @@ void engine_init_simulated(int ncuda,
 bool simulation_mode_requested();
 // The NNHAUL_SIM_PEERS matrix (empty = all), for the env-driven init path.
 std::vector<std::uint8_t> engine_sim_peer_matrix(int ncuda);
-// The effective simulation fallback duration (setter or env), 0 = none.
-double engine_sim_default_value();
-
 // The final join (every un-retired batch), the trace dump,
 // then resource release in reverse init order. Never throws.
 void engine_shutdown();
@@ -699,11 +696,8 @@ CudaLaunchFn engine_device_body(RuntimeState &R, NodeId node,
 LaunchResolver engine_host_resolver(RuntimeState &R);
 
 // The simulate exposure : at the JOIN, run the
-// timing pass over the batch's own folded owed sets when the model
-// carries entries for everything the plan names; keep the run makespan
-// for the hooks. A miss is not a fault here — the pass simply does not
-// advance (the duration-model-miss census belongs to an explicit
-// simulate, which the engine does not run unprompted).
+// timing pass over the batch's own folded owed sets. An unmodeled op
+// contributes mean 0 with infinite rmse; it is not a fault.
 void engine_simulate_plan(RuntimeState &R, Plan const &plan,
     PlanDerivation const &deriv, bool required = false,
     std::vector<OpRef> const *live_refs = nullptr);

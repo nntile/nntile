@@ -277,7 +277,7 @@ if(NNHAUL_BUILD_TESTS)
             # Profiling is on by default and persists to $HOME/.nnhaul;
             # tests must never load or overwrite a developer's profile,
             # and an inherited simulation switch must not change them.
-            ENVIRONMENT "NNHAUL_PROFILE_PATH=0;NNHAUL_SIMULATE=0;NNHAUL_SIM_DEFAULT=0;NNHAUL_SIM_PEERS=all")
+            ENVIRONMENT "NNHAUL_PROFILE_PATH=0;NNHAUL_SIMULATE=0;NNHAUL_SIM_PEERS=all")
     endfunction()
 
     # The unit suites over the engine's own types.

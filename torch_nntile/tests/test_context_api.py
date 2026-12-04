@@ -67,7 +67,6 @@ def test_simulate_mode_public_surface_in_child():
         assert env("NNHAUL_SIMULATE") == "1"
         torch_nntile.ensure_context()
         assert torch_nntile.is_simulated()
-        torch_nntile.set_simulation_default(10.0)
         r = torch_nntile.simulation_result()
         assert r["has_plans"] is False
         assert "lanes_touched" in r
@@ -186,7 +185,6 @@ def test_simulate_env_opt_in_and_products_in_child():
         torch_nntile.init_context()
         torch_nntile.ensure_context()
         assert torch_nntile.is_simulated()
-        torch_nntile.set_simulation_default(10.0)
         with torch.no_grad():
             lhs = torch.tensor([1.0, 2.0], dtype=torch.float32).to("nntile")
             rhs = torch.tensor([3.0, 4.0], dtype=torch.float32).to("nntile")
@@ -208,12 +206,11 @@ def test_simulate_env_opt_in_and_products_in_child():
         torch_nntile.load_profile(path)
         assert "# nnhaul profile" in torch_nntile.profile_text()
         os.remove(path)
-        torch_nntile.set_simulation_default(10.0)
         r = torch_nntile.simulation_result()
         assert r["has_plans"] is True
         assert r["trace"], r
-        assert r["run_makespan"] > 0
-        assert "run_makespan_rmse" in r
+        assert r["run_makespan"] == 0.0
+        assert r["run_makespan_rmse"] == float("inf")
         assert "rmse" in r["trace"][0]
         assert r["lanes_full"]
         torch_nntile.shutdown_context()
@@ -221,7 +218,6 @@ def test_simulate_env_opt_in_and_products_in_child():
     )
     env = subprocess_environ()
     env["NNHAUL_SIMULATE"] = "1"
-    env["NNHAUL_SIM_DEFAULT"] = "10"
     env["NNTILE_ENABLE_LOCAL_COMPILER"] = "1"
     proc = subprocess.run(
         [sys.executable, "-c", script],

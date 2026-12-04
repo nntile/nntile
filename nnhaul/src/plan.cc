@@ -11,8 +11,8 @@
  * packing, make_link/make_unlink/make_copy/make_tile_op — each setting
  * exactly its kind's fields — operator== for PlanOp and EntryBinding,
  * tile_chunk_count, the tile and executability tables
- *, DurationModel's carries/d/copy (a miss throws
- * duration-model-miss, never serviced), and lane_of_op
+ *, DurationModel's carries/d/copy (a miss is expected mean 0 with
+ * infinite rmse), and lane_of_op
  * . No planning, no execution, no device access.
  *
  * @version 2.0.0
@@ -294,9 +294,7 @@ double DurationModel::d(TaskId t, NodeId n) const
     auto it = task_node.find(task_node_key(t, n));
     if (it == task_node.end())
     {
-        // Simulate mode's census, never serviced ; the
-        // timing pass checks carries() first — this is the belt.
-        throw std::runtime_error("duration-model-miss");
+        return 0.0; // unmodeled: expected mean 0, infinite rmse
     }
     return it->second;
 }
@@ -305,9 +303,7 @@ double DurationModel::copy(LaneId chan) const
 {
     if (!carries_channel(chan))
     {
-        // As d: a channel lane the model does not carry (out of
-        // range, or a zero rate — no entry) is duration-model-miss.
-        throw std::runtime_error("duration-model-miss");
+        return 0.0; // unmodeled: expected mean 0, infinite rmse
     }
     double const rate = channel_bytes_per_us[static_cast<std::size_t>(chan)];
     if (!(rate > 0.0) || !std::isfinite(rate))

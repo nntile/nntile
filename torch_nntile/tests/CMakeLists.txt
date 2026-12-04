@@ -72,7 +72,6 @@ set(_torch_nntile_test_env
     "NNTILE_ENABLE_LOCAL_COMPILER=1"
     "NNHAUL_PROFILE_PATH=0"
     "NNHAUL_SIMULATE=0"
-    "NNHAUL_SIM_DEFAULT=0"
     "NNHAUL_SIM_PEERS=all"
 )
 if(_torch_nntile_ld_path)
