@@ -729,6 +729,55 @@ void test_derived_lane_provenance_across_plans()
     CHECK(std::abs(pass.run_makespan_rmse() - 16.0) < 1e-9);
 }
 
+void test_derived_chain_contributes_once()
+{
+    NodeInventory const inv = make_ii7_inventory();
+    DurationModel model = make_ii7_model();
+    model.task_node[key(kKernel, 0)] = 0;
+    model.task_node[key(kKernel, 1)] = 0;
+    model.task_node_rmse[key(kKernel, 0)] = 0.0;
+    model.task_node_rmse[key(kKernel, 1)] = 0.0;
+    double const r_peer = model.channel_bytes_per_us[3];
+    model.channel_rate_rmse.assign(9, 0.0);
+    model.channel_rate_rmse[3] = r_peer / 10.0;
+
+    Plan p;
+    p.plan_seq = 1;
+    p.queue.push_back(make_copy(1, 0, loc(0, 0), loc(1, 0)));
+    p.queue.push_back(make_tile_op(
+        kKernel, 0, {operand(1, 0, Access::Read, 1, 0)}));
+    p.queue.push_back(make_tile_op(
+        kKernel, 1, {operand(1, 0, Access::Read, 0, 0)}));
+    TimingPass pass(inv, model);
+    PlanTiming const t = pass.run_plan(p,
+        {{}, {make_op_ref(1, 0)}, {make_op_ref(1, 1)}});
+    CHECK(std::abs(t.local_makespan_rmse - 16.0) < 1e-9);
+    CHECK(std::abs(pass.run_makespan_rmse() - 16.0) < 1e-9);
+}
+
+void test_zero_mean_nonzero_rmse_is_independent()
+{
+    NodeInventory const inv = make_ii7_inventory();
+    DurationModel model = make_ii7_model();
+    model.task_node[key(kKernel, 0)] = 0;
+    model.task_node_rmse[key(kKernel, 0)] = 5.0;
+    double const r_peer = model.channel_bytes_per_us[3];
+    model.channel_rate_rmse.assign(9, 0.0);
+    model.channel_rate_rmse[3] = r_peer / 10.0;
+
+    Plan p;
+    p.plan_seq = 1;
+    p.queue.push_back(make_copy(1, 0, loc(0, 0), loc(1, 0)));
+    p.queue.push_back(make_tile_op(
+        kKernel, 0, {operand(1, 0, Access::Read, 1, 0)}));
+    TimingPass pass(inv, model);
+    PlanTiming const t = pass.run_plan(p,
+        {{}, {make_op_ref(1, 0)}});
+    double const expected = std::hypot(16.0, 5.0);
+    CHECK(std::abs(t.local_makespan_rmse - expected) < 1e-9);
+    CHECK(std::abs(pass.run_makespan_rmse() - expected) < 1e-9);
+}
+
 void test_partial_span_fallback()
 {
     NodeInventory const inv = make_ii7_inventory();
@@ -764,6 +813,8 @@ int main()
     test_copy_is_exact_double_microseconds();
     test_derived_lane_rmse_reversed_order();
     test_derived_lane_provenance_across_plans();
+    test_derived_chain_contributes_once();
+    test_zero_mean_nonzero_rmse_is_independent();
     test_partial_span_fallback();
 
     if (g_checks_failed != 0)

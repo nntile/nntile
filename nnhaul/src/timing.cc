@@ -172,7 +172,12 @@ TimingPass::TimingPass(NodeInventory const &inv, DurationModel const &model,
     // union empty. The lane set is inventory truth, static for the run.
     lane_clock_.assign(inv.lane_count(), 0);
     lane_clock_rmse_.assign(inv.lane_count(), 0.0);
-    lane_derived_.assign(inv.lane_count(), false);
+    lane_source_.resize(inv.lane_count());
+    lane_supersedes_.resize(inv.lane_count());
+    for (std::size_t l = 0; l < lane_source_.size(); ++l)
+    {
+        lane_source_[l] = static_cast<LaneId>(l);
+    }
     touched_.assign(inv.lane_count(), false);
 }
 
@@ -243,10 +248,12 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         double start = lane_clock_[l];
         double start_rmse = lane_clock_rmse_[l];
         double const own_rmse = lane_clock_rmse_[l];
-        bool const own_derived = lane_derived_[l];
-        OpRef start_src = kNoRef;
-        bool start_strict_owed = false;
-        bool start_tied_owed = false;
+        LaneId const own_source = lane_source_[l];
+        std::vector<LaneId> sources;
+        if (own_rmse > 0.0 && own_source != kNoLane)
+        {
+            sources.push_back(own_source);
+        }
         if (p < owed_sets.size())
         {
             for (OpRef a : owed_sets[p])
@@ -268,27 +275,39 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
                     // contains its end and uncertainty.
                     continue;
                 }
+                LaneId asrc = kNoLane;
+                auto const sit = owed_end_source_.find(a);
+                if (sit != owed_end_source_.end())
+                {
+                    asrc = sit->second;
+                }
+                auto const rit = owed_end_rmse_.find(a);
+                double const armse = rit == owed_end_rmse_.end()
+                    ? 0.0 : rit->second;
                 if (it->second > start &&
                     !almost_equal(it->second, start))
                 {
                     start = it->second;
-                    start_strict_owed = true;
-                    start_src = a;
-                    auto const rit = owed_end_rmse_.find(a);
-                    start_rmse = rit == owed_end_rmse_.end()
-                        ? 0.0 : rit->second;
+                    start_rmse = armse;
+                    sources.clear();
+                    if (asrc != kNoLane)
+                    {
+                        sources.push_back(asrc);
+                    }
                 }
                 else if (almost_equal(it->second, start))
                 {
-                    start_tied_owed = true;
-                    auto const rit = owed_end_rmse_.find(a);
-                    if (rit != owed_end_rmse_.end() && !own_derived)
+                    // Same source is the same correlated event: do not
+                    // add it twice. A different source is independent.
+                    if (asrc == kNoLane ||
+                        std::find(sources.begin(), sources.end(), asrc) ==
+                            sources.end())
                     {
-                        // A distinct lane's tie: independent by
-                        // assumption (conservative). A lane already
-                        // derived from this same end must not add it
-                        // again.
-                        start_rmse = std::hypot(start_rmse, rit->second);
+                        start_rmse = std::hypot(start_rmse, armse);
+                        if (asrc != kNoLane)
+                        {
+                            sources.push_back(asrc);
+                        }
                     }
                 }
             }
@@ -306,31 +325,38 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
                 where(plan.plan_seq, p));
         }
         double const end_rmse = std::hypot(start_rmse, d_rmse);
-        // A zero-duration op is purely inherited when its start binds an
-        // owed end strictly above the own clock, ties it with no own
-        // uncertainty, or leaves an already-derived lane clock unchanged.
-        bool derived = false;
-        if (d == 0.0)
+        // The ultimate independent source of this end. An op with its
+        // own duration uncertainty is its own source. A zero-duration,
+        // zero-rmse op inherits: one source stays that source, several
+        // independent sources are represented by their own lanes.
+        LaneId source = kNoLane;
+        if (d > 0.0 || d_rmse > 0.0)
         {
-            if (start_strict_owed)
-            {
-                derived = true;
-            }
-            else if (start_tied_owed)
-            {
-                derived = own_derived || own_rmse == 0.0;
-            }
-            else
-            {
-                derived = own_derived;
-            }
+            source = l;
+        }
+        else if (sources.empty())
+        {
+            source = own_source;
+        }
+        else if (sources.size() == 1)
+        {
+            source = sources.front();
         }
         lane_clock_[l] = end;
         lane_clock_rmse_[l] = end_rmse;
-        lane_derived_[l] = derived;
+        lane_source_[l] = source;
+        if (source == l)
+        {
+            lane_supersedes_[l] = sources;
+        }
+        else
+        {
+            lane_supersedes_[l].clear();
+        }
         owed_end_[make_op_ref(plan.plan_seq, p)] = end;
         owed_end_rmse_[make_op_ref(plan.plan_seq, p)] = end_rmse;
         owed_end_lane_[make_op_ref(plan.plan_seq, p)] = l;
+        owed_end_source_[make_op_ref(plan.plan_seq, p)] = source;
         touched_[l] = true;
 
         SimTraceRecord const rec{p, op.kind, l, start, end, d_rmse};
@@ -344,26 +370,26 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
                                          // over this plan's OWN ops
             out.local_makespan_rmse = end_rmse;
             local_max_terms.clear();
-            local_max_terms[l] = end_rmse;
+            if (source != kNoLane)
+            {
+                local_max_terms[source] = end_rmse;
+            }
             have_local_max = true;
         }
         else if (almost_equal(end, out.local_makespan))
         {
-            // A zero-duration op whose start binds an owed end timed in
-            // THIS plan adds no new end information: that source lane
-            // already contributes its uncertainty here.
-            bool causal_dup = false;
-            if (derived && start_strict_owed && start_src != kNoRef &&
-                (start_src >> 32) == plan.plan_seq)
+            if (source != kNoLane)
             {
-                auto const slit = owed_end_lane_.find(start_src);
-                causal_dup = slit != owed_end_lane_.end() &&
-                    slit->second != l &&
-                    local_max_terms.count(slit->second) != 0;
-            }
-            if (!causal_dup)
-            {
-                local_max_terms[l] = end_rmse;
+                if (source == l)
+                {
+                    // This end already folds its start sources in; drop
+                    // their separate terms so they are not added twice.
+                    for (LaneId s : sources)
+                    {
+                        local_max_terms.erase(s);
+                    }
+                }
+                local_max_terms[source] = end_rmse;
                 double combined = 0.0;
                 for (auto const &kv : local_max_terms)
                 {
@@ -432,37 +458,53 @@ double TimingPass::run_makespan() const
 double TimingPass::run_makespan_rmse() const
 {
     double best = 0.0;
-    double rmse = 0.0;
     bool have = false;
+    std::vector<std::size_t> at_max;
     for (std::size_t l = 0; l < lane_clock_.size(); ++l)
     {
-        if (lane_derived_[l])
+        if (lane_source_[l] != static_cast<LaneId>(l))
         {
-            // A derived lane mirrors a non-derived source at the same
+            // An inherited clock mirrors its source lane at the same
             // clock; counting it would add the source term twice.
             continue;
         }
-        double const lr = l < lane_clock_rmse_.size()
-            ? lane_clock_rmse_[l] : 0.0;
         if (!have ||
             (lane_clock_[l] > best &&
              !almost_equal(lane_clock_[l], best)))
         {
             best = lane_clock_[l];
-            rmse = lr;
+            at_max.assign(1, l);
             have = true;
         }
         else if (almost_equal(lane_clock_[l], best))
         {
-            // A lane whose clock is an inherited zero-duration end adds
-            // no new uncertainty; the source lane's term already has it.
-            if (!lane_derived_[l])
+            at_max.push_back(l);
+        }
+    }
+    double rmse = 0.0;
+    for (std::size_t const l : at_max)
+    {
+        // A lane whose clock already folds another tied lane's source
+        // supersedes that lane; counting both would add it twice.
+        bool superseded = false;
+        for (std::size_t const other : at_max)
+        {
+            if (other == l)
             {
-                // Distinct lanes: treated as independent, the
-                // conservative choice when shared upstream uncertainty
-                // is unknown.
-                rmse = std::hypot(rmse, lr);
+                continue;
             }
+            std::vector<LaneId> const &s = lane_supersedes_[other];
+            if (std::find(s.begin(), s.end(), static_cast<LaneId>(l)) !=
+                s.end())
+            {
+                superseded = true;
+                break;
+            }
+        }
+        if (!superseded)
+        {
+            rmse = std::hypot(rmse,
+                l < lane_clock_rmse_.size() ? lane_clock_rmse_[l] : 0.0);
         }
     }
     return rmse;
