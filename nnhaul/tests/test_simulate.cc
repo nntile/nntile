@@ -652,7 +652,7 @@ void test_profile_only_drives_simulation()
         CHECK(nnhaul::simulation_result().run_makespan_ns == 4);
     }
     nnhaul::shutdown();
-    unsetenv("NNHAUL_PROFILE");
+    setenv("NNHAUL_PROFILE", "0", 1);
     std::remove(path);
 }
 
@@ -674,7 +674,7 @@ void test_profile_collects_execution()
         nnhaul::wait();
     }
     nnhaul::shutdown();
-    unsetenv("NNHAUL_PROFILE");
+    setenv("NNHAUL_PROFILE", "0", 1);
     bool found = false;
     bool timed = false;
     for (std::string const &key : nnhaul::profile_task_keys())
@@ -685,6 +685,19 @@ void test_profile_collects_execution()
     }
     CHECK(found);
     CHECK(timed); // the host lane's body timing produced durations
+}
+
+void test_profile_default_path()
+{
+    unsetenv("NNHAUL_PROFILE");
+    setenv("HOME", "/tmp/nnhaul-home", 1);
+    CHECK(nnhaul::profile_enabled());
+    CHECK(nnhaul::profile_path() == "/tmp/nnhaul-home/.nnhaul");
+    setenv("NNHAUL_PROFILE", "/tmp/custom.prof", 1);
+    CHECK(nnhaul::profile_enabled());
+    CHECK(nnhaul::profile_path() == "/tmp/custom.prof");
+    setenv("NNHAUL_PROFILE", "0", 1);
+    CHECK(!nnhaul::profile_enabled());
 }
 
 void test_profile_editing_and_strict_load()
@@ -909,7 +922,7 @@ void test_env_profile_malformed_and_untouched_save()
         threw = true;
     }
     CHECK(threw);
-    unsetenv("NNHAUL_PROFILE");
+    setenv("NNHAUL_PROFILE", "0", 1);
     std::remove(bad);
 
     // A missing env path is an empty profile, and an untouched simulate
@@ -923,7 +936,7 @@ void test_env_profile_malformed_and_untouched_save()
     nnhaul::init_simulated(1, {}, 0, 0);
     CHECK(prof.task_count() == 0); // missing path starts empty
     nnhaul::shutdown();
-    unsetenv("NNHAUL_PROFILE");
+    setenv("NNHAUL_PROFILE", "0", 1);
     CHECK(!std::ifstream(missing).good());
 
     // An edit during simulation is saved at shutdown.
@@ -938,7 +951,7 @@ void test_env_profile_malformed_and_untouched_save()
     nnhaul::init_simulated(1, {}, 0, 0);
     nnhaul::set_profile_task("task=9@node=0", 11);
     nnhaul::shutdown();
-    unsetenv("NNHAUL_PROFILE");
+    setenv("NNHAUL_PROFILE", "0", 1);
     CHECK(nnhaul::Profile::global().task("task=9@node=0").has_value());
     {
         std::ifstream in(path);
@@ -974,6 +987,8 @@ void test_plan_simulator_exact_key_wins()
 
 int main()
 {
+    // Tests opt into profiling explicitly; never read/write $HOME/.nnhaul.
+    setenv("NNHAUL_PROFILE", "0", 1);
     test_invalid_simulation_env();
     test_whole_run_host_tasks();
     test_env_init_simulation();
@@ -981,6 +996,7 @@ int main()
     test_profile_only_drives_simulation();
     test_profile_collects_execution();
     test_profile_editing_and_strict_load();
+    test_profile_default_path();
     test_env_profile_malformed_and_untouched_save();
     test_plan_simulator_exact_key_wins();
     test_plan_simulator();

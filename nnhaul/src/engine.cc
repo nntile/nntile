@@ -1910,14 +1910,13 @@ void engine_init(int ncpu, int ncuda, std::size_t cpu_cap_bytes,
         R.tracer->arm(*path);
     }
     {
-        char const *prof = std::getenv("NNHAUL_PROFILE");
-        if (prof != nullptr && *prof != '\0' && std::string(prof) != "0")
+        if (profile_enabled())
         {
             R.profile_collect = true;
             R.profile_pump_active = true;
-            if (std::string(prof) != "1")
+            R.profile_path = profile_path();
+            if (!R.profile_path.empty())
             {
-                R.profile_path = prof;
                 reload_profile_from_env();
             }
         }

@@ -136,6 +136,13 @@ class Profile
 void clear_profile();
 void save_profile(std::string const &path);
 void load_profile(std::string const &path);
+//! Profiling is on unless NNHAUL_PROFILE=0.
+bool profile_enabled();
+//! $HOME/.nnhaul by default; NNHAUL_PROFILE=<path> overrides it.
+//! Empty when HOME is unset and no explicit path is given.
+std::string profile_path();
+//! True when NNHAUL_PROFILE names an explicit file (not 0/1/default).
+bool profile_path_is_explicit();
 //! Load NNHAUL_PROFILE once, before the first PlanSimulator use, unless
 //! the user already edited/loaded/cleared the Profile.
 void load_profile_from_env_once();

@@ -44,6 +44,8 @@
 
 #include "plan_executor.hh"
 
+#include <nnhaul/profile.hh>
+
 #include <deque>
 
 namespace
@@ -133,10 +135,7 @@ PlanExecutor::PlanExecutor(NodeInventory const &inv,
     addr_(std::move(addr)),
     contig_(std::move(contig)),
     derivation_(inv),
-    profile_mode_([&] {
-        char const *e = std::getenv("NNHAUL_PROFILE");
-        return e != nullptr && *e != '\0' && std::string(e) != "0";
-    }()),
+    profile_mode_(profile_enabled()),
     registry_()
 {
     // The gate-diagnosis flag (NNHAUL_GATE_TRACE): the gate histogram.

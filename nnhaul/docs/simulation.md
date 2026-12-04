@@ -49,9 +49,12 @@ trace.
 Durations/rates come from the process-global `nnhaul::Profile`
 (`nnhaul/profile.hh`), not from a uniform assumption:
 
-- **Filled during execution:** set `NNHAUL_PROFILE=1` (collect) or
-  `NNHAUL_PROFILE=<path>` (load at init, collect, save at shutdown; a
-  simulate-only run saves only if the profile was edited after init).
+- **Filled during execution:** profiling is on by default and persists to
+  `$HOME/.nnhaul`; `NNHAUL_PROFILE=<path>` overrides the file and
+  `NNHAUL_PROFILE=0` disables collection. The configured file is loaded
+  at init, updated during execution, and saved at shutdown; a
+  simulate-only run saves only if the profile was edited. The file is
+  human-readable tab-separated text.
   Each CUDA stream has its own profiling consumer thread: the submission
   side records one `cudaEventDisableTiming` completion event after its
   task or COPY run, and the consumer blocks on each event and reads the

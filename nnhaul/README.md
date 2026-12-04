@@ -338,10 +338,11 @@ init or at first use (never a silent substitution).
   mode. `NNHAUL_SIM_PEERS` (`all` / `none` / `a>b,c>d`) selects the virtual
   peer matrix for that path; `NNHAUL_SIM_DEFAULT_NS` is the fallback
   interval for unmodeled ops/channels (see `docs/simulation.md`).
-- `NNHAUL_PROFILE` — `1` collects the execution cost profile; a path loads
-  that profile at init and saves it at shutdown (a simulate-only run saves
-  only if the user edited it). The profile is the simulator's only cost
-  source; `NNHAUL_SIM_DEFAULT_NS` is the explicit fallback.
+- `NNHAUL_PROFILE` — profiling is on by default and persists to
+  `$HOME/.nnhaul`; a path overrides that file, `0` disables collection.
+  The file is loaded at init and saved at shutdown (a simulate-only run
+  saves only if the user edited it). The profile is the simulator's only
+  cost source; `NNHAUL_SIM_DEFAULT_NS` is the explicit fallback.
 - `NNHAUL_WORKSPACE_MB` — the per-device GEMM gather/scatter
   workspace (default 1024), allocated at init outside the chunk
   pools.

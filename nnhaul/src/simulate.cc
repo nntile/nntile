@@ -271,12 +271,13 @@ void engine_init_simulated(int ncuda,
     }
 
     {
-        char const *prof = std::getenv("NNHAUL_PROFILE");
-        if (prof != nullptr && *prof != '\0' && std::string(prof) != "0" &&
-            std::string(prof) != "1")
+        if (profile_enabled())
         {
-            R.profile_path = prof;
-            reload_profile_from_env();
+            R.profile_path = profile_path();
+            if (!R.profile_path.empty())
+            {
+                reload_profile_from_env();
+            }
         }
     }
     R.profile_generation = Profile::global().generation();

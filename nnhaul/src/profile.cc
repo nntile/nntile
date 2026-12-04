@@ -561,20 +561,20 @@ namespace
 bool g_env_once_done = false;
 std::mutex g_env_mutex;
 
-char const *env_profile_path()
+char const *explicit_env_profile_path()
 {
     char const *path = std::getenv("NNHAUL_PROFILE");
     if (path == nullptr || *path == '\0' || std::string(path) == "0" ||
         std::string(path) == "1")
     {
-        return nullptr; // unset, disabled, or collect-only
+        return nullptr;
     }
     return path;
 }
 
-// Load (or clear for a missing file) the environment profile. Returns
+// Load (or clear for a missing file) the configured profile. Returns
 // false when an explicit user edit owns the Profile.
-bool env_profile_apply(char const *path)
+bool env_profile_apply(std::string const &path, bool warn_missing)
 {
     if (Profile::global().user_edited())
     {
@@ -583,9 +583,12 @@ bool env_profile_apply(char const *path)
     std::ifstream probe(path);
     if (!probe.good())
     {
-        std::fprintf(stderr,
-            "[nnhaul] NNHAUL_PROFILE=%s does not exist; "
-            "starting an empty profile\n", path);
+        if (warn_missing)
+        {
+            std::fprintf(stderr,
+                "[nnhaul] profile '%s' does not exist; "
+                "starting an empty profile\n", path.c_str());
+        }
         Profile::global().clear();
     }
     else
@@ -599,33 +602,64 @@ bool env_profile_apply(char const *path)
 }
 } // namespace
 
+bool profile_enabled()
+{
+    char const *path = std::getenv("NNHAUL_PROFILE");
+    return path == nullptr || *path == '\0' || std::string(path) != "0";
+}
+
+bool profile_path_is_explicit()
+{
+    return explicit_env_profile_path() != nullptr;
+}
+
+std::string profile_path()
+{
+    if (char const *path = explicit_env_profile_path())
+    {
+        return path;
+    }
+    char const *home = std::getenv("HOME");
+    if (home == nullptr || *home == '\0')
+    {
+        return {};
+    }
+    return std::string(home) + "/.nnhaul";
+}
+
 void load_profile_from_env_once()
 {
     std::lock_guard<std::mutex> lock(g_env_mutex);
-    if (g_env_once_done)
+    if (g_env_once_done || !profile_enabled())
     {
         return;
     }
-    char const *path = env_profile_path();
-    if (path == nullptr)
+    std::string const path = profile_path();
+    if (path.empty())
     {
-        return; // no default; do not consume the once opportunity
+        return;
     }
-    (void) env_profile_apply(path);
+    (void) env_profile_apply(path, profile_path_is_explicit());
     g_env_once_done = true;
 }
 
 void reload_profile_from_env()
 {
     std::lock_guard<std::mutex> lock(g_env_mutex);
-    if (char const *path = env_profile_path())
+    if (!profile_enabled())
     {
-        (void) env_profile_apply(path);
-        // An engine init already consumed the env default; a later
-        // PlanSimulator must not load it again (which would bump the
-        // generation and make simulate shutdown save an untouched file).
-        g_env_once_done = true;
+        return;
     }
+    std::string const path = profile_path();
+    if (path.empty())
+    {
+        return;
+    }
+    (void) env_profile_apply(path, profile_path_is_explicit());
+    // An engine init already consumed the env default; a later
+    // PlanSimulator must not load it again (which would bump the
+    // generation and make simulate shutdown save an untouched file).
+    g_env_once_done = true;
 }
 
 std::string profile_text()

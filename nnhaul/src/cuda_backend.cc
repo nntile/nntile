@@ -634,11 +634,8 @@ CudaLaneOps::CudaLaneOps(int ordinal, CudaEventPool &events)
     // The per-stream pump owns profiling; the trace keeps host-clock
     // stamps. The retired event-stamp chain stays disabled.
     {
-        char const *prof = std::getenv("NNHAUL_PROFILE");
-        bool const profile_on = prof != nullptr && *prof != '\0' &&
-            std::string(prof) != "0";
+        pump_enabled_ = profile_enabled();
         timing_stamps_ = false;
-        pump_enabled_ = profile_on;
     }
     // The engine's init made the contexts current;
     // this binding is idempotent and keeps the lane self-contained.
