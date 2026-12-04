@@ -55,10 +55,13 @@ struct Inventory
  * inventory configuration. A compiler trying N candidates keeps one
  * PlanSimulator per candidate (or resets between candidates).
  *
- * run() enforces the plan checker except two rows: task executability is
- * assumed for every node a candidate names, and the engine's per-launch
- * TILE_OP shape rule is assumed (emit exactly one full-operand TILE_OP per
- * submitted task occurrence). Capacity is max(pool_chunks, grow()); a soft limit
+ * run() enforces the plan-structure checker rows (entry bindings, chunk
+ * ranges, unknown tiles, LINK/COPY/TILE_OP legality, and TILE_OP
+ * correspondence). This surface has no submitted task sequence, so the
+ * task-sequence rows (task-invented/missing/order, per-launch
+ * completeness) are vacuous: run() synthesizes the sequence from the
+ * candidate's own TILE_OPs. Task executability is likewise assumed for
+ * every node a candidate names. Capacity is max(pool_chunks, grow()); a soft limit
  * tops a grown pool up to the limit, as the engine's growth event does.
  */
 class PlanSimulator : public planner::Sink

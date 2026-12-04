@@ -1016,7 +1016,8 @@ void run_plan(RuntimeState &R, Plan &plan,
     engine_note_batch(R, plan, R.executor->last_issue());
     try
     {
-        engine_simulate_plan(R, plan, R.executor->last_derivation());
+        engine_simulate_plan_ordered(R, plan,
+            R.executor->last_derivation());
     }
     catch (std::exception const &)
     {
@@ -3319,7 +3320,7 @@ std::uint64_t engine_join_oldest(RuntimeState &R)
     engine_note_batch(R, record.plan, R.executor->last_issue());
     try
     {
-        engine_simulate_plan(R, record.plan, record.deriv);
+        engine_simulate_plan_ordered(R, record.plan, record.deriv);
     }
     catch (std::exception const &)
     {
@@ -3370,6 +3371,24 @@ std::uint64_t engine_join_oldest(RuntimeState &R)
     return record.batch;
 }
 
+static void engine_drain_deferred_sim(RuntimeState &R)
+{
+    while (!R.deferred_sim.empty())
+    {
+        RuntimeState::DeferredSim d = std::move(R.deferred_sim.front());
+        R.deferred_sim.pop_front();
+        try
+        {
+            engine_simulate_plan(R, d.plan, d.deriv, d.required,
+                &d.deriv.live_refs);
+        }
+        catch (std::exception const &)
+        {
+            // Diagnostic-only; teardown must not fail on a model gap.
+        }
+    }
+}
+
 void engine_join_all(RuntimeState &R, bool force)
 {
     if (force)
@@ -3381,7 +3400,7 @@ void engine_join_all(RuntimeState &R, bool force)
             std::lock_guard<std::mutex> lock(R.mu);
             if (R.unretired.empty())
             {
-                return;
+                break;
             }
             RuntimeState::IssuedBatch &record = R.unretired.front();
             try
@@ -3426,6 +3445,7 @@ void engine_join_all(RuntimeState &R, bool force)
     {
         (void) engine_join_oldest(R);
     }
+    engine_drain_deferred_sim(R);
 }
 
 void engine_sync_close(RuntimeState &R)
@@ -4914,7 +4934,8 @@ bool engine_sim_channel_rate(RuntimeState &R, LaneId lane,
 }
 
 void engine_simulate_plan(RuntimeState &R, Plan const &plan,
-    PlanDerivation const &deriv, bool required)
+    PlanDerivation const &deriv, bool required,
+    std::vector<OpRef> const *live_refs)
 {
     std::uint64_t const fallback = engine_sim_default_ns_value();
     auto duration_of = [&](TaskId task, NodeId node,
@@ -5038,23 +5059,31 @@ void engine_simulate_plan(RuntimeState &R, Plan const &plan,
     PlanTiming const timing = R.sim_pass->run_plan(plan, deriv.owed_set);
 
     // The retire seam: every op a current fact of the dependency state
-    // names.
+    // names. In execute mode use the snapshot taken at derivation time:
+    // a pipelined successor may already have advanced the executor.
     std::vector<OpRef> live;
-    DependencyState const &dep = R.simulated_mode
-        ? R.sim_derivation->state()
-        : R.executor->dep_state();
-    for (OpRef r : dep.producer_)
+    if (live_refs != nullptr)
     {
-        if (r != kNoRef)
-        {
-            live.push_back(r);
-        }
+        live = *live_refs;
     }
-    for (OpRef r : dep.user_)
+    else
     {
-        if (r != kNoRef)
+        DependencyState const &dep = R.simulated_mode
+            ? R.sim_derivation->state()
+            : R.executor->dep_state();
+        for (OpRef r : dep.producer_)
         {
-            live.push_back(r);
+            if (r != kNoRef)
+            {
+                live.push_back(r);
+            }
+        }
+        for (OpRef r : dep.user_)
+        {
+            if (r != kNoRef)
+            {
+                live.push_back(r);
+            }
         }
     }
     R.sim_pass->retire(live);
@@ -5068,6 +5097,34 @@ void engine_simulate_plan(RuntimeState &R, Plan const &plan,
         R.sim_plans.push_back(PlanSim{plan.plan_seq,
             timing.local_makespan_ns, timing.local_makespan_rmse_ns,
             timing.records.size()});
+    }
+}
+
+void engine_simulate_plan_ordered(RuntimeState &R, Plan const &plan,
+    PlanDerivation const &deriv, bool required)
+{
+    auto const next_pending_seq = [&R]() {
+        return R.unretired.empty()
+            ? std::numeric_limits<std::uint64_t>::max()
+            : R.unretired.front().plan_seq;
+    };
+    if (plan.plan_seq > next_pending_seq())
+    {
+        R.deferred_sim.push_back({plan, deriv, required});
+        return;
+    }
+    engine_simulate_plan(R, plan, deriv, required, &deriv.live_refs);
+    while (!R.deferred_sim.empty())
+    {
+        RuntimeState::DeferredSim &front = R.deferred_sim.front();
+        if (front.plan.plan_seq >= next_pending_seq())
+        {
+            break;
+        }
+        RuntimeState::DeferredSim d = std::move(front);
+        R.deferred_sim.pop_front();
+        engine_simulate_plan(R, d.plan, d.deriv, d.required,
+            &d.deriv.live_refs);
     }
 }
 

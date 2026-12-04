@@ -456,6 +456,17 @@ struct RuntimeState
     };
     std::deque<IssuedBatch> unretired;
 
+    // Boundary plans issued while an older batch is still unretired:
+    // the diagnostic timing pass requires increasing plan_seq, so their
+    // simulation is deferred until the older batch joins.
+    struct DeferredSim
+    {
+        Plan plan;
+        PlanDerivation deriv;
+        bool required = false;
+    };
+    std::deque<DeferredSim> deferred_sim;
+
     planner::Planner *planner_plugin = nullptr; // nullptr = in-tree LRU
     std::unique_ptr<PlanTrace> tracer;
     std::unique_ptr<PlanExecutor> executor;
@@ -691,6 +702,13 @@ LaunchResolver engine_host_resolver(RuntimeState &R);
 // advance (the duration-model-miss census belongs to an explicit
 // simulate, which the engine does not run unprompted).
 void engine_simulate_plan(RuntimeState &R, Plan const &plan,
+    PlanDerivation const &deriv, bool required = false,
+    std::vector<OpRef> const *live_refs = nullptr);
+
+// In-order variant for execute mode: a boundary plan that arrives while
+// an older batch is still unretired is deferred until that batch joins,
+// so the timing pass always sees increasing plan sequences.
+void engine_simulate_plan_ordered(RuntimeState &R, Plan const &plan,
     PlanDerivation const &deriv, bool required = false);
 
 // The simulate-only model validation: every TILE_OP's (codelet, node)

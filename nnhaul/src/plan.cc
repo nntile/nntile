@@ -26,6 +26,7 @@
 
 #include <algorithm>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -308,8 +309,21 @@ std::uint64_t DurationModel::copy_ns(LaneId chan) const
         // range, or a zero rate — no entry) is duration-model-miss.
         throw std::runtime_error("duration-model-miss");
     }
-    return static_cast<std::uint64_t>(chunk_class_bytes()) /
-        channel_bytes_per_ns[static_cast<std::size_t>(chan)];
+    double const rate = channel_bytes_per_ns[static_cast<std::size_t>(chan)];
+    if (!(rate > 0.0) || !std::isfinite(rate))
+    {
+        throw std::runtime_error("duration-model-invalid: channel rate");
+    }
+    double const duration =
+        std::ceil(static_cast<double>(chunk_class_bytes()) / rate);
+    if (!std::isfinite(duration) ||
+        duration >= static_cast<double>(
+            std::numeric_limits<std::uint64_t>::max()))
+    {
+        throw std::runtime_error(
+            "simulate duration overflows the clock");
+    }
+    return static_cast<std::uint64_t>(duration);
 }
 
 // ---- the lane mapping  ----

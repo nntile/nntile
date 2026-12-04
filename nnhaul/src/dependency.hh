@@ -153,6 +153,10 @@ struct LateRecord
 // producer tails, destroying compute/copy overlap; see dependency.cc.)
 struct PlanDerivation
 {
+    // The dependency state's live refs immediately after this plan's
+    // derivation. A later plan may advance the executor state before
+    // this plan joins, so the simulation seam reads this snapshot.
+    std::vector<OpRef> live_refs;
     std::vector<std::vector<OpRef>> owed_set; // folded; empty for
                                               // LINK/UNLINK and for
                                               // dominated members

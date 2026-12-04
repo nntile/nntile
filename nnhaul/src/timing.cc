@@ -203,6 +203,7 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
 
     PlanTiming out;
     bool have_local_max = false;
+    LaneId local_max_lane = kNoLane;
     for (std::size_t p = 0; p < plan.queue.size(); ++p)
     {
         PlanOp const &op = plan.queue[p];
@@ -275,6 +276,8 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
                     auto const rit = owed_end_rmse_.find(a);
                     if (rit != owed_end_rmse_.end())
                     {
+                        // A distinct lane's tie: independent by
+                        // assumption (conservative).
                         start_rmse = std::hypot(start_rmse, rit->second);
                     }
                 }
@@ -308,12 +311,26 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
             out.local_makespan_ns = end; // the LOCAL makespan: the max
                                          // over this plan's OWN ops
             out.local_makespan_rmse_ns = end_rmse;
+            local_max_lane = l;
             have_local_max = true;
         }
         else if (end == out.local_makespan_ns)
         {
-            out.local_makespan_rmse_ns = std::hypot(
-                out.local_makespan_rmse_ns, end_rmse);
+            if (l == local_max_lane)
+            {
+                // The same lane's later op already carries the earlier
+                // end's uncertainty; combining would count it twice.
+                out.local_makespan_rmse_ns = std::max(
+                    out.local_makespan_rmse_ns, end_rmse);
+            }
+            else
+            {
+                // Distinct lanes are treated as independent (the
+                // available conservative choice; shared upstream
+                // uncertainty is not tracked).
+                out.local_makespan_rmse_ns = std::hypot(
+                    out.local_makespan_rmse_ns, end_rmse);
+            }
         }
     }
 
@@ -389,6 +406,8 @@ double TimingPass::run_makespan_rmse() const
         }
         else if (lane_clock_[l] == best)
         {
+            // Distinct lanes: treated as independent, the conservative
+            // choice when shared upstream uncertainty is unknown.
             rmse = std::hypot(rmse, lr);
         }
     }

@@ -135,6 +135,7 @@ def test_profile_stream_collects_real_task_durations():
     )
     fd, profile_path = tempfile.mkstemp(suffix=".profile")
     os.close(fd)
+    os.remove(profile_path)  # a missing path starts an empty profile
     try:
         env = subprocess_environ()
         env["NNHAUL_PROFILE_PATH"] = profile_path
@@ -148,7 +149,8 @@ def test_profile_stream_collects_real_task_durations():
         )
         assert proc.returncode == 0, proc.stdout + proc.stderr
     finally:
-        os.remove(profile_path)
+        if os.path.exists(profile_path):
+            os.remove(profile_path)
 
 
 def test_simulate_env_opt_in_and_products_in_child():

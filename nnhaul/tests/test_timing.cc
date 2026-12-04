@@ -31,10 +31,8 @@
  * R(g0,g1) = chunk_class_bytes() / 160 - these numbers hold at
  * ANY power-of-two class. Exactness: chunk_class_bytes() = 2^20 * m (m a
  * power of two), so R(host) = 2^10 * m divides exactly and one COPY is
- * exactly 1024; with R(peer) = floor(chunk_class_bytes() / 160), 160 * R
- * <= class < 161 * R holds for every power-of-two class (the deficit r
- * = (2^15 * m) mod 5 leaves 160 * R short of the class by 32r < 161 * R
- * exceeds it by more), so one peer COPY is exactly 160. The two
+ * exactly 1024; R(peer) = ceil(class / 160), so class / R(peer) lies in
+ * (159, 160] and the ceil COPY law gives exactly 160. The two
  * copy_ns() checks below pin the fixture's own arithmetic before any
  * fragment runs.
  *
@@ -51,6 +49,7 @@
 // here alone, same shape as check.hh's (and test_binding_table.cc's).
 #include "nnhaul/defs.h"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
@@ -135,7 +134,9 @@ std::uint64_t key(TaskId t, NodeId n)
 DurationModel make_ii7_model()
 {
     std::uint64_t const r_host = chunk_class_bytes() / 1024u;
-    std::uint64_t const r_peer = chunk_class_bytes() / 160u;
+    // Ceiling division: ceil(class / R) = 160 for the classes used here
+    // (class / R lies just below 160), matching the ceil COPY law.
+    std::uint64_t const r_peer = (chunk_class_bytes() + 159u) / 160u;
 
     DurationModel m;
     m.task_node_ns[key(kKernel, 0)] = 40;
@@ -595,6 +596,92 @@ void test_empty_plan()
     check_record(t2.records[0], 0, PlanOpKind::TileOp, 0, 0, 40);
 }
 
+void test_rmse_propagation()
+{
+    NodeInventory const inv = make_ii7_inventory();
+    DurationModel model = make_ii7_model();
+    std::uint64_t const r_peer = model.channel_bytes_per_ns[3];
+    model.task_node_rmse_ns[key(kKernel, 0)] = 3.0;
+    model.task_node_rmse_ns[key(kKernel, 1)] = 5.0;
+    model.task_node_rmse_ns[key(kHostOp, 2)] = 7.0;
+    model.channel_rate_rmse.assign(9, 0.0);
+    model.channel_rate_rmse[3] = static_cast<double>(r_peer) / 10.0;
+
+    TimingPass pass(inv, model);
+    PlanTiming const t = pass.run_plan(fragment_peer(1), owed_peer(1));
+    // Producer 40 +/- 3, COPY 160 +/- 16, consumer 40 +/- 5. The
+    // uncertainties compose as independent terms along the chain.
+    double const copy_rmse = std::hypot(3.0, 16.0);
+    double const end_rmse = std::hypot(copy_rmse, 5.0);
+    CHECK(t.records.size() == 3);
+    CHECK(t.records[0].rmse_ns == 3.0);
+    CHECK(std::abs(t.records[1].rmse_ns - 16.0) < 1e-9);
+    CHECK(std::abs(t.records[2].rmse_ns - 5.0) < 1e-9);
+    CHECK(std::abs(t.local_makespan_rmse_ns - end_rmse) < 1e-9);
+    CHECK(std::abs(pass.run_makespan_rmse() - end_rmse) < 1e-9);
+}
+
+void test_rmse_same_lane_tie_not_double_counted()
+{
+    NodeInventory const inv = make_ii7_inventory();
+    DurationModel model = make_ii7_model();
+    model.task_node_ns[key(kKernel, 0)] = 0; // two zero-duration ops
+    model.task_node_rmse_ns[key(kKernel, 0)] = 2.0;
+
+    Plan p;
+    p.plan_seq = 1;
+    p.queue.push_back(make_tile_op(
+        kKernel, 0, {operand(1, 0, Access::Write, 0, 0)}));
+    p.queue.push_back(make_tile_op(
+        kKernel, 0, {operand(2, 0, Access::Write, 0, 0)}));
+    TimingPass pass(inv, model);
+    PlanTiming const t = pass.run_plan(p, {{}, {}});
+    // The second op's end already carries both independent samples;
+    // the local max must not add the first op's term again. The trace
+    // record carries the op's own duration rmse.
+    double const both = std::hypot(2.0, 2.0);
+    CHECK(t.records[1].rmse_ns == 2.0);
+    CHECK(std::abs(t.local_makespan_rmse_ns - both) < 1e-9);
+}
+
+void test_rmse_cross_lane_tie_combines()
+{
+    NodeInventory const inv = make_ii7_inventory();
+    DurationModel model = make_ii7_model();
+    model.task_node_ns[key(kKernel, 0)] = 0;
+    model.task_node_ns[key(kKernel, 1)] = 0;
+    model.task_node_rmse_ns[key(kKernel, 0)] = 2.0;
+    model.task_node_rmse_ns[key(kKernel, 1)] = 2.0;
+
+    Plan p;
+    p.plan_seq = 1;
+    p.queue.push_back(make_tile_op(
+        kKernel, 0, {operand(1, 0, Access::Write, 0, 0)}));
+    p.queue.push_back(make_tile_op(
+        kKernel, 1, {operand(2, 0, Access::Write, 1, 0)}));
+    TimingPass pass(inv, model);
+    PlanTiming const t = pass.run_plan(p, {{}, {}});
+    CHECK(std::abs(t.local_makespan_rmse_ns -
+        std::hypot(2.0, 2.0)) < 1e-9);
+}
+
+void test_copy_ns_rounds_up_and_guards_overflow()
+{
+    DurationModel model;
+    model.channel_bytes_per_ns.assign(9, 0.0);
+    // Faster than one chunk class per tick: one tick, never zero.
+    model.channel_bytes_per_ns[3] =
+        static_cast<double>(chunk_class_bytes()) * 2.0;
+    CHECK(model.copy_ns(3) == 1);
+    // Fractional: ceil, not truncation. 1.5 B/tick takes 2*bytes/3
+    // ticks, which is never an integer for the power-of-two class.
+    model.channel_bytes_per_ns[3] = 1.5;
+    std::uint64_t const c = chunk_class_bytes();
+    CHECK(model.copy_ns(3) == (2 * c + 2) / 3);
+    model.channel_bytes_per_ns[3] = 1e-300;
+    CHECK(throws_loud([&] { (void) model.copy_ns(3); }, "overflows"));
+}
+
 } // namespace
 
 int main()
@@ -606,6 +693,10 @@ int main()
     test_simulate_run_and_swimlanes();
     test_zero_duration_touch();
     test_empty_plan();
+    test_rmse_propagation();
+    test_rmse_same_lane_tie_not_double_counted();
+    test_rmse_cross_lane_tie_combines();
+    test_copy_ns_rounds_up_and_guards_overflow();
 
     if (g_checks_failed != 0)
     {

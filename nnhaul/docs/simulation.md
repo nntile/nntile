@@ -199,12 +199,14 @@ p.set_task_key(task, "codelet=gemm;shapes=..."); // profile key (no args)
 nnhaul::SimulationResult r = p.run();  // runs check(), then timing
 ```
 
-`run()` runs the **same checker** the engine would (entry state, unknown
-tiles, chunk ranges, LINK/COPY/TILE_OP legality, TILE_OP correspondence)
-before deriving and timing, so an illegal candidate throws. Two rows are
-assumed rather than enforced: task executability for every named node (no
-codelet table exists) and the engine's one-full-operand-TILE_OP-per-task
-shape rule (emit exactly one per submitted occurrence). It builds a
+`run()` runs the plan-structure checker the engine would (entry state,
+unknown tiles, chunk ranges, LINK/COPY/TILE_OP legality, TILE_OP
+correspondence) before deriving and timing, so an illegal candidate
+throws. This surface has no submitted task sequence, so the
+task-sequence rows (task-invented/missing/order, per-launch
+completeness) are vacuous: `run()` synthesizes the sequence from the
+candidate's own TILE_OPs. Task executability is assumed for every named
+node (no codelet table exists). It builds a
 private `NodeInventory`/`Derivation`/`TimingPass`; it touches no global
 runtime and no device. A candidate whose ops name chunks above its capacity
 is rejected: the capacity is `max(pool_chunks, grow())`, and a soft limit
@@ -229,12 +231,12 @@ op are skipped; whole-run simulate prices that act at zero and continues.
 The lane-clock products follow the engine's timing pass; see
 `planner-api.md` for the plan vocabulary.
 
-- Plan selection and pricing can differ when a channel has no Profile
-  entry: the planner topology treats that channel as neutral (1 B/ns),
-  while the timing pass prices a COPY through `NNHAUL_SIM_DEFAULT_NS`.
-  With only the constant fallback configured, the chosen plan is
-  therefore selected under a different channel model than it is
-  reported with. Profile the channels (or provide channel entries) when
+- With no channel Profile entry the planner topology treats the channel
+  as neutral (1 B/ns). When `NNHAUL_SIM_DEFAULT_NS` is set, the engine
+  converts it to an equivalent full-chunk rate before planning, so the
+  chosen topology and the timing pass agree for full-chunk COPYs. The
+  two can still differ for partial spans when only the fallback is
+  configured. Profile the channels (or provide channel entries) when
   comparing candidate plans.
 - The Profile is the sole simulator cost source. `set_duration` and
   `set_channel_rate` write wildcard/channel Profile entries; they are

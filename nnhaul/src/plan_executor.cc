@@ -1619,6 +1619,26 @@ std::size_t PlanExecutor::issue(Plan const &plan)
     // wait (dependency.hh's note) — the runtime wait elision made
     // structural, the enqueued wait set bit-identical.
     slot.deriv = derivation_.run(plan, true);
+    // Snapshot the live refs now: a pipelined successor may advance the
+    // executor's state before this plan joins.
+    slot.deriv.live_refs.clear();
+    {
+        DependencyState const &st = derivation_.state();
+        for (OpRef r : st.producer_)
+        {
+            if (r != kNoRef)
+            {
+                slot.deriv.live_refs.push_back(r);
+            }
+        }
+        for (OpRef r : st.user_)
+        {
+            if (r != kNoRef)
+            {
+                slot.deriv.live_refs.push_back(r);
+            }
+        }
+    }
     last_derivation_ = slot.deriv;
     PlanDerivation &deriv = slot.deriv;
     std::uint64_t const ns_derive =
