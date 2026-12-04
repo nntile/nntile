@@ -710,7 +710,7 @@ void test_profile_editing_and_strict_load()
     auto &prof = nnhaul::Profile::global();
     prof.clear();
     // A single edited sample, then a measured rate; the public mean and
-    // rmse follow the StarPU statistics.
+    // rmse follow the running statistics.
     prof.set_channel("chan(0,1)", 3.25, 4);
     auto c = prof.channel("chan(0,1)");
     CHECK(c.has_value());

@@ -84,7 +84,7 @@ Durations/rates come from the process-global `nnhaul::Profile`
   `nnhaul::set_profile_channel(lane, bytes_per_tick)`,
   `nnhaul::clear_profile()`; torch exposes
   `profile_text/save_profile/load_profile/clear_profile`.
-  Each entry carries StarPU-style statistics: private sum, hypot and
+  Each entry carries running statistics: private sum, hypot and
   evaluation count; public mean and rmse. An empty entry has mean 0 and
   rmse infinity.
 - **Used first by both simulators:** exact task keys `base@node=<n>`

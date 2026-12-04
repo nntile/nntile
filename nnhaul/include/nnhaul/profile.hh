@@ -29,7 +29,7 @@
 namespace nnhaul
 {
 
-/*! One task cost entry: StarPU-style statistics over measured durations
+/*! One task cost entry: running statistics over measured durations
  * (ns). `sum`, `hypot` and `n_evals` are private accumulation state;
  * `mean` and `rmse` are the public values. An empty entry has mean 0 and
  * rmse infinity. */
