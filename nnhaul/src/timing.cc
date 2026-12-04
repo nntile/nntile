@@ -219,9 +219,24 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         if (existing != local_max_terms.end())
         {
             // The same lane's later end already includes the earlier
-            // one: replace, never add.
+            // one: replace, never add. It may also fold other terms.
             local_max_terms[key] = value;
             local_max_folded[key] = folded;
+            for (auto it = local_max_folded.begin();
+                 it != local_max_folded.end();)
+            {
+                if (it->first != key &&
+                    std::find(folded.begin(), folded.end(), it->first) !=
+                        folded.end())
+                {
+                    local_max_terms.erase(it->first);
+                    it = local_max_folded.erase(it);
+                }
+                else
+                {
+                    ++it;
+                }
+            }
             double combined = 0.0;
             for (auto const &kv : local_max_terms)
             {
