@@ -700,6 +700,35 @@ void test_derived_lane_rmse_reversed_order()
     CHECK(std::abs(pass.run_makespan_rmse() - 16.0) < 1e-9);
 }
 
+void test_derived_lane_provenance_across_plans()
+{
+    NodeInventory const inv = make_ii7_inventory();
+    DurationModel model = make_ii7_model();
+    model.task_node[key(kKernel, 0)] = 0;
+    model.task_node_rmse[key(kKernel, 0)] = 0.0;
+    double const r_peer = model.channel_bytes_per_us[3];
+    model.channel_rate_rmse.assign(9, 0.0);
+    model.channel_rate_rmse[3] = r_peer / 10.0;
+
+    TimingPass pass(inv, model);
+    Plan p1;
+    p1.plan_seq = 1;
+    p1.queue.push_back(make_copy(1, 0, loc(0, 0), loc(1, 0)));
+    p1.queue.push_back(make_tile_op(
+        kKernel, 0, {operand(1, 0, Access::Read, 1, 0)}));
+    (void) pass.run_plan(p1, {{}, {make_op_ref(1, 0)}});
+
+    // A later zero-duration pass-through on the derived lane must keep
+    // its provenance instead of being counted against the source lane.
+    Plan p2;
+    p2.plan_seq = 2;
+    p2.queue.push_back(make_tile_op(
+        kKernel, 0, {operand(1, 0, Access::Read, 1, 0)}));
+    PlanTiming const t2 = pass.run_plan(p2, {{}});
+    CHECK(std::abs(t2.local_makespan_rmse - 16.0) < 1e-9);
+    CHECK(std::abs(pass.run_makespan_rmse() - 16.0) < 1e-9);
+}
+
 void test_partial_span_fallback()
 {
     NodeInventory const inv = make_ii7_inventory();
@@ -734,6 +763,7 @@ int main()
     test_rmse_cross_lane_tie_combines();
     test_copy_is_exact_double_microseconds();
     test_derived_lane_rmse_reversed_order();
+    test_derived_lane_provenance_across_plans();
     test_partial_span_fallback();
 
     if (g_checks_failed != 0)

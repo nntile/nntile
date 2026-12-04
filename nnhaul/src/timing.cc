@@ -243,6 +243,8 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         double start = lane_clock_[l];
         double start_rmse = lane_clock_rmse_[l];
         double const own_rmse = lane_clock_rmse_[l];
+        bool const own_derived = lane_derived_[l];
+        OpRef start_src = kNoRef;
         bool start_strict_owed = false;
         bool start_tied_owed = false;
         if (p < owed_sets.size())
@@ -271,6 +273,7 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
                 {
                     start = it->second;
                     start_strict_owed = true;
+                    start_src = a;
                     auto const rit = owed_end_rmse_.find(a);
                     start_rmse = rit == owed_end_rmse_.end()
                         ? 0.0 : rit->second;
@@ -279,10 +282,12 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
                 {
                     start_tied_owed = true;
                     auto const rit = owed_end_rmse_.find(a);
-                    if (rit != owed_end_rmse_.end())
+                    if (rit != owed_end_rmse_.end() && !own_derived)
                     {
                         // A distinct lane's tie: independent by
-                        // assumption (conservative).
+                        // assumption (conservative). A lane already
+                        // derived from this same end must not add it
+                        // again.
                         start_rmse = std::hypot(start_rmse, rit->second);
                     }
                 }
@@ -302,11 +307,24 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         }
         double const end_rmse = std::hypot(start_rmse, d_rmse);
         // A zero-duration op is purely inherited when its start binds an
-        // owed end strictly above the own clock, or ties it with no own
-        // uncertainty. Otherwise it carries its own independent term.
-        bool const derived = d == 0.0 &&
-            (start_strict_owed ||
-             (start_tied_owed && own_rmse == 0.0));
+        // owed end strictly above the own clock, ties it with no own
+        // uncertainty, or leaves an already-derived lane clock unchanged.
+        bool derived = false;
+        if (d == 0.0)
+        {
+            if (start_strict_owed)
+            {
+                derived = true;
+            }
+            else if (start_tied_owed)
+            {
+                derived = own_derived || own_rmse == 0.0;
+            }
+            else
+            {
+                derived = own_derived;
+            }
+        }
         lane_clock_[l] = end;
         lane_clock_rmse_[l] = end_rmse;
         lane_derived_[l] = derived;
@@ -331,10 +349,18 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         }
         else if (almost_equal(end, out.local_makespan))
         {
-            // A zero-duration op whose start binds an owed end adds no
-            // new end information: its end_rmse already contains that
-            // upstream uncertainty.
-            bool const causal_dup = derived;
+            // A zero-duration op whose start binds an owed end timed in
+            // THIS plan adds no new end information: that source lane
+            // already contributes its uncertainty here.
+            bool causal_dup = false;
+            if (derived && start_strict_owed && start_src != kNoRef &&
+                (start_src >> 32) == plan.plan_seq)
+            {
+                auto const slit = owed_end_lane_.find(start_src);
+                causal_dup = slit != owed_end_lane_.end() &&
+                    slit->second != l &&
+                    local_max_terms.count(slit->second) != 0;
+            }
             if (!causal_dup)
             {
                 local_max_terms[l] = end_rmse;

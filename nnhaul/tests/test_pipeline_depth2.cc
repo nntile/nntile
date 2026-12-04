@@ -203,7 +203,7 @@ int main()
         } // release publishes a boundary plan behind it
         (void) nnhaul::join_predecessor();
         nnhaul::wait();
-        CHECK(nnhaul::manager_stats().deferred_sims > sims_before);
+        CHECK(nnhaul::manager_stats().deferred_sims == sims_before + 2);
     }
 
     // ---- the loud third-batch abort (the last phase: it poisons the
