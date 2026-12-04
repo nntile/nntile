@@ -42,7 +42,7 @@ built, checked, derived and timed, but nothing is issued. Read the estimate
 and swimlanes with `torch_nntile.simulation_result()`. Compilers can price a
 single candidate plan through `nnhaul::simulate::PlanSimulator`
 (`nnhaul/docs/simulation.md`). Durations come from the editable global cost
-profile (filled by `NNHAUL_PROFILE` during execution; `nnhaul::set_duration`
+profile (filled by `NNHAUL_PROFILE_PATH` during execution; `nnhaul::set_duration`
 and `set_channel_rate` write entries into it), or from the constant
 `torch_nntile.set_simulation_default_ns(ns)` / `NNHAUL_SIM_DEFAULT_NS`
 fallback when an entry is absent. Python exposes

@@ -485,7 +485,7 @@ struct RuntimeState
     std::vector<PlanSim> sim_plans;   // per-plan makespan + trace counts
     bool simulation_faulted = false;  // a post-validation simulate census
     // ---- cost profile ----
-    bool profile_collect = false;     // NNHAUL_PROFILE enabled collection
+    bool profile_collect = false;     // NNHAUL_PROFILE_PATH enabled collection
     bool profile_pump_active = false; // the per-stream pumps publish directly
     std::string profile_path;         // env path: load at init, save at end
     std::uint64_t profile_generation = 0; // simulate: save only if changed

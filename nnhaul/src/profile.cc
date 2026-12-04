@@ -561,9 +561,19 @@ namespace
 bool g_env_once_done = false;
 std::mutex g_env_mutex;
 
+char const *profile_env_value()
+{
+    char const *path = std::getenv("NNHAUL_PROFILE_PATH");
+    if (path != nullptr)
+    {
+        return path;
+    }
+    return std::getenv("NNHAUL_PROFILE"); // deprecated alias
+}
+
 char const *explicit_env_profile_path()
 {
-    char const *path = std::getenv("NNHAUL_PROFILE");
+    char const *path = profile_env_value();
     if (path == nullptr || *path == '\0' || std::string(path) == "0" ||
         std::string(path) == "1")
     {
@@ -604,7 +614,7 @@ bool env_profile_apply(std::string const &path, bool warn_missing)
 
 bool profile_enabled()
 {
-    char const *path = std::getenv("NNHAUL_PROFILE");
+    char const *path = profile_env_value();
     return path == nullptr || *path == '\0' || std::string(path) != "0";
 }
 

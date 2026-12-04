@@ -74,7 +74,7 @@ class ChannelCost
  * executor-measured exact key wins over the wildcard. Channel keys are the inventory's lane names
  * (`chan(a,b)`).
  *
- * Collection is enabled by NNHAUL_PROFILE (any non-empty value except
+ * Collection is enabled by NNHAUL_PROFILE_PATH (any non-empty value except
  * "0"); when it
  * names a path the profile is loaded at init and saved at shutdown (a
  * simulate-only run saves only if the user changed it).
@@ -107,7 +107,7 @@ class Profile
     std::size_t task_count() const;
     std::size_t channel_count() const;
     //! Monotone revision, bumped by every mutation/load. Simulate-only
-    //! shutdown saves NNHAUL_PROFILE only if this changed after init.
+    //! shutdown saves NNHAUL_PROFILE_PATH only if this changed after init.
     std::uint64_t generation() const;
     //! True after an explicit user edit/load/clear. The environment
     //! loader never overwrites an explicitly edited profile.
@@ -115,7 +115,7 @@ class Profile
     //! Mark the just-finished load as the environment default.
     void mark_env_loaded();
     //! Release explicit ownership at the end of a runtime, so a later
-    //! init can load NNHAUL_PROFILE again (edits before the new init
+    //! init can load NNHAUL_PROFILE_PATH again (edits before the new init
     //! set the flag anew and still win).
     void release_user_edit();
     //! Enumerate keys (for a compiler mapping its TaskIds to profile
@@ -136,17 +136,17 @@ class Profile
 void clear_profile();
 void save_profile(std::string const &path);
 void load_profile(std::string const &path);
-//! Profiling is on unless NNHAUL_PROFILE=0.
+//! Profiling is on unless NNHAUL_PROFILE_PATH=0.
 bool profile_enabled();
-//! $HOME/.nnhaul by default; NNHAUL_PROFILE=<path> overrides it.
+//! $HOME/.nnhaul by default; NNHAUL_PROFILE_PATH=<path> overrides it.
 //! Empty when HOME is unset and no explicit path is given.
 std::string profile_path();
-//! True when NNHAUL_PROFILE names an explicit file (not 0/1/default).
+//! True when NNHAUL_PROFILE_PATH names an explicit file (not 0/1/default).
 bool profile_path_is_explicit();
-//! Load NNHAUL_PROFILE once, before the first PlanSimulator use, unless
+//! Load NNHAUL_PROFILE_PATH once, before the first PlanSimulator use, unless
 //! the user already edited/loaded/cleared the Profile.
 void load_profile_from_env_once();
-//! (Re)load NNHAUL_PROFILE at an engine init, unless the user edited
+//! (Re)load NNHAUL_PROFILE_PATH at an engine init, unless the user edited
 //! the Profile; a second runtime re-reads the file.
 void reload_profile_from_env();
 /*! The editable text form of the global profile. */

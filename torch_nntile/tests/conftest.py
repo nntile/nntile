@@ -78,7 +78,7 @@ def subprocess_environ(**extra: str) -> dict[str, str]:
     env.pop("NNHAUL_CHUNK_SIZE_MB", None)
     # Children opt into profiling explicitly; otherwise keep tests from
     # reading/writing the user's $HOME/.nnhaul.
-    env["NNHAUL_PROFILE"] = "0"
+    env["NNHAUL_PROFILE_PATH"] = "0"
     # A child context shares the GPU with this pytest process; give it a
     # fixed cap so auto-sizing cannot compute zero from the free memory
     # the parent context holds.

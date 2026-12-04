@@ -132,7 +132,7 @@ def test_profile_stream_collects_real_task_durations():
         """
     )
     env = subprocess_environ()
-    env["NNHAUL_PROFILE"] = "1"
+    env["NNHAUL_PROFILE_PATH"] = "1"
     env["NNTILE_ENABLE_LOCAL_COMPILER"] = "1"
     proc = subprocess.run(
         [sys.executable, "-c", script],

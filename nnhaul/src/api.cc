@@ -980,7 +980,7 @@ void shutdown()
     // to the next init if the environment sets it.
     clear_simulation_request();
     // The explicit-edit latch is runtime-scoped: a later init may honor
-    // NNHAUL_PROFILE again. Edits made after this point set it anew.
+    // NNHAUL_PROFILE_PATH again. Edits made after this point set it anew.
     Profile::global().release_user_edit();
 }
 
