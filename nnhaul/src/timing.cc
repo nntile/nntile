@@ -24,6 +24,7 @@
 
 #include "timing.hh"
 
+#include <algorithm>
 #include <stdexcept>
 #include <cmath>
 #include <cstdio>
