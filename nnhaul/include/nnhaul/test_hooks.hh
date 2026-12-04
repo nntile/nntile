@@ -64,6 +64,9 @@ struct Stats
      * set (execution and transfer lanes alike). */
     std::vector<std::uint64_t> lane_busy_ns;
     std::uint64_t cross_node_copies = 0; //!< CopyRecords logged so far.
+    /*! True in simulate-only mode: the pool facts are the virtual
+     * inventory and free_blocks is the predicted exit's residency. */
+    bool simulated = false;
 };
 
 /*! The plan engine's counter snapshot (zeros before init): the four
@@ -88,6 +91,11 @@ struct ManagerStats
      * any plan): local makespans measure plans, this measures the
      * run. */
     std::uint64_t simulate_makespan_ns = 0;
+    /*! True in simulate-only mode. The kind counters above then count
+     * the plan's ops (simulated), not issued ones. */
+    bool simulated = false;
+    /*! Queue ops of every simulated plan (LINK/UNLINK included). */
+    std::uint64_t plan_ops_simulated = 0;
 };
 
 /*! Lifecycle phase of a submitted task. */

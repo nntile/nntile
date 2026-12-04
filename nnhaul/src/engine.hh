@@ -104,6 +104,7 @@ inline bool boundary_breakdown_on()
 // error. Public (the env-robustness test's surface); cuda_backend.cc
 // carries its own internal copy for the arena chain.
 std::size_t limit_cuda_mem_bytes();
+std::size_t prealloc_mib(char const *knob_name);
 
 // The cuBLAS workspace size (NNHAUL_CUBLAS_WORKSPACE_MB, cached once
 // per process; a parse failure or an out-of-range value clamps to the
@@ -302,6 +303,8 @@ struct AcquireRun
 
 struct RuntimeState
 {
+    RuntimeState() = default;
+    ~RuntimeState();
     // One engine lock: everything but the submitter-side chain runs
     // under it, on the host thread (the host lane's worker serves
     // launches asynchronously but touches only its FIFO and the
@@ -457,13 +460,11 @@ struct RuntimeState
     std::unique_ptr<PlanTrace> tracer;
     std::unique_ptr<PlanExecutor> executor;
 
-    // The duration model's loading surface : entries key
-    // by CODELET identity and node (set_duration names a codelet, not
-    // an instance); the simulate pass consumes an instance-keyed view
-    // built per plan. Read-only once the first plan closes.
-    std::unordered_map<std::uint64_t, std::uint64_t> duration_by_codelet;
-    std::vector<std::uint64_t> channel_rates; // per LaneId, bytes/ns
-    DurationModel sim_model;                  // instance-keyed view
+    // The simulator's duration model is instance-keyed and built per
+    // plan from the process-global Profile only (set_duration and
+    // set_channel_rate write Profile entries). Read-only once the first
+    // plan closes.
+    DurationModel sim_model;
     std::unique_ptr<TimingPass> sim_pass;
     std::uint64_t simulate_makespan_ns = 0;
     bool model_read_only = false;
@@ -474,6 +475,27 @@ struct RuntimeState
     // never registered (the pass's owed-end-miss is an explicit
     // simulate's census, never this exposure's).
     std::unordered_set<std::uint64_t> simulated_plans;
+
+    // ---- simulate-only mode ----
+    bool simulated_mode = false;      // no backends were constructed
+    std::unique_ptr<Derivation> sim_derivation; // run-scoped derivation
+    std::uint64_t sim_last_batch = 0;
+    std::uint64_t sim_last_plan_seq = 0;
+    std::uint64_t simulated_ops = 0;  // queue ops of simulated plans
+    std::vector<PlanSim> sim_plans;   // per-plan makespan + trace counts
+    bool simulation_faulted = false;  // a post-validation simulate census
+    // ---- cost profile ----
+    bool profile_collect = false;     // NNHAUL_PROFILE enabled collection
+    bool profile_pump_active = false; // the per-stream pumps publish directly
+    std::string profile_path;         // env path: load at init, save at end
+    std::uint64_t profile_generation = 0; // simulate: save only if changed
+    std::unordered_map<TaskId, std::string> symbol_profile_key;
+    std::size_t profile_cursor = 0;
+    bool shutting_down = false;       // simulate teardown rejects new work
+    //! Virtual host buffers handed out by acquire() in simulate mode
+    //! (zero-filled placeholders; freed at the last unpin).
+    std::unordered_map<HandleImpl *, void *> sim_acquired;
+    std::unordered_map<HandleImpl *, Access> sim_access;
 
     // The engine counters the test hooks read .
     std::atomic<std::uint64_t> kernel_launches_{0};
@@ -510,6 +532,7 @@ struct RuntimeState
 };
 
 extern std::unique_ptr<RuntimeState> rt;
+extern std::atomic<std::uint64_t> g_runtime_generation;
 extern std::mutex api_mu; // guards init/shutdown entry
 
 // The process-global handle registry: handles constructed before init
@@ -524,6 +547,20 @@ std::vector<HandleImpl *> handle_registry_snapshot();
 // The nine init steps, each loud on failure; throws nnhaul::Error.
 void engine_init(int ncpu, int ncuda, std::size_t cpu_cap_bytes,
     std::size_t cuda_cap_bytes_each);
+
+// The simulate-only counterpart of engine_init: a virtual inventory, no
+// backends, no CUDA call. Defined in src/simulate.cc.
+void engine_init_simulated(int ncuda,
+    std::vector<std::uint8_t> const &peer,
+    std::size_t cpu_cap_bytes,
+    std::size_t cuda_cap_bytes_each);
+
+// The process-wide switch set_simulation_mode() consults at init.
+bool simulation_mode_requested();
+// The NNHAUL_SIM_PEERS matrix (empty = all), for the env-driven init path.
+std::vector<std::uint8_t> engine_sim_peer_matrix(int ncuda);
+// The effective simulation fallback duration (setter or env), 0 = none.
+std::uint64_t engine_sim_default_ns_value();
 
 // The final join (every un-retired batch), the trace dump,
 // then resource release in reverse init order. Never throws.
@@ -654,7 +691,33 @@ LaunchResolver engine_host_resolver(RuntimeState &R);
 // advance (the duration-model-miss census belongs to an explicit
 // simulate, which the engine does not run unprompted).
 void engine_simulate_plan(RuntimeState &R, Plan const &plan,
-    PlanDerivation const &deriv);
+    PlanDerivation const &deriv, bool required = false);
+
+// The simulate-only model validation: every TILE_OP's (codelet, node)
+// and every COPY's channel rate the plan exercises. A miss is a full
+// census; runs BEFORE any derivation state.
+void engine_validate_sim_model(RuntimeState &R, Plan const &plan,
+    CheckInput const &checked);
+
+// The simulate-only products, built on demand from the timing pass.
+SimulationResult engine_simulation_result(RuntimeState &R);
+
+// The counters/copy-log accounting over an op list (plan queue in
+// simulate-only, issue log in execute mode). Requires mu.
+void engine_note_plan_ops(RuntimeState &R, Plan const &plan,
+    std::vector<PlanOp> const &ops);
+
+// Feed one executed plan's measured records into the global Profile.
+void engine_profile_plan(RuntimeState &R, Plan const &plan);
+
+// The ONE simulation cost lookup: exact Profile task key, the codelet
+// wildcard Profile key, then the constant fallback (0 = none).
+bool engine_sim_task_cost(RuntimeState &R, TaskId task, NodeId node,
+    std::uint64_t &ticks);
+//! Clear the pinned simulate-mode request (shutdown path; no locking).
+void clear_simulation_request();
+bool engine_sim_channel_rate(RuntimeState &R, LaneId lane,
+    double &bytes_per_tick);
 
 // The post-join accounting: counters, the copy log. Requires mu.
 void engine_note_batch(RuntimeState &R, Plan const &plan,

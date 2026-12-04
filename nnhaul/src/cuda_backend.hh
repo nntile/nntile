@@ -48,6 +48,7 @@
 #include <cstdint>
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -170,6 +171,8 @@ class CudaEventPool final : public EventPool
 // the op's own census, per the interface seam). Not a lane itself and
 // not part of backend.hh's surface — the composition root of the
 // three public realizations below; it names no plan concept.
+class CudaProfilePump;
+
 class CudaLaneOps
 {
   public:
@@ -255,6 +258,14 @@ class CudaLaneOps
     // defect, loud.
     StampFact stamp_read(EventHandle before, EventHandle after);
 
+    // ---- the per-stream cost pump (profiling only) ----
+    void profile_stream_start();
+    void profile_stream_stop();
+    void profile_stream_flush();
+    void profile_stream_task(std::string const *key, NodeId node);
+    void profile_stream_copy(std::string const *key, std::uint64_t bytes);
+    void profile_stream_boundary();
+
     // The lane's whole tail joined — queue close and run end
     // only; a faulted op's async failure is delivered HERE, the
     // detection point, with a census naming the device lane. The
@@ -293,10 +304,22 @@ class CudaLaneOps
     std::vector<std::uint64_t> stamp_values_;
     std::vector<bool> stamp_leased_; // the lease bitmap, provision bits
     std::vector<EventHandle> stamp_free_;
+    // Profiling-only timing provision: one timing-enabled CUDA event per
+    // stamp position instead of a host clock read. The event chain gives
+    // each op's DEVICE execution interval without a per-op barrier; the
+    // pair read is cudaEventElapsedTime at the queue-close join. Disabled
+    // when a trace is also requested (the trace needs the host clock's
+    // one absolute domain).
+    bool timing_stamps_ = false;
+    bool pump_enabled_ = false;
+    std::vector<cudaEvent_t> timing_events_;
+    std::vector<bool> timing_leased_;
+    std::vector<EventHandle> timing_free_;
     // The provision is read/written by the engine thread (acquire/release,
     // pair reads) and by the bridge waiter thread (stamp records). Growth
     // must not reallocate under a waiter's in-flight record.
     mutable std::mutex stamp_mu_;
+    std::unique_ptr<CudaProfilePump> profile_pump_;
 };
 
 // ---- the device node's execution lane and arena ----
@@ -417,6 +440,22 @@ class CudaExecLane final : public ExecLane
     {
         return ops_.stamp_read(before, after);
     }
+    void profile_stream_start() override { ops_.profile_stream_start(); }
+    void profile_stream_stop() override { ops_.profile_stream_stop(); }
+    void profile_stream_flush() override { ops_.profile_stream_flush(); }
+    void profile_stream_task(std::string const *key, NodeId node) override
+    {
+        ops_.profile_stream_task(key, node);
+    }
+    void profile_stream_copy(std::string const *key,
+        std::uint64_t bytes) override
+    {
+        ops_.profile_stream_copy(key, bytes);
+    }
+    void profile_stream_boundary() override
+    {
+        ops_.profile_stream_boundary();
+    }
     void barrier() override { ops_.barrier(); }
 
     // The device-waits-host-mint gate (CudaLaneOps's
@@ -534,6 +573,22 @@ class CudaHostChannel final : public TransferChannel
     {
         return ops_.stamp_read(before, after);
     }
+    void profile_stream_start() override { ops_.profile_stream_start(); }
+    void profile_stream_stop() override { ops_.profile_stream_stop(); }
+    void profile_stream_flush() override { ops_.profile_stream_flush(); }
+    void profile_stream_task(std::string const *key, NodeId node) override
+    {
+        ops_.profile_stream_task(key, node);
+    }
+    void profile_stream_copy(std::string const *key,
+        std::uint64_t bytes) override
+    {
+        ops_.profile_stream_copy(key, bytes);
+    }
+    void profile_stream_boundary() override
+    {
+        ops_.profile_stream_boundary();
+    }
     void barrier() override { ops_.barrier(); }
 
 
@@ -606,6 +661,22 @@ class CudaPeerChannel final : public TransferChannel
     StampFact stamp_read(EventHandle before, EventHandle after) override
     {
         return ops_.stamp_read(before, after);
+    }
+    void profile_stream_start() override { ops_.profile_stream_start(); }
+    void profile_stream_stop() override { ops_.profile_stream_stop(); }
+    void profile_stream_flush() override { ops_.profile_stream_flush(); }
+    void profile_stream_task(std::string const *key, NodeId node) override
+    {
+        ops_.profile_stream_task(key, node);
+    }
+    void profile_stream_copy(std::string const *key,
+        std::uint64_t bytes) override
+    {
+        ops_.profile_stream_copy(key, bytes);
+    }
+    void profile_stream_boundary() override
+    {
+        ops_.profile_stream_boundary();
     }
     void barrier() override { ops_.barrier(); }
 

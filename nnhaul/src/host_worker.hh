@@ -160,6 +160,8 @@ class HostWorkerLane final : public ExecLane
     // the driver's launch-time argument capture, the buffer the
     // executor owns until the queue-close barrier retires it.
     void launch(TaskId task, NodeId node, void *const *addrs) override;
+    void launch_timed(TaskId task, NodeId node, void *const *addrs,
+        std::string const *key) override;
 
     // A FIFO Mint — the atomic flag store is the whole mint,
     // host-visible alone; minting never allocates.
@@ -315,6 +317,8 @@ class HostWorkerLane final : public ExecLane
         Kind kind = Kind::Barrier;
         TaskId task = 0;                // Launch
         void *const *addrs = nullptr;   // Launch: engine-owned, stable
+        NodeId node = 0;                // Launch: profile-key node
+        std::string const *profile_key = nullptr; // Launch: stable key
         EventHandle event = 0;          // Mint, Gate, Stamp
         NotifyHook fn = nullptr;        // Notify
         void *arg = nullptr;            // Notify

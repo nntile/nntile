@@ -39,7 +39,7 @@ class TopologyImpl final: public Topology
 {
   public:
     TopologyImpl(NodeInventory const &inv, TileTable const &tiles,
-        std::vector<std::uint64_t> const &rates,
+        std::vector<double> const &rates,
         std::map<NodeId, std::size_t> const &grown):
         inv_(inv), tiles_(tiles), rates_(rates), grown_(grown)
     {
@@ -81,8 +81,7 @@ class TopologyImpl final: public Topology
             return 1.0;
         }
         // A registered channel without a measured rate is neutral.
-        return rates_[lane] == 0
-            ? 1.0 : static_cast<double>(rates_[lane]);
+        return rates_[lane] == 0.0 ? 1.0 : rates_[lane];
     }
     bool carries(TileId tile) const override { return tiles_.carries(tile); }
     ChunkIndex tile_chunks(TileId tile) const override
@@ -100,7 +99,7 @@ class TopologyImpl final: public Topology
   private:
     NodeInventory const &inv_;
     TileTable const &tiles_;
-    std::vector<std::uint64_t> const &rates_;
+    std::vector<double> const &rates_;
     std::map<NodeId, std::size_t> const &grown_;
 };
 
@@ -417,7 +416,7 @@ class InTreeLru final: public Planner
 
 PlannedBatch run(Planner *plugin, PlanRequest const &request,
     NodeInventory const &inventory, TileTable const &tiles,
-    std::vector<std::uint64_t> const &channel_rates)
+    std::vector<double> const &channel_rates)
 {
     InTreeLru lru;
     Planner *chosen = plugin != nullptr ? plugin : &lru;

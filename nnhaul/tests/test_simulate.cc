@@ -1,0 +1,1005 @@
+/*! @copyright (c) 2026-present Skolkovo Institute of Science and
+ *                              Technology (Skoltech), Russia. All rights reserved.
+ *
+ * @file tests/test_simulate.cc
+ * Simulate-only mode and the public PlanSimulator. No case here makes a
+ * CUDA device call: init_simulated / NNHAUL_SIMULATE skip the probe.
+ *
+ * @version 2.0.0
+ * */
+
+// SPDX-License-Identifier: MIT
+
+#include "check.hh"
+
+#include "nnhaul/plan_simulator.hh"
+#include "nnhaul/profile.hh"
+#include "nnhaul/simulate.hh"
+#include "nnhaul/test_hooks.hh"
+
+#include <cstdint>
+#include <cmath>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <string>
+
+namespace
+{
+
+void noop_body(void **, void *) noexcept
+{
+}
+
+
+void test_missing_model_is_loud()
+{
+    unsetenv("NNHAUL_SIM_DEFAULT_NS");
+    nnhaul::set_simulation_default_ns(0);
+    nnhaul::init_simulated(1, {}, 0, 0);
+    {
+        nnhaul::Handle h(1024);
+        nnhaul::Codelet w("miss-w", &noop_body, nullptr, nullptr);
+        nnhaul::insert(w, {{&h, nnhaul::Access::Write}}, nullptr, 0);
+        bool threw = false;
+        try
+        {
+            nnhaul::signal_graph_end();
+        }
+        catch (nnhaul::Error const &e)
+        {
+            threw = std::string(e.what()).find("duration-model-miss") !=
+                std::string::npos;
+        }
+        CHECK(threw);
+    }
+    nnhaul::shutdown();
+}
+
+void test_device_acquire_prices_copy()
+{
+    setenv("NNHAUL_SIM_DEFAULT_NS", "10", 1);
+    nnhaul::set_simulation_default_ns(10);
+    nnhaul::init_simulated(1, {}, 0, 0);
+    {
+        nnhaul::Handle h(1024);
+        nnhaul::Codelet w("dev-w", nullptr, &noop_body, nullptr);
+        nnhaul::insert(w, {{&h, nnhaul::Access::Write}}, nullptr, 0, 0);
+        nnhaul::signal_graph_end();
+        nnhaul::SimulationResult const before = nnhaul::simulation_result();
+        CHECK(before.trace.size() == 1);
+        CHECK(before.run_makespan_ns == 10);
+        {
+            nnhaul::Acquired const a = h.acquire(nnhaul::Access::Read);
+            nnhaul::SimulationResult const after = nnhaul::simulation_result();
+            CHECK(after.trace.size() == 2);
+            CHECK(after.trace[1].kind == nnhaul::SimOpKind::Copy);
+            CHECK(after.run_makespan_ns > before.run_makespan_ns);
+        }
+    }
+    nnhaul::shutdown();
+    unsetenv("NNHAUL_SIM_DEFAULT_NS");
+}
+
+void test_plan_simulator_rejects_invalid()
+{
+    namespace sim = nnhaul::simulate;
+    sim::Inventory inv;
+    inv.device_count = 1;
+    sim::PlanSimulator p(inv);
+    p.grow(0, 1);
+    // A COPY of an unregistered tile with no LINK: the checker must
+    // reject it rather than price it.
+    p.copy(99, 0, nnhaul::ChunkLoc{0, 0}, nnhaul::ChunkLoc{1, 0});
+    bool threw = false;
+    try
+    {
+        (void)p.run();
+    }
+    catch (nnhaul::Error const &)
+    {
+        threw = true;
+    }
+    CHECK(threw);
+
+    // A device pair with no channel is copy-no-channel at check time.
+    sim::Inventory none;
+    none.device_count = 2;
+    none.peer.assign(4, 0);
+    sim::PlanSimulator q(none);
+    q.add_tile(1, 128);
+    q.grow(0, 1);
+    q.grow(1, 1);
+    q.link(1, 0, 0, 0);
+    q.link(1, 0, 1, 0);
+    q.copy(1, 0, nnhaul::ChunkLoc{0, 0}, nnhaul::ChunkLoc{1, 0});
+    threw = false;
+    try
+    {
+        (void)q.run();
+    }
+    catch (nnhaul::Error const &)
+    {
+        threw = true;
+    }
+    CHECK(threw);
+}
+
+
+
+
+void test_write_acquire_outdates_device()
+{
+    nnhaul::set_simulation_default_ns(10);
+    nnhaul::init_simulated(1, {}, 0, 0);
+    {
+        nnhaul::Handle h(1024);
+        nnhaul::Codelet dev("pub-dev", nullptr, &noop_body, nullptr);
+        nnhaul::insert(dev, {{&h, nnhaul::Access::Write}}, nullptr, 0, 0);
+        nnhaul::signal_graph_end();
+        {
+            nnhaul::Acquired a = h.acquire(nnhaul::Access::Write);
+            static_cast<unsigned char *>(a.get())[0] = 1;
+        }
+        std::size_t const before = nnhaul::simulation_result().trace.size();
+        nnhaul::insert(dev, {{&h, nnhaul::Access::Read}}, nullptr, 0, 0);
+        nnhaul::signal_graph_end();
+        nnhaul::SimulationResult const r = nnhaul::simulation_result();
+        bool saw_h2d = false;
+        for (std::size_t i = before; i < r.trace.size(); ++i)
+        {
+            saw_h2d = saw_h2d || r.trace[i].kind == nnhaul::SimOpKind::Copy;
+        }
+        CHECK(saw_h2d); // the outdated device replica must be refetched
+    }
+    nnhaul::shutdown();
+}
+
+void test_bind_via_acquire_then_read()
+{
+    nnhaul::set_simulation_default_ns(10);
+    nnhaul::init_simulated(1, {}, 0, 0);
+    {
+        nnhaul::Handle h(1024);
+        {
+            nnhaul::Acquired a = h.acquire(nnhaul::Access::Write);
+            static_cast<unsigned char *>(a.get())[0] = 7;
+        }
+        nnhaul::Codelet r("bind-r", &noop_body, nullptr, nullptr);
+        nnhaul::insert(r, {{&h, nnhaul::Access::Read}}, nullptr, 0);
+        nnhaul::signal_graph_end();
+        // The publish plan and the read plan are both simulated.
+        CHECK(nnhaul::simulation_result().trace.size() == 2);
+    }
+    nnhaul::shutdown();
+}
+
+void test_stale_host_and_repeated_reads()
+{
+    nnhaul::set_simulation_default_ns(10);
+    nnhaul::init_simulated(1, {}, 0, 0);
+    {
+        nnhaul::Handle h(1024);
+        nnhaul::Codelet host_w("stale-host", &noop_body, nullptr, nullptr);
+        nnhaul::Codelet dev_w("stale-dev", nullptr, &noop_body, nullptr);
+        nnhaul::insert(host_w, {{&h, nnhaul::Access::Write}}, nullptr, 0);
+        nnhaul::signal_graph_end();
+        nnhaul::insert(dev_w, {{&h, nnhaul::Access::Write}}, nullptr, 0, 0);
+        nnhaul::signal_graph_end();
+        {
+            nnhaul::Acquired const a = h.acquire(nnhaul::Access::Read);
+            nnhaul::SimulationResult const r = nnhaul::simulation_result();
+            CHECK(r.trace.size() == 3); // tile, tile, D2H refresh
+        }
+        std::size_t const plans_after_refresh =
+            nnhaul::simulation_result().plans.size();
+        {
+            nnhaul::Acquired const a = h.acquire(nnhaul::Access::Read);
+            CHECK(nnhaul::simulation_result().plans.size() ==
+                plans_after_refresh); // no second refresh
+        }
+        // The next plan must accept the unique host binding.
+        nnhaul::insert(host_w, {{&h, nnhaul::Access::Read}}, nullptr, 0);
+        nnhaul::signal_graph_end();
+    }
+    nnhaul::shutdown();
+}
+
+void test_readwrite_refreshes()
+{
+    nnhaul::set_simulation_default_ns(10);
+    nnhaul::init_simulated(1, {}, 0, 0);
+    {
+        nnhaul::Handle h(1024);
+        nnhaul::Codelet host_w("rw-host", &noop_body, nullptr, nullptr);
+        nnhaul::Codelet dev_w("rw-dev", nullptr, &noop_body, nullptr);
+        nnhaul::insert(host_w, {{&h, nnhaul::Access::Write}}, nullptr, 0);
+        nnhaul::signal_graph_end();
+        nnhaul::insert(dev_w, {{&h, nnhaul::Access::Write}}, nullptr, 0, 0);
+        nnhaul::signal_graph_end();
+        std::size_t const before = nnhaul::simulation_result().trace.size();
+        {
+            nnhaul::Acquired const a = h.acquire(nnhaul::Access::ReadWrite);
+            CHECK(nnhaul::simulation_result().trace.size() == before + 1);
+        }
+    }
+    nnhaul::shutdown();
+}
+
+void test_pending_acquire_flushes()
+{
+    nnhaul::set_simulation_default_ns(10);
+    nnhaul::init_simulated(1, {}, 0, 0);
+    {
+        nnhaul::Handle h(1024);
+        nnhaul::Codelet dev_w("pending-dev", nullptr, &noop_body, nullptr);
+        nnhaul::insert(dev_w, {{&h, nnhaul::Access::Write}}, nullptr, 0, 0);
+        // No signal_graph_end: acquire must close the pending batch.
+        {
+            nnhaul::Acquired const a = h.acquire(nnhaul::Access::Read);
+            nnhaul::SimulationResult const r = nnhaul::simulation_result();
+            CHECK(r.trace.size() == 2); // user tile + D2H
+            CHECK(r.trace[1].kind == nnhaul::SimOpKind::Copy);
+        }
+    }
+    nnhaul::shutdown();
+}
+
+void test_shutdown_with_live_handles()
+{
+    setenv("NNHAUL_SIM_DEFAULT_NS", "5", 1);
+    nnhaul::set_simulation_default_ns(5);
+    nnhaul::init_simulated(1, {}, 0, 0);
+    nnhaul::Handle *live = new nnhaul::Handle(1024);
+    {
+        nnhaul::Codelet w("live-w", &noop_body, nullptr, nullptr);
+        nnhaul::insert(w, {{live, nnhaul::Access::Write}}, nullptr, 0);
+        nnhaul::signal_graph_end();
+    }
+    nnhaul::shutdown();
+    delete live; // destructor after shutdown: registry only
+    CHECK(!nnhaul::is_simulated());
+    unsetenv("NNHAUL_SIM_DEFAULT_NS");
+}
+
+
+void test_invalid_simulation_env()
+{
+    setenv("NNHAUL_SIM_DEFAULT_NS", "-5", 1);
+    bool threw = false;
+    try
+    {
+        nnhaul::init_simulated(1, {}, 0, 0);
+    }
+    catch (nnhaul::Error const &)
+    {
+        threw = true;
+    }
+    CHECK(threw);
+    nnhaul::shutdown();
+    // The env/init() path must be equally strict.
+    setenv("NNHAUL_SIMULATE", "1", 1);
+    threw = false;
+    try
+    {
+        nnhaul::init(0, 1, 0, 0);
+    }
+    catch (nnhaul::Error const &)
+    {
+        threw = true;
+    }
+    CHECK(threw);
+    nnhaul::shutdown();
+    unsetenv("NNHAUL_SIMULATE");
+    unsetenv("NNHAUL_SIM_DEFAULT_NS");
+
+    setenv("NNHAUL_SIMULATE", "1", 1);
+    setenv("NNHAUL_SIM_PEERS", "1>x", 1);
+    threw = false;
+    try
+    {
+        nnhaul::init(0, 2, 0, 0);
+    }
+    catch (nnhaul::Error const &)
+    {
+        threw = true;
+    }
+    CHECK(threw);
+    nnhaul::shutdown();
+    unsetenv("NNHAUL_SIMULATE");
+    unsetenv("NNHAUL_SIM_PEERS");
+}
+
+
+
+
+void test_plan_simulator_entry_and_checked_exit()
+{
+    namespace sim = nnhaul::simulate;
+    sim::Inventory inv;
+    inv.device_count = 1;
+    sim::PlanSimulator p(inv);
+    p.add_tile(1, 1024);
+    p.grow(0, 1);
+    // A read with no LINK needs an actual entry binding.
+    nnhaul::Operand const op{1, 0, nnhaul::Access::Read, 0, 0};
+    p.tile_op(7, 0, {op});
+    nnhaul::Profile::global().clear();
+    nnhaul::Profile::global().set_task("task=7@node=0", 10);
+    bool threw = false;
+    try
+    {
+        (void)p.run();
+    }
+    catch (nnhaul::Error const &)
+    {
+        threw = true;
+    }
+    CHECK(threw); // missing entry is rejected
+
+    p.set_entry({nnhaul::EntryBinding{0, 0, 1, 0, true}});
+    std::vector<nnhaul::EntryBinding> bogus{
+        nnhaul::EntryBinding{1, 0, 1, 0, true}};
+    p.set_exit(bogus);
+    nnhaul::SimulationResult const r = p.run();
+    CHECK(r.has_plans);
+    CHECK(p.predicted_exit() == bogus);      // prediction untouched
+    CHECK(p.checked_exit() != bogus);        // checker's real fold
+    CHECK(!p.checked_exit().empty());
+}
+
+
+
+void test_write_acquire_eviction_prices_no_d2h()
+{
+    nnhaul::set_simulation_default_ns(10);
+    std::size_t const cls = nnhaul::chunk_class_bytes();
+    nnhaul::init_simulated(1, {}, cls, 0);
+    {
+        nnhaul::Handle c(1024);
+        {
+            nnhaul::Acquired w = c.acquire(nnhaul::Access::Write);
+        }
+        nnhaul::Handle b(1024);
+        nnhaul::Codelet dev("wa-dev", nullptr, &noop_body, nullptr);
+        nnhaul::insert(dev, {{&b, nnhaul::Access::Write}}, nullptr, 0, 0);
+        nnhaul::signal_graph_end();
+        std::size_t const before = nnhaul::simulation_result().trace.size();
+        {
+            // Host pool full; a Write acquire evicts/rescues c but must
+            // never read b's device bytes back to the host.
+            nnhaul::Acquired w = b.acquire(nnhaul::Access::Write);
+        }
+        std::size_t copies = 0;
+        for (std::size_t i = before; i < nnhaul::simulation_result().trace.size();
+             ++i)
+        {
+            if (nnhaul::simulation_result().trace[i].kind ==
+                nnhaul::SimOpKind::Copy)
+            {
+                ++copies;
+            }
+        }
+        CHECK(copies == 1); // the rescue only
+    }
+    nnhaul::shutdown();
+}
+
+void test_release_after_simulated_fault()
+{
+    nnhaul::init_simulated(1, {}, 0, 0);
+    nnhaul::Handle h(1024);
+    nnhaul::Codelet w("fault-w", &noop_body, nullptr, nullptr);
+    nnhaul::set_duration(w, nnhaul::host_worker(),
+        std::uint64_t{1} << 63);
+    {
+        nnhaul::Acquired a = h.acquire(nnhaul::Access::Write);
+        nnhaul::insert(w, {{&h, nnhaul::Access::Write}}, nullptr, 0);
+        nnhaul::insert(w, {{&h, nnhaul::Access::Read}}, nullptr, 0);
+        bool threw = false;
+        try
+        {
+            nnhaul::signal_graph_end();
+        }
+        catch (nnhaul::Error const &)
+        {
+            threw = true;
+        }
+        CHECK(threw);
+        // Leaving the Acquired must not terminate: publish is skipped on
+        // the latched fault.
+    }
+    nnhaul::shutdown();
+}
+
+void test_shutdown_flushes_unsignaled_pending()
+{
+    nnhaul::set_simulation_default_ns(10);
+    nnhaul::init_simulated(1, {}, 0, 0);
+    nnhaul::Handle h(1024);
+    nnhaul::Codelet w("flush-w", &noop_body, nullptr, nullptr);
+    nnhaul::insert(w, {{&h, nnhaul::Access::Write}}, nullptr, 0);
+    // No signal_graph_end: shutdown must simulate the pending batch.
+    nnhaul::shutdown();
+}
+
+void test_pinned_host_binding_not_evicted()
+{
+    nnhaul::set_simulation_default_ns(10);
+    std::size_t const cls = nnhaul::chunk_class_bytes();
+    nnhaul::init_simulated(1, {}, 2 * cls, 0);
+    {
+        nnhaul::Handle a(2 * cls);
+        nnhaul::Acquired pin = a.acquire(nnhaul::Access::Write);
+        nnhaul::Handle b(2 * cls);
+        bool threw = false;
+        try
+        {
+            nnhaul::Acquired w = b.acquire(nnhaul::Access::Write);
+        }
+        catch (nnhaul::Error const &)
+        {
+            threw = true;
+        }
+        CHECK(threw); // the pinned run is never evicted
+    }
+    nnhaul::shutdown();
+}
+
+void test_multi_rescue_distinct_slots()
+{
+    nnhaul::set_simulation_default_ns(10);
+    std::size_t const cls = nnhaul::chunk_class_bytes();
+    nnhaul::init_simulated(1, {}, 2 * cls, 0);
+    {
+        nnhaul::Handle a(2 * cls);
+        {
+            nnhaul::Acquired w = a.acquire(nnhaul::Access::Write);
+        }
+        nnhaul::Handle b(2 * cls);
+        {
+            nnhaul::Acquired w = b.acquire(nnhaul::Access::Write);
+        }
+        nnhaul::Codelet dev("multi-rescue", nullptr, &noop_body, nullptr);
+        nnhaul::insert(dev, {{&a, nnhaul::Access::Read}}, nullptr, 0, 0);
+        nnhaul::signal_graph_end(); // distinct rescue slots, no duplicate
+        CHECK(nnhaul::simulation_result().has_plans);
+    }
+    nnhaul::shutdown();
+}
+
+void test_host_cap_eviction_rescues()
+{
+    nnhaul::set_simulation_default_ns(10);
+    std::size_t const cap = 2 * nnhaul::chunk_class_bytes();
+    nnhaul::init_simulated(1, {}, cap, 0);
+    {
+        nnhaul::Handle a(1024);
+        nnhaul::Codelet dev("ev-dev", nullptr, &noop_body, nullptr);
+        nnhaul::insert(dev, {{&a, nnhaul::Access::Write}}, nullptr, 0, 0);
+        nnhaul::signal_graph_end();
+        {
+            nnhaul::Acquired w = a.acquire(nnhaul::Access::Write);
+            static_cast<unsigned char *>(w.get())[0] = 1;
+        }
+        nnhaul::Handle b(2 * nnhaul::chunk_class_bytes());
+        std::size_t const before = nnhaul::simulation_result().trace.size();
+        {
+            nnhaul::Acquired w = b.acquire(nnhaul::Access::Write);
+        }
+        nnhaul::SimulationResult const mid = nnhaul::simulation_result();
+        bool rescue = false;
+        for (std::size_t i = before; i < mid.trace.size(); ++i)
+        {
+            rescue = rescue || mid.trace[i].kind == nnhaul::SimOpKind::Copy;
+        }
+        CHECK(rescue); // the last actual replica was rescued
+        nnhaul::insert(dev, {{&a, nnhaul::Access::Read}}, nullptr, 0, 0);
+        nnhaul::signal_graph_end(); // must not throw: a still has data
+    }
+    nnhaul::shutdown();
+}
+
+void test_whole_run_host_tasks()
+{
+    setenv("NNHAUL_SIM_DEFAULT_NS", "100", 1);
+    nnhaul::init_simulated(1, {}, 0, 0);
+    CHECK(nnhaul::is_simulated());
+    {
+        nnhaul::Handle h(1024);
+        h.set_name("sim-a");
+        nnhaul::Codelet w("w", &noop_body, nullptr, nullptr);
+        nnhaul::Codelet r("r", &noop_body, nullptr, nullptr);
+        nnhaul::insert(w, {{&h, nnhaul::Access::Write}}, nullptr, 0);
+        nnhaul::insert(r, {{&h, nnhaul::Access::Read}}, nullptr, 0);
+        nnhaul::GraphEnd const end = nnhaul::signal_graph_end();
+        CHECK(!end.run_pending);
+        CHECK(end.issued_seq == 1);
+        nnhaul::SimulationResult const res = nnhaul::simulation_result();
+        CHECK(res.has_plans);
+        CHECK(res.plans.size() == 1);
+        CHECK(res.trace.size() == 2);
+        CHECK(res.run_makespan_ns == 200);
+        CHECK(res.plans[0].local_makespan_ns == 200);
+        CHECK(res.trace[0].start_ns == 0);
+        CHECK(res.trace[0].end_ns == 100);
+        CHECK(res.trace[1].start_ns == 100);
+        CHECK(res.trace[1].end_ns == 200);
+        CHECK(!res.swimlanes_full.empty());
+        CHECK(!res.lanes_full.empty());
+
+        // The second batch must start on the same host lane clock.
+        nnhaul::Handle h2(1024);
+        nnhaul::insert(r, {{&h2, nnhaul::Access::Write}}, nullptr, 0);
+        nnhaul::signal_graph_end();
+        nnhaul::SimulationResult const res2 = nnhaul::simulation_result();
+        CHECK(res2.plans.size() == 2);
+        CHECK(res2.run_makespan_ns == 300);
+        CHECK(res2.trace.back().plan_seq == 1);
+        CHECK(res2.trace.back().start_ns == 200);
+
+        nnhaul::Stats const st = nnhaul::stats();
+        CHECK(st.simulated);
+        CHECK(st.memory_nodes == 2);
+        nnhaul::ManagerStats const m = nnhaul::manager_stats();
+        CHECK(m.simulated);
+        CHECK(m.plan_ops_issued == 0);
+        CHECK(m.plan_ops_simulated == m.plan_ops_planned);
+        CHECK(!m.plan_reconcile_ok);
+        CHECK(m.simulate_makespan_ns == 300);
+
+        // A virtual acquire hands out a zero-filled placeholder.
+        {
+            nnhaul::Acquired a = h.acquire(nnhaul::Access::Read);
+            CHECK(a.get() != nullptr);
+            CHECK(static_cast<unsigned char const *>(a.get())[0] == 0);
+        }
+    }
+    nnhaul::shutdown();
+    CHECK(!nnhaul::is_simulated());
+    CHECK(!nnhaul::simulation_result().has_plans);
+    unsetenv("NNHAUL_SIM_DEFAULT_NS");
+}
+
+void test_env_init_simulation()
+{
+    setenv("NNHAUL_SIMULATE", "1", 1);
+    setenv("NNHAUL_SIM_DEFAULT_NS", "7", 1);
+    nnhaul::init(0, 1, 0, 0);
+    CHECK(nnhaul::is_simulated());
+    {
+        nnhaul::Handle h(1024);
+        nnhaul::Codelet w("env-w", &noop_body, nullptr, nullptr);
+        nnhaul::insert(w, {{&h, nnhaul::Access::Write}}, nullptr, 0);
+        nnhaul::signal_graph_end();
+        nnhaul::SimulationResult const res = nnhaul::simulation_result();
+        CHECK(res.has_plans);
+        CHECK(res.run_makespan_ns == 7);
+    }
+    nnhaul::shutdown();
+    unsetenv("NNHAUL_SIMULATE");
+    unsetenv("NNHAUL_SIM_DEFAULT_NS");
+}
+
+
+void test_profile_roundtrip_and_precedence()
+{
+    auto &prof = nnhaul::Profile::global();
+    prof.clear();
+    prof.set_task("codelet=prof@node=1", 7);
+    prof.set_channel("chan(0,1)", 512);
+    CHECK(prof.task_count() == 1);
+    CHECK(prof.channel_count() == 1);
+    std::string const text = prof.text();
+    char const *path = "/tmp/nnhaul-profile-test.txt";
+    nnhaul::save_profile(path);
+    prof.clear();
+    nnhaul::load_profile(path);
+    CHECK(prof.task("codelet=prof@node=1").has_value());
+    CHECK(prof.task("codelet=prof@node=1")->mean() == 7);
+    CHECK(prof.channel("chan(0,1)")->mean_rate() == 512);
+    prof.clear();
+    prof.add_task_sample("task=stats@node=0", 5);
+    prof.add_task_sample("task=stats@node=0", 15);
+    auto st = prof.task("task=stats@node=0");
+    CHECK(st.has_value());
+    CHECK(st->mean() == 10.0);
+    CHECK(std::abs(st->rmse() - 5.0) < 1e-12);
+    prof.clear();
+    prof.set_task("codelet=prof@node=1", 7);
+    prof.set_channel("chan(0,1)", 512);
+    (void)text;
+
+    // Profile wins over the constant fallback.
+    nnhaul::set_simulation_default_ns(100);
+    nnhaul::init_simulated(1, {}, 0, 0);
+    {
+        nnhaul::Handle h(1024);
+        nnhaul::Codelet w("prof", &noop_body, nullptr, nullptr);
+        nnhaul::set_duration(w, nnhaul::host_worker(), 7);
+        nnhaul::set_channel_rate(0, nnhaul::host_worker(), 123);
+        CHECK(nnhaul::profile_text().find("codelet=prof@node=1") !=
+            std::string::npos);
+        CHECK(nnhaul::profile_text().find("chan(0,1)") !=
+            std::string::npos);
+        nnhaul::insert(w, {{&h, nnhaul::Access::Write}}, nullptr, 0);
+        nnhaul::signal_graph_end();
+        CHECK(nnhaul::simulation_result().run_makespan_ns == 7);
+    }
+    nnhaul::shutdown();
+    nnhaul::set_simulation_default_ns(0); // clear the programmatic override
+    std::remove(path);
+}
+
+
+void test_profile_only_drives_simulation()
+{
+    nnhaul::Profile::global().clear();
+    nnhaul::Profile::global().set_task("codelet=pf-only@node=1", 4);
+    nnhaul::set_simulation_default_ns(0);
+    char const *path = "/tmp/nnhaul-profile-only.txt";
+    nnhaul::save_profile(path);
+    nnhaul::Profile::global().clear(); // prove the env load supplies it
+    nnhaul::Profile::global().mark_env_loaded();
+    setenv("NNHAUL_PROFILE", path, 1);
+    nnhaul::init_simulated(1, {}, 0, 0);
+    {
+        nnhaul::Handle h(1024);
+        nnhaul::Codelet w("pf-only", &noop_body, nullptr, nullptr);
+        nnhaul::insert(w, {{&h, nnhaul::Access::Write}}, nullptr, 0);
+        nnhaul::signal_graph_end(); // no fallback: profile must satisfy it
+        CHECK(nnhaul::simulation_result().run_makespan_ns == 4);
+    }
+    nnhaul::shutdown();
+    unsetenv("NNHAUL_PROFILE");
+    std::remove(path);
+}
+
+void test_profile_collects_execution()
+{
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0)
+    {
+        return;
+    }
+    nnhaul::Profile::global().clear();
+    setenv("NNHAUL_PROFILE", "1", 1);
+    nnhaul::init(0, 1, 0, 0);
+    {
+        nnhaul::Handle h(1024);
+        nnhaul::Codelet w("collect", &noop_body, nullptr, nullptr);
+        nnhaul::insert(w, {{&h, nnhaul::Access::Write}}, nullptr, 0);
+        nnhaul::signal_graph_end();
+        nnhaul::wait();
+    }
+    nnhaul::shutdown();
+    unsetenv("NNHAUL_PROFILE");
+    bool found = false;
+    bool timed = false;
+    for (std::string const &key : nnhaul::profile_task_keys())
+    {
+        found = true;
+        auto cost = nnhaul::Profile::global().task(key);
+        timed = timed || (cost && cost->mean() > 0);
+    }
+    CHECK(found);
+    CHECK(timed); // the host lane's body timing produced durations
+}
+
+void test_profile_editing_and_strict_load()
+{
+    auto &prof = nnhaul::Profile::global();
+    prof.clear();
+    // A single edited sample, then a measured rate; the public mean and
+    // rmse follow the StarPU statistics.
+    prof.set_channel("chan(0,1)", 3.25, 4);
+    auto c = prof.channel("chan(0,1)");
+    CHECK(c.has_value());
+    CHECK(c->mean_rate() == 3.25);
+    CHECK(c->rmse_rate() == 0.0);
+    prof.add_channel_sample("chan(0,1)", 10, 2); // rate 5
+    c = prof.channel("chan(0,1)");
+    CHECK(c.has_value());
+    CHECK(std::abs(c->mean_rate() - 3.6) < 1e-12);
+    CHECK(std::abs(c->rmse_rate() - 0.7) < 1e-12);
+
+    // A fractional rate survives save/load at full precision.
+    double const exact_rate = c->mean_rate();
+    char const *path = "/tmp/nnhaul-profile-edit.txt";
+    nnhaul::save_profile(path);
+    prof.clear();
+    nnhaul::load_profile(path);
+    c = prof.channel("chan(0,1)");
+    CHECK(c.has_value());
+    CHECK(c->mean_rate() == exact_rate);
+    std::remove(path);
+
+    prof.clear();
+    prof.load_text("# nnhaul profile 1\n"
+                   "channel\tchan(0,1)\t256\t2\t1024\t4\n");
+    auto legacy = prof.channel("chan(0,1)");
+    CHECK(legacy.has_value());
+    CHECK(legacy->mean_rate() == 256.0);
+    CHECK(legacy->rmse_rate() == 0.0);
+
+    prof.clear();
+    prof.load_text("# nnhaul profile 1\n"
+                   "task\tk@node=0\t10\t4\n");
+    auto legacy_task = prof.task("k@node=0");
+    CHECK(legacy_task.has_value());
+    CHECK(legacy_task->mean() == 10.0);
+    prof.add_task_sample("k@node=0", 20);
+    legacy_task = prof.task("k@node=0");
+    CHECK(legacy_task->mean() == 12.0);
+    CHECK(std::abs(legacy_task->rmse() - 4.0) < 1e-12);
+    nnhaul::save_profile("/tmp/nnhaul-profile-rmse.txt");
+    prof.clear();
+    nnhaul::load_profile("/tmp/nnhaul-profile-rmse.txt");
+    auto round = prof.task("k@node=0");
+    CHECK(round.has_value());
+    CHECK(round->mean() == 12.0);
+    CHECK(std::abs(round->rmse() - 4.0) < 1e-12);
+    std::remove("/tmp/nnhaul-profile-rmse.txt");
+
+    bool threw = false;
+    try
+    {
+        prof.load_text("# nnhaul profile 1\n"
+                       "task\tk@node=0\t1\t1\textra\n");
+    }
+    catch (std::exception const &)
+    {
+        threw = true;
+    }
+    CHECK(threw);
+    threw = false;
+    try
+    {
+        prof.load_text("# nnhaul profile 1\n"
+                       "task\tk@node=0\t1\t1\n"
+                       "task\tk@node=0\t2\t1\n");
+    }
+    catch (std::exception const &)
+    {
+        threw = true;
+    }
+    CHECK(threw);
+    threw = false;
+    try
+    {
+        prof.load_text("# nnhaul profile 1\n"
+                       "task\tk@node=0\t1\t0\t0\t1\t1\n");
+    }
+    catch (std::exception const &)
+    {
+        threw = true;
+    }
+    CHECK(threw);
+    threw = false;
+    try
+    {
+        prof.load_text("# nnhaul profile 1\n"
+                       "channel\tchan(0,1)\t0\t1\n");
+    }
+    catch (std::exception const &)
+    {
+        threw = true;
+    }
+    CHECK(threw);
+
+    threw = false;
+    try
+    {
+        prof.set_channel("chan(0,1)",
+            std::numeric_limits<double>::infinity());
+    }
+    catch (std::exception const &)
+    {
+        threw = true;
+    }
+    CHECK(threw);
+
+    // Free-function surface and a key enumerated with its node suffix
+    // passed verbatim to PlanSimulator.
+    nnhaul::clear_profile();
+    nnhaul::set_profile_task("task=7@node=0", 9);
+    nnhaul::set_profile_channel("chan(0,1)", 100.0);
+    CHECK(nnhaul::profile_task_keys().size() == 1);
+    CHECK(nnhaul::profile_channel_keys().size() == 1);
+    namespace sim = nnhaul::simulate;
+    sim::Inventory inv;
+    inv.device_count = 2;
+    sim::PlanSimulator p(inv);
+    p.add_tile(1, 1024);
+    p.grow(0, 1);
+    p.link(1, 0, 0, 0);
+    nnhaul::Operand const dev_op{1, 0, nnhaul::Access::Write, 0, 0};
+    p.tile_op(7, 0, {dev_op});
+    p.set_entry({});
+    p.set_exit({});
+    p.set_task_key(7, "task=7@node=0"); // already node-qualified
+    CHECK(p.run().run_makespan_ns == 9);
+    nnhaul::clear_profile();
+}
+
+void test_plan_simulator()
+{
+    namespace sim = nnhaul::simulate;
+    sim::Inventory inv;
+    inv.device_count = 2;
+    sim::PlanSimulator p(inv);
+    p.add_tile(1, 1024);
+    p.grow(0, 1);
+    p.grow(2, 1);
+    p.link(1, 0, 0, 0);
+    p.link(1, 0, 2, 0); // host node k = 2
+    nnhaul::Operand const dev_op{1, 0, nnhaul::Access::Write, 0, 0};
+    p.tile_op(7, 0, {dev_op});
+    p.copy(1, 0, nnhaul::ChunkLoc{0, 0}, nnhaul::ChunkLoc{2, 0});
+    nnhaul::Operand const host_op{1, 0, nnhaul::Access::Read, 2, 0};
+    p.tile_op(8, 2, {host_op});
+    p.set_entry({});
+    p.set_exit({nnhaul::EntryBinding{2, 0, 1, 0, true}});
+
+    nnhaul::Profile::global().clear();
+    nnhaul::Profile::global().set_task("task=7@node=0", 10);
+    nnhaul::Profile::global().set_task("task=8@node=2", 20);
+    nnhaul::Profile::global().set_channel("chan(0,2)", 256);
+
+    nnhaul::SimulationResult const res = p.run();
+    CHECK(res.has_plans);
+    CHECK(res.trace.size() == 3);
+    CHECK(res.plans.size() == 1);
+    CHECK(res.run_makespan_ns == 34);
+    CHECK(res.run_makespan_rmse_ns == 0.0);
+    CHECK(res.trace[0].rmse_ns == 0.0);
+    CHECK(res.trace[0].start_ns == 0);
+    CHECK(res.trace[0].end_ns == 10);
+    CHECK(res.trace[1].start_ns == 10);
+    CHECK(res.trace[1].end_ns == 14);
+    CHECK(res.trace[2].start_ns == 14);
+    CHECK(res.trace[2].end_ns == 34);
+    CHECK(!res.swimlanes_full.empty());
+    CHECK(p.lane_name(0) == "exec(0)");
+    CHECK(p.predicted_exit().size() == 1);
+    CHECK(!p.checked_exit().empty());
+}
+
+void test_direct_setting()
+{
+    unsetenv("NNHAUL_SIMULATE");
+    nnhaul::set_simulation_mode(true);
+    CHECK(nnhaul::simulation_requested());
+    setenv("NNHAUL_SIM_DEFAULT_NS", "3", 1);
+    nnhaul::init(0, 1, 0, 0);
+    CHECK(nnhaul::is_simulated());
+    {
+        nnhaul::Handle h(1024);
+        nnhaul::Codelet w("set-w", &noop_body, nullptr, nullptr);
+        nnhaul::insert(w, {{&h, nnhaul::Access::Write}}, nullptr, 0);
+        nnhaul::signal_graph_end();
+        CHECK(nnhaul::simulation_result().run_makespan_ns == 3);
+    }
+    nnhaul::shutdown();
+    CHECK(!nnhaul::simulation_requested()); // no sticky mode
+    nnhaul::set_simulation_mode(false);
+    unsetenv("NNHAUL_SIM_DEFAULT_NS");
+}
+
+void test_env_profile_malformed_and_untouched_save()
+{
+    auto &prof = nnhaul::Profile::global();
+    char const *bad = "/tmp/nnhaul-profile-bad.txt";
+    {
+        std::ofstream out(bad);
+        out << "# nnhaul profile 1\n"
+               "task\tk@node=0\t1\n"; // malformed: missing samples
+    }
+    prof.clear();
+    prof.mark_env_loaded(); // test starts from the env default state
+    setenv("NNHAUL_PROFILE", bad, 1);
+    bool threw = false;
+    try
+    {
+        nnhaul::init_simulated(1, {}, 0, 0);
+    }
+    catch (std::exception const &)
+    {
+        threw = true;
+    }
+    CHECK(threw);
+    unsetenv("NNHAUL_PROFILE");
+    std::remove(bad);
+
+    // A missing env path is an empty profile, and an untouched simulate
+    // run must not create the file at shutdown.
+    char const *missing = "/tmp/nnhaul-profile-missing.txt";
+    std::remove(missing);
+    prof.clear();
+    prof.add_task_sample("task=stale@node=0", 5);
+    prof.mark_env_loaded(); // a non-explicit entry from an earlier run
+    setenv("NNHAUL_PROFILE", missing, 1);
+    nnhaul::init_simulated(1, {}, 0, 0);
+    CHECK(prof.task_count() == 0); // missing path starts empty
+    nnhaul::shutdown();
+    unsetenv("NNHAUL_PROFILE");
+    CHECK(!std::ifstream(missing).good());
+
+    // An edit during simulation is saved at shutdown.
+    char const *path = "/tmp/nnhaul-profile-edit-save.txt";
+    {
+        std::ofstream out(path);
+        out << "# nnhaul profile 1\n";
+    }
+    prof.clear();
+    prof.mark_env_loaded();
+    setenv("NNHAUL_PROFILE", path, 1);
+    nnhaul::init_simulated(1, {}, 0, 0);
+    nnhaul::set_profile_task("task=9@node=0", 11);
+    nnhaul::shutdown();
+    unsetenv("NNHAUL_PROFILE");
+    CHECK(nnhaul::Profile::global().task("task=9@node=0").has_value());
+    {
+        std::ifstream in(path);
+        std::string text((std::istreambuf_iterator<char>(in)),
+            std::istreambuf_iterator<char>());
+        CHECK(text.find("task=9@node=0") != std::string::npos);
+    }
+    std::remove(path);
+}
+
+void test_plan_simulator_exact_key_wins()
+{
+    namespace sim = nnhaul::simulate;
+    nnhaul::Profile::global().clear();
+    nnhaul::set_profile_task("codelet=c;shapes=1:2@node=0", 5);
+    nnhaul::set_profile_task("codelet=c@node=0", 9);
+    sim::Inventory inv;
+    inv.device_count = 1;
+    sim::PlanSimulator p(inv);
+    p.add_tile(1, 1024);
+    p.grow(0, 1);
+    p.link(1, 0, 0, 0);
+    nnhaul::Operand const op{1, 0, nnhaul::Access::Write, 0, 0};
+    p.tile_op(7, 0, {op});
+    p.set_entry({});
+    p.set_exit({});
+    p.set_task_key(7, "codelet=c;shapes=1:2");
+    CHECK(p.run().run_makespan_ns == 5);
+    nnhaul::clear_profile();
+}
+
+} // namespace
+
+int main()
+{
+    test_invalid_simulation_env();
+    test_whole_run_host_tasks();
+    test_env_init_simulation();
+    test_profile_roundtrip_and_precedence();
+    test_profile_only_drives_simulation();
+    test_profile_collects_execution();
+    test_profile_editing_and_strict_load();
+    test_env_profile_malformed_and_untouched_save();
+    test_plan_simulator_exact_key_wins();
+    test_plan_simulator();
+    test_direct_setting();
+    test_missing_model_is_loud();
+    test_host_cap_eviction_rescues();
+    test_multi_rescue_distinct_slots();
+    test_pinned_host_binding_not_evicted();
+    test_plan_simulator_entry_and_checked_exit();
+    test_shutdown_flushes_unsignaled_pending();
+    test_release_after_simulated_fault();
+    test_write_acquire_eviction_prices_no_d2h();
+    test_device_acquire_prices_copy();
+    test_plan_simulator_rejects_invalid();
+    test_bind_via_acquire_then_read();
+    test_write_acquire_outdates_device();
+    test_stale_host_and_repeated_reads();
+    test_readwrite_refreshes();
+    test_pending_acquire_flushes();
+    test_shutdown_with_live_handles();
+    return g_checks_failed != 0 ? 1 : 0;
+}

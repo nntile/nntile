@@ -281,7 +281,7 @@ def _nntile_extension_kwargs() -> dict:
     # prefix path, an include path, or the sandbox image's /opt/deps.
     include_dirs.append(_nlohmann_include_dir(nntile_lib_dir, torch_lib_dir))
     library_dirs: list[str] = [str(nntile_lib_dir), str(torch_lib_dir)]
-    libraries: list[str] = ["torch_nntile", "nntile"]
+    libraries: list[str] = ["nntile", "torch_nntile"]
     extra_link_args: list[str] = []
 
     if (

@@ -57,6 +57,13 @@ configure_file(
     "${CMAKE_CURRENT_BINARY_DIR}/include/nnhaul/defs.h"
     @ONLY
 )
+# The public headers are copied into the build tree for consumers. The
+# SOURCE tree must win in the engine's own compile lines (the copy is
+# configure-time and would otherwise mask edits until a reconfigure).
+include_directories(BEFORE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/nnhaul"
+)
 # The generated header must be visible to every in-tree consumer,
 # including the wrapper tests that include nnhaul/nnhaul.hh through
 # nntile's harness without linking the nnhaul target directly.
@@ -112,6 +119,8 @@ add_library(nnhaul ${NNHAUL_LIBRARY_TYPE}
     src/cuda_backend.cc
     src/engine.cc
     src/api.cc
+    src/profile.cc
+    src/simulate.cc
 )
 set_target_properties(nnhaul PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(NNHAUL_LIBRARY_TYPE STREQUAL "SHARED")
@@ -272,6 +281,7 @@ if(NNHAUL_BUILD_TESTS)
     nnhaul_test(plan_checker tests/test_plan_checker.cc)
     nnhaul_test(dependency tests/test_dependency.cc)
     nnhaul_test(timing tests/test_timing.cc)
+    nnhaul_test(simulate tests/test_simulate.cc)
     nnhaul_test(plan_trace tests/test_plan_trace.cc)
     nnhaul_test(plan_executor tests/test_plan_executor.cu)
     nnhaul_test(lru_planner tests/test_lru_planner.cc)

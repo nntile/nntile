@@ -24,6 +24,8 @@
 #include <cstdint>
 
 #include <nnhaul/defs.h>
+#include <nnhaul/simulate.hh>
+#include <nnhaul/profile.hh>
 #include <initializer_list>
 #include <stdexcept>
 #include <string>
@@ -476,15 +478,18 @@ void set_default_cpu_worker(WorkerId id);
 
 /*! The duration model's loading surface (the model is supplied by the user): sets D(T, N) — the
  * modeled duration in ns of the codelet's task symbol on the named
- * node. Run-scoped and read-only once the first plan closes (loud
- * after); loud on a foreign worker id. The automatic lane-clock
- * simulation simply does not advance on a missing entry; the
- * duration-model-miss fault belongs to the internal timing pass. */
+ * node. Writes the codelet wildcard entry `codelet=<name>@node=<n>` in
+ * the process-global Profile; a measured exact `codelet=<name>;shapes=...`
+ * entry still wins. Run-scoped and read-only once the first plan closes
+ * (loud after); loud on a foreign worker id. clear_profile() removes the
+ * entry. A missing entry uses the explicit fallback only. */
 void set_duration(Codelet const &codelet, WorkerId worker,
     std::uint64_t ns);
 /*! The duration model's channel half: R(A, B), the modeled transfer
  * rate in bytes per ns over the ordered pair's channel — one COPY's
- * modeled duration is chunk_class_bytes() / R(A, B). Run-scoped and
+ * modeled duration is ceil(occupied span / R(A, B)) when a tile table is
+ * supplied (the engine and PlanSimulator do), else the whole chunk class
+ * divided by R(A, B). Run-scoped and
  * read-only once the first plan closes (loud after); loud on foreign
  * ids or an unordered inventory pair. */
 void set_channel_rate(WorkerId a, WorkerId b, std::uint64_t bytes_per_ns);
@@ -495,7 +500,11 @@ void set_channel_rate(WorkerId a, WorkerId b, std::uint64_t bytes_per_ns);
  * "nothing". */
 struct GraphEnd
 {
+    /*! The batch just planned (issued in execute mode, simulated in
+     * simulate-only mode); 0 when nothing was planned. */
     std::uint64_t issued_seq;
+    /*! True only when a run was submitted for asynchronous execution;
+     * always false in simulate-only mode (the plan completed at close). */
     bool run_pending;
 };
 
@@ -571,6 +580,54 @@ void init(int ncpu,
     int ncuda,
     std::size_t cpu_cap_bytes,
     std::size_t cuda_cap_bytes_each);
+
+/*! Process-wide switch consulted by the NEXT init(): true makes init()
+ * start the simulate-only runtime instead of probing CUDA. It is the
+ * programmatic counterpart of NNHAUL_SIMULATE=1 and is what
+ * torch_nntile.init_context(simulate=True) sets. Loud after a runtime
+ * is initialized. */
+void set_simulation_mode(bool enabled);
+
+/*! Whether the next init() will start in simulate-only mode (the
+ * setter above or NNHAUL_SIMULATE=1). */
+bool simulation_requested();
+/*! The programmatic request alone (no environment): the pre-pin value
+ * a failed init restores. Not a user-facing mode query. */
+bool simulation_mode_pinned();
+
+/*! Fallback duration (ns) for an unmodeled task/node or channel in
+ * simulate-only mode. 0 clears the programmatic override (the
+ * NNHAUL_SIM_DEFAULT_NS environment value, if any, still applies). The
+ * global Profile is the first cost source; this is only its fallback.
+ * Use set_profile_task()/set_profile_channel() for entries that save. */
+void set_simulation_default_ns(std::uint64_t ns);
+
+/*! Starts a SIMULATE-ONLY runtime over a virtual node inventory of
+ * `ncuda` device nodes plus the host: no CUDA probe, no contexts, no
+ * peer enable, no arenas, no lanes, no event provisions, no
+ * workspaces. `peer` is the k*k row-major directed device matrix (row
+ * source, column destination; diagonal ignored); an EMPTY vector means
+ * fully connected, the all-zero matrix means host-staged only.
+ * Caps follow init()'s soft-limit precedence. Batch plans are built,
+ * checked, derived and timed exactly as execute mode does; boundary
+ * acquire/publish plans are derived and timed but not checked. Nothing
+ * issues;
+ * read the products with simulation_result(). acquire() returns a
+ * zero-filled virtual host buffer (values are placeholders). A missing
+ * duration/rate uses the explicit NNHAUL_SIM_DEFAULT_NS fallback when
+ * set, else it is the loud duration-model-miss census. */
+void init_simulated(int ncuda,
+    std::vector<std::uint8_t> const &peer = {},
+    std::size_t cpu_cap_bytes = 0,
+    std::size_t cuda_cap_bytes_each = 0);
+
+/*! True while a simulate-only runtime is initialized. */
+bool is_simulated();
+
+/*! The simulate-only run's products, returned by value. Empty in
+ * execute mode (the execute diagnostic remains
+ * ManagerStats::simulate_makespan_ns). */
+SimulationResult simulation_result();
 
 /*! Barrier-then-join: the queue-close barriers on ALL lanes
  * (every device lane, the host worker's drain), then the host worker

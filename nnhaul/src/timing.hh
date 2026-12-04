@@ -66,6 +66,7 @@ struct SimTraceRecord
     PlanOpKind kind;
     LaneId lane;
     std::uint64_t start_ns, end_ns;
+    double rmse_ns = 0.0;
 };
 
 // One plan's products, returned BESIDE the plan: the
@@ -74,6 +75,7 @@ struct SimTraceRecord
 struct PlanTiming
 {
     std::uint64_t local_makespan_ns = 0;
+    double local_makespan_rmse_ns = 0.0;
     std::vector<SimTraceRecord> records;
 };
 
@@ -87,6 +89,7 @@ struct RunTiming
     std::vector<PlanTiming> plans;
     std::vector<SimTraceRecord> trace;
     std::uint64_t run_makespan_ns = 0;
+    double run_makespan_rmse_ns = 0.0;
 };
 
 // ---- the swimlane frames  ----
@@ -136,7 +139,8 @@ std::string render_swimlanes(
 class TimingPass
 {
   public:
-    TimingPass(NodeInventory const &inv, DurationModel const &model);
+    TimingPass(NodeInventory const &inv, DurationModel const &model,
+        TileTable const *tiles = nullptr);
 
     // One plan's step: the folded owed sets per queue position — at
     // most one entry per op; a missing entry is the empty set; an owed
@@ -160,6 +164,7 @@ class TimingPass
     // lanes included — live at any step, the last simulate's run
     // makespan of the stats surface.
     std::uint64_t run_makespan() const;
+    double run_makespan_rmse() const;
 
     // The whole run trace so far, plans concatenated in issue order.
     std::vector<SimTraceRecord> const &trace() const;
@@ -173,11 +178,16 @@ class TimingPass
   private:
     NodeInventory const *inv_;
     DurationModel const *model_;
+    TileTable const *tiles_ = nullptr; // when set, COPYs move the
+                                       // occupied span, not the class
     std::vector<std::uint64_t> lane_clock_; // run-absolute; zero at
                                             // cold start
+    std::vector<double> lane_clock_rmse_;
     std::vector<bool> touched_;             // the monotone union since
                                             // cold start
     std::unordered_map<OpRef, std::uint64_t> owed_end_;
+    std::unordered_map<OpRef, double> owed_end_rmse_;
+    std::unordered_map<OpRef, LaneId> owed_end_lane_;
     std::vector<SimTraceRecord> trace_;
     std::uint64_t last_plan_seq_ = 0;
     bool have_plan_ = false;

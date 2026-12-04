@@ -24,6 +24,8 @@
 
 #include "host_worker.hh"
 
+#include <nnhaul/profile.hh>
+
 #include <chrono>
 #include <cstdint>
 #include <string>
@@ -237,6 +239,19 @@ void HostWorkerLane::launch(
     it.kind = Item::Kind::Launch;
     it.task = task;
     it.addrs = addrs;
+    push_(it);
+}
+
+void HostWorkerLane::launch_timed(
+    TaskId task, NodeId node, void *const *addrs,
+    std::string const *key)
+{
+    Item it;
+    it.kind = Item::Kind::Launch;
+    it.task = task;
+    it.node = node;
+    it.addrs = addrs;
+    it.profile_key = key;
     push_(it);
 }
 
@@ -536,6 +551,7 @@ void HostEventPool::join(EventHandle e)
 void HostWorkerLane::serve_launch_(Item const &it)
 {
     std::uint64_t const t0 = now_ns_local();
+    bool failed = false;
     try
     {
         if (!resolve_)
@@ -548,19 +564,34 @@ void HostWorkerLane::serve_launch_(Item const &it)
     }
     catch (std::exception const &ex)
     {
+        failed = true;
         std::lock_guard<std::mutex> lock(mu_);
         set_fault_locked_("host-lane fault at a Launch of task " +
             std::to_string(it.task) + ": " + ex.what());
     }
     catch (...)
     {
+        failed = true;
         std::lock_guard<std::mutex> lock(mu_);
         set_fault_locked_("host-lane fault at a Launch of task " +
             std::to_string(it.task) + ": an unknown fault");
     }
-    launch_busy_ns_.fetch_add(
-        now_ns_local() - t0, std::memory_order_relaxed);
+    std::uint64_t const dt = now_ns_local() - t0;
+    launch_busy_ns_.fetch_add(dt, std::memory_order_relaxed);
     launch_count_.fetch_add(1, std::memory_order_relaxed);
+    if (!failed && it.profile_key != nullptr && dt != 0)
+    {
+        try
+        {
+            Profile::global().add_task_sample(
+                *it.profile_key + "@node=" + std::to_string(it.node),
+                dt);
+        }
+        catch (...)
+        {
+            // Profiling is diagnostic.
+        }
+    }
 }
 
 void HostWorkerLane::serve_()

@@ -214,6 +214,25 @@ class PlanExecutor
 
     ~PlanExecutor() = default;
 
+    //! Bind the stable profile-key resolver for TILE_OPs (profiling only).
+    void set_profile_key_resolver(
+        std::function<std::string const *(TaskId)> resolver)
+    {
+        profile_key_resolver_ = std::move(resolver);
+    }
+
+    //! Wait until every stream pump has published all recorded samples.
+    void profile_stream_flush()
+    {
+        for (LaneSlot &s : lanes_)
+        {
+            if (s.lane != nullptr)
+            {
+                s.lane->profile_stream_flush();
+            }
+        }
+    }
+
     PlanExecutor(PlanExecutor const &) = delete;
     PlanExecutor &operator=(PlanExecutor const &) = delete;
     PlanExecutor(PlanExecutor &&) = delete;
@@ -442,7 +461,8 @@ class PlanExecutor
     // One op's device work. The
     // operand-address array is kept alive until the queue-close
     // barrier retires it (the host lane's capture contract).
-    void issue_work(Plan const &plan, std::size_t position, PlanOp const &op);
+    void issue_work(Plan const &plan, std::size_t position, PlanOp const &op,
+        std::string const *profile_key = nullptr);
 
 
     // The mint's host-flag companion: acquire (derivation pass) and
@@ -708,6 +728,14 @@ class PlanExecutor
     // of the file comment): the one dependency pass with its dependency
     // state, the one registry, the applied table.
     Derivation derivation_;
+    //! Profiling: COPY fusion is disabled so every transfer owns its
+    //! stream position; no per-op barrier is used.
+    bool profile_mode_ = false;
+    //! Profiling with no trace: the per-stream cost pump records events
+    //! after each op; with a trace, the trace-stamp path is used instead.
+    bool event_timing_ = false;
+    std::function<std::string const *(TaskId)> profile_key_resolver_;
+    std::vector<std::string> profile_lane_names_;
     EventRegistry registry_;
     BindingTable applied_;
 

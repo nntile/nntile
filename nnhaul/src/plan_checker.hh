@@ -62,6 +62,11 @@ struct CheckInput
                  //    + their accesses
     std::optional<std::vector<EntryBinding>> chain; // the predecessor's
                                                     // exit fold
+    //! Prefix mode (simulate census): fold only the first `fold_limit`
+    //! queue ops (0 is the legal empty prefix), skip the close
+    //! correspondence/identity rows, and return CheckResult::fold.
+    //! Default SIZE_MAX folds the whole plan with its normal close.
+    std::size_t fold_limit = static_cast<std::size_t>(-1);
 };
 
 // ---- the verdict: fault name, position, op, census, exit ----
@@ -97,6 +102,8 @@ struct CheckResult
     std::optional<PlanOp> op;          // the offending op verbatim
     std::optional<Census> census;      // on fail: the diagnostic snapshot
     std::vector<EntryBinding> exit;    // on pass: the exit state
+    //! On a prefix pass: the fold rendered per node with free lists.
+    std::vector<SegmentSnapshot> fold;
 };
 
 // ---- the check (stateless, one pure pass) ----

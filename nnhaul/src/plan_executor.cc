@@ -133,10 +133,17 @@ PlanExecutor::PlanExecutor(NodeInventory const &inv,
     addr_(std::move(addr)),
     contig_(std::move(contig)),
     derivation_(inv),
+    profile_mode_([&] {
+        char const *e = std::getenv("NNHAUL_PROFILE");
+        return e != nullptr && *e != '\0' && std::string(e) != "0";
+    }()),
     registry_()
 {
     // The gate-diagnosis flag (NNHAUL_GATE_TRACE): the gate histogram.
     gate_trace_ = std::getenv("NNHAUL_GATE_TRACE") != nullptr;
+    // The per-stream pumps are active exactly when profiling is on;
+    // tracing is orthogonal (it uses the lane stamps).
+    event_timing_ = profile_mode_;
     host_mint_pool_ = host_mint_pool;
     host_mint_record_ = std::move(host_mint_record);
     if (host_mint_pool_ == nullptr || !host_mint_record_)
@@ -252,6 +259,11 @@ PlanExecutor::PlanExecutor(NodeInventory const &inv,
     // The lane table, indexed by LaneId: exec lanes first (the
     // identity mapping), then the channel lanes.
     lanes_.assign(inv.lane_count(), LaneSlot{});
+    profile_lane_names_.reserve(inv.lane_count());
+    for (LaneId lane = 0; lane < inv.lane_count(); ++lane)
+    {
+        profile_lane_names_.push_back(inv.lane_name(lane));
+    }
     // The per-lane COPY-run state, sized with the lane table
     // (only chan lanes ever open one; the exec/host slots stand
     // closed forever).
@@ -1217,13 +1229,22 @@ void PlanExecutor::issue_wait(
             }
         }
     }
+    if (event_timing_ && consumer != host_exec_lane_)
+    {
+        // The wait itself is not a cost, but its end is the boundary the
+        // following task's duration starts from.
+        submit_(consumer, tag, [this, consumer] {
+            lanes_[consumer].lane->profile_stream_boundary();
+        });
+    }
     copy_diag_all_done();
 }
 
 // ---- the dispatch  ----
 
 void PlanExecutor::issue_work(
-    Plan const &plan, std::size_t position, PlanOp const &op)
+    Plan const &plan, std::size_t position, PlanOp const &op,
+    std::string const *profile_key)
 {
     switch (op.kind)
     {
@@ -1288,7 +1309,7 @@ void PlanExecutor::issue_work(
                  contig_[op.u.copy.src.node](run.src_chunk) &&
                 run.nbytes + nbytes <=
                     contig_[op.u.copy.dst.node](run.dst_chunk));
-        if (run.open && in_alloc
+        if (!profile_mode_ && run.open && in_alloc
             && static_cast<char const *>(run.src) + run.nbytes
                 == static_cast<char const *>(src)
             && static_cast<char *>(run.dst) + run.nbytes
@@ -1408,8 +1429,9 @@ void PlanExecutor::issue_work(
         TaskId const task = op.u.tile_op.task;
         NodeId const node = op.u.tile_op.node;
         submit_(lane, make_op_ref(plan.plan_seq, position),
-            [this, lane, task, node, ptr] {
-                lanes_[lane].lane->launch(task, node, ptr);
+            [this, lane, task, node, ptr, profile_key] {
+                lanes_[lane].lane->launch_timed(
+                    task, node, ptr, profile_key);
             });
         break;
     }
@@ -1763,6 +1785,7 @@ std::size_t PlanExecutor::issue(Plan const &plan)
     std::uint64_t fine_ns[4][kFineCenters] = {};
     std::uint64_t fine_ops[4] = {0, 0, 0, 0};
     tb_loop0 = boundary ? now_ns_local() : 0;
+    std::vector<char> plan_first_op(inv_->lane_count(), 1);
     for (std::size_t p = 0; p < plan.queue.size(); ++p)
     {
         PlanOp const &op = plan.queue[p];
@@ -1914,7 +1937,70 @@ std::size_t PlanExecutor::issue(Plan const &plan)
             }
 
             // The dispatch.
-            issue_work(plan, p, op);
+            if (event_timing_ && lane != host_exec_lane_ &&
+                plan_first_op[static_cast<std::size_t>(lane)] != 0)
+            {
+                // A plan-start boundary: the next task's delta begins at
+                // this stream position, never at the previous plan's tail.
+                submit_(lane, ref, [this, lane] {
+                    lanes_[lane].lane->profile_stream_boundary();
+                });
+                plan_first_op[static_cast<std::size_t>(lane)] = 0;
+            }
+            std::string const *task_profile_key = nullptr;
+            if (event_timing_ && op.kind == PlanOpKind::TileOp &&
+                profile_key_resolver_)
+            {
+                task_profile_key =
+                    profile_key_resolver_(op.u.tile_op.task);
+            }
+            issue_work(plan, p, op, task_profile_key);
+            if (profile_mode_)
+            {
+                // Profiling: no COPY-run fusion, so each COPY has its
+                // own stream position and its own event.
+                if (op.kind == PlanOpKind::Copy)
+                {
+                    flush_copy_run_(lane);
+                }
+            }
+
+            if (event_timing_ && lane != host_exec_lane_)
+            {
+                if (op.kind == PlanOpKind::TileOp)
+                {
+                    NodeId const node = op.u.tile_op.node;
+                    if (task_profile_key != nullptr)
+                    {
+                        submit_(lane, ref,
+                            [this, lane, task_profile_key, node] {
+                                lanes_[lane].lane->profile_stream_task(
+                                    task_profile_key, node);
+                            });
+                    }
+                    else
+                    {
+                        // No key: drop the sample but keep the stream
+                        // boundary so the next op cannot absorb it.
+                        submit_(lane, ref, [this, lane] {
+                            lanes_[lane].lane->profile_stream_boundary();
+                        });
+                    }
+                }
+                else if (op.kind == PlanOpKind::Copy)
+                {
+                    std::uint64_t const bytes = static_cast<std::uint64_t>(
+                        tile_chunk_span(
+                            tiles_->nbytes(op.u.copy.tile),
+                            op.u.copy.index));
+                    std::string const *key = &profile_lane_names_[lane];
+                    submit_(lane, ref,
+                        [this, lane, key, bytes] {
+                            lanes_[lane].lane->profile_stream_copy(
+                                key, bytes);
+                        });
+                }
+            }
 
             if (traced)
             {

@@ -324,6 +324,12 @@ void PlanTrace::arm(std::string path)
     path_ = std::move(path);
 }
 
+void PlanTrace::arm_measure_only()
+{
+    armed_ = true;
+    path_.clear();
+}
+
 void PlanTrace::disarm()
 {
     armed_ = false;
@@ -342,6 +348,43 @@ void PlanTrace::disarm()
 bool PlanTrace::armed() const
 {
     return armed_;
+}
+
+bool PlanTrace::measure_only() const
+{
+    return armed_ && path_.empty();
+}
+
+void PlanTrace::drop_measured_prefix(std::size_t n)
+{
+    if (n >= records_.size())
+    {
+        records_.clear();
+        return;
+    }
+    records_.erase(records_.begin(),
+        records_.begin() + static_cast<std::ptrdiff_t>(n));
+}
+
+void PlanTrace::trim_harvested_blocks()
+{
+    if (blocks_.empty())
+    {
+        return;
+    }
+    std::vector<std::unique_ptr<PlanBlock>> keep;
+    keep.reserve(blocks_.size());
+    block_index_.clear();
+    for (std::unique_ptr<PlanBlock> &block : blocks_)
+    {
+        if (block->harvested)
+        {
+            continue; // records are composed; the registry is dead
+        }
+        block_index_.emplace(block->plan_seq, keep.size());
+        keep.push_back(std::move(block));
+    }
+    blocks_.swap(keep);
 }
 
 // ---- the registration (engine thread, before issue) ----

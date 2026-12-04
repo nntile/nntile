@@ -20,5 +20,6 @@
 #include <nntile/tensor/phase_codec.hh>
 #include <nntile/tile.hh>
 #include <nntile/runtime.hh>
+#include <nntile/simulation.hh>
 #include <nntile/execution_driver.hh>
 #include <nntile/remote_execution_driver.hh>

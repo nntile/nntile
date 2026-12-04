@@ -94,7 +94,9 @@ def subprocess_environ(**extra: str) -> dict[str, str]:
     ld = env.get("LD_LIBRARY_PATH", "")
     # Build-tree libraries are appended; the installed prefix (CI prefix jobs)
     # stays ahead of them so a leftover build tree cannot shadow it.
-    for part in (str(build_root / "nntile"), str(build_root / "nnhaul")):
+    for part in (str(build_root / "nntile"),
+                 str(build_root / "torch_nntile"),
+                 str(build_root / "nnhaul")):
         if part and part not in ld.split(":"):
             ld = f"{ld}:{part}" if ld else part
     prefix_lib = os.environ.get("NNTILE_PREFIX", "")

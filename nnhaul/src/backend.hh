@@ -85,6 +85,14 @@ class ExecLane
     virtual void launch(
         TaskId task, NodeId node, void *const *operand_addrs) = 0;
 
+    //! Launch with a stable profile key (host lane times its body;
+    //! CUDA lanes ignore the key — their stream pump does the timing).
+    virtual void launch_timed(TaskId task, NodeId node,
+        void *const *operand_addrs, std::string const * /*key*/)
+    {
+        launch(task, node, operand_addrs);
+    }
+
     // Appends an ordering marker immediately AFTER the op's device
     // work, completing when everything enqueued on the lane before it
     // completes. Minting never allocates; handles come from the
@@ -154,6 +162,29 @@ class ExecLane
     // point; a stamp the barriers failed to retire is a barrier
     // defect).
     virtual StampFact stamp_read(EventHandle before, EventHandle after) = 0;
+
+    // ---- the per-stream cost pump (profiling only). A CUDA lane
+    //      records one completion event after each op; its own consumer
+    //      thread blocks on that event and publishes the delta from the
+    //      previous completion. A lane without a CUDA stream (the host
+    //      lane) leaves these no-ops. Stamps remain the trace mechanism;
+    //      these hooks are not part of plan semantics. ----
+
+    //! Start/stop the stream's cost pump (idempotent).
+    virtual void profile_stream_start() {}
+    virtual void profile_stream_stop() {}
+    //! Wait until every recorded sample has been published.
+    virtual void profile_stream_flush() {}
+
+    //! Record one completed task/transfer for this lane's cost pump.
+    //! `key` points at stable key storage; `node` is 255 for a channel.
+    virtual void profile_stream_task(std::string const * /*key*/,
+        NodeId /*node*/) {}
+    virtual void profile_stream_copy(std::string const * /*key*/,
+        std::uint64_t /*bytes*/) {}
+    //! A stream-position boundary with no cost to publish (a wait or a
+    //! plan start): the next task's delta starts here.
+    virtual void profile_stream_boundary() {}
 
     // Joins the lane's whole tail. The engine raises barriers only at
     // queue close and run end.

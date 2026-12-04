@@ -25,7 +25,8 @@ void init_context(
     int verbose = 0,
     bool cpu_fallback = false,
     std::size_t cpu_cap_bytes = 0,
-    std::size_t cuda_cap_bytes_each = 0);
+    std::size_t cuda_cap_bytes_each = 0,
+    bool simulate = false);
 
 bool is_context_initialized();
 

@@ -308,6 +308,7 @@ set(GRAPH_RUNTIME_SRC
     "runtime.cc"
     "phase_session.cc"
     "remote_execution_driver.cc"
+    "simulation.cc"
     )
 
 set(GRAPH_TILE_LAYER_SRC

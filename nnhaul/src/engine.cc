@@ -32,12 +32,17 @@
 
 #include "engine.hh"
 
+#include <nnhaul/profile.hh>
+
+#include <fstream>
+
 #include "planner_api.hh"
 
 #include <cuda_runtime.h>
 #include <cublas_v2.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <set>
 #include <utility>
@@ -51,6 +56,7 @@ namespace nnhaul
 thread_local Tls tls;
 
 std::unique_ptr<RuntimeState> rt;
+std::atomic<std::uint64_t> g_runtime_generation{0};
 std::mutex api_mu;
 
 // ---- the dead-pending intrusive list (the O(1) handle list) ----
@@ -786,6 +792,40 @@ void apply_plan_growth(RuntimeState &R, Plan const &plan)
 {
     NodeInventory const &inv = *R.inv;
     std::size_t const nodes = inv.node_count();
+    if (R.simulated_mode)
+    {
+        // Virtual growth: mirror grow_to_wall's plan-visible result.
+        // The derivation's slot space follows after model validation
+        // (engine_issue_batch / run_plan), never here.
+        for (std::size_t n = 0; n < nodes; ++n)
+        {
+            if (n >= plan.growth.size())
+            {
+                continue;
+            }
+            std::size_t const want = plan.growth[n];
+            std::size_t const card =
+                inv.pool_cardinality(static_cast<NodeId>(n));
+            if (want <= card)
+            {
+                continue;
+            }
+            std::size_t const limit = inv.pool_limit(static_cast<NodeId>(n));
+            std::size_t const target = limit != 0 ? limit : want;
+            if (want > target)
+            {
+                std::string const msg =
+                    "nnhaul: plan growth of node " + std::to_string(n) +
+                    " to " + std::to_string(want) +
+                    " chunks hit the wall at " + std::to_string(target) +
+                    " — the plan cannot be honored";
+                R.set_error(msg);
+                throw Error(msg);
+            }
+            R.inv->grow_node(static_cast<NodeId>(n), target);
+        }
+        return;
+    }
     for (std::size_t n = 0; n < nodes; ++n)
     {
         if (n >= plan.growth.size())
@@ -901,6 +941,41 @@ void run_plan(RuntimeState &R, Plan &plan,
         }
     }
 
+    if (R.simulated_mode)
+    {
+        try
+        {
+            engine_validate_sim_model(R, plan, in);
+            for (std::size_t n = 0; n < plan.growth.size(); ++n)
+            {
+                if (plan.growth[n] != 0)
+                {
+                    R.sim_derivation->grow_state(
+                        n, R.inv->pool_cardinality(static_cast<NodeId>(n)));
+                }
+            }
+            PlanDerivation deriv = R.sim_derivation->run(plan);
+            engine_simulate_plan(R, plan, deriv, true);
+        }
+        catch (std::exception const &e)
+        {
+            R.simulation_faulted = true;
+            R.set_error(e.what());
+            throw Error(e.what());
+        }
+        engine_note_plan_ops(R, plan, plan.queue);
+        R.seed = verdict.exit;
+        R.next_plan_seq = plan.plan_seq + 1;
+        R.model_read_only = true;
+        R.planned_ops += plan.queue.size();
+        R.sim_last_plan_seq = plan.plan_seq;
+        for (HandleImpl *impl : swept)
+        {
+            engine_release_swept(R, impl);
+        }
+        return;
+    }
+
     try
     {
         R.executor->execute(plan); // the fused form: issue + close
@@ -939,7 +1014,22 @@ void run_plan(RuntimeState &R, Plan &plan,
     }
 
     engine_note_batch(R, plan, R.executor->last_issue());
-    engine_simulate_plan(R, plan, R.executor->last_derivation());
+    try
+    {
+        engine_simulate_plan(R, plan, R.executor->last_derivation());
+    }
+    catch (std::exception const &)
+    {
+        // Diagnostic-only.
+    }
+    try
+    {
+        engine_profile_plan(R, plan);
+    }
+    catch (std::exception const &)
+    {
+        // Profiling is diagnostic; never fail the run.
+    }
 }
 
 // The pinned-run safety net: a prior plan evicted a chunk under a live
@@ -949,6 +1039,30 @@ void verify_pins(RuntimeState &R)
 {
     SeedIndex idx(R.seed);
     NodeId const host = R.inv->host_id();
+    if (R.simulated_mode)
+    {
+        for (auto const &kv : R.sim_acquired)
+        {
+            HandleImpl const *impl = kv.first;
+            for (std::size_t i = 0; i < impl->n; ++i)
+            {
+                auto b = idx.binding_of(impl->tile_id,
+                    static_cast<ChunkIndex>(i), host);
+                if (!b.has_value())
+                {
+                    std::string msg =
+                        "pinned simulate acquire of tile \"" +
+                        label_of(*impl) + "\" chunk " +
+                        std::to_string(i) +
+                        " lost its host binding — a plan evicted a pinned "
+                        "acquire";
+                    R.set_error(msg);
+                    throw Error(msg);
+                }
+            }
+        }
+        return;
+    }
     for (auto const &kv : R.acquired)
     {
         HandleImpl const *impl = kv.first;
@@ -1100,6 +1214,29 @@ TaskId engine_intern_symbol(RuntimeState &R, Codelet &codelet,
     // row per symbol family, not per instance).
     R.runnable.add(id, runnable_nodes_of(codelet, *R.inv));
     R.task_codelet.emplace(id, codelet.id());
+    {
+        std::string cname = codelet.name();
+        for (char &ch : cname)
+        {
+            if (ch == ';' || ch == '=' || ch == '@' || ch == ':' ||
+                ch == ',' || ch == '#' || ch == '\t' || ch == '\n')
+            {
+                ch = '_';
+            }
+        }
+        std::string key = "codelet=" + cname + ";shapes=";
+        static const char ac[3] = {'r', 'w', 'b'};
+        for (BufShape const &sh : shapes)
+        {
+            key += std::to_string(sh.n) + ":" + std::to_string(sh.nbytes)
+                + ":" + ac[static_cast<int>(sh.access)] + ",";
+        }
+        R.symbol_profile_key[id] = std::move(key);
+    }
+    {
+        std::lock_guard<std::mutex> lock(R.body_mu);
+        R.codelet_names.emplace(codelet.id(), codelet.name());
+    }
     if (!sym_hex.empty())
     {
         static const char access_char[3] = {'r', 'w', 'b'};
@@ -1123,6 +1260,10 @@ void engine_ensure_symbol_registered(RuntimeState &R, TaskId symbol,
     if (!R.symbol_registered.emplace(symbol, node).second)
     {
         return; // one registration per (symbol, node), forever
+    }
+    if (R.simulated_mode)
+    {
+        return; // no backend tables exist
     }
     {
         // The breakdown histogram's name (once per symbol; the map
@@ -1373,11 +1514,20 @@ void engine_init(int ncpu, int ncuda, std::size_t cpu_cap_bytes,
 {
 
     RuntimeState &R = *rt;
-    warn_retired_knobs();
+    if (simulation_mode_requested())
     {
-        static std::atomic<std::uint64_t> epoch{0};
-        R.generation = epoch.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (ncpu != 0 && ncpu != 1)
+        {
+            throw Error("nnhaul::init: ncpu of " + std::to_string(ncpu) +
+                        " is neither 0 nor 1");
+        }
+        engine_init_simulated(ncuda, engine_sim_peer_matrix(ncuda),
+            cpu_cap_bytes, cuda_cap_bytes_each);
+        return;
     }
+    warn_retired_knobs();
+    R.generation = g_runtime_generation.fetch_add(
+        1, std::memory_order_relaxed) + 1;
     g_symbol_count.clear(); // per-runtime diagnostic, not process history
 
     // ncpu is a compatibility parameter — the host node
@@ -1760,6 +1910,19 @@ void engine_init(int ncpu, int ncuda, std::size_t cpu_cap_bytes,
         R.tracer->arm(*path);
     }
     {
+        char const *prof = std::getenv("NNHAUL_PROFILE");
+        if (prof != nullptr && *prof != '\0' && std::string(prof) != "0")
+        {
+            R.profile_collect = true;
+            R.profile_pump_active = true;
+            if (std::string(prof) != "1")
+            {
+                R.profile_path = prof;
+                reload_profile_from_env();
+            }
+        }
+    }
+    {
         std::vector<ExecLane *> execs;
         execs.reserve(R.inv->node_count());
         for (std::size_t d = 0; d < R.exec_lanes.size(); ++d)
@@ -1847,6 +2010,14 @@ void engine_init(int ncpu, int ncuda, std::size_t cpu_cap_bytes,
             },
             R.tiles,
             R.tracer.get());
+        // The lane cost pumps need the stable profile key for a task; the
+        // map's string values are immutable and node-suffix free.
+        R.executor->set_profile_key_resolver(
+            [&R](TaskId task) -> std::string const * {
+                auto const it = R.symbol_profile_key.find(task);
+                return it == R.symbol_profile_key.end() ? nullptr
+                                                        : &it->second;
+            });
     }
 
     // Step 9: the binding table (the executor's applied table) is all
@@ -2077,11 +2248,16 @@ void engine_shutdown()
     {
         R.set_error(e.what());
     }
+    if (R.simulated_mode)
+    {
+        // Only now: the teardown flush above must be allowed to plan.
+        std::lock_guard<std::mutex> lock(R.mu);
+        R.shutting_down = true;
+    }
     try
     {
         // Handles still registered die with the runtime: their
         // bindings drop through one last retirement plan.
-        std::vector<HandleImpl *> remaining;
         for (auto const &kv : R.live_tiles)
         {
             HandleImpl *impl = kv.second;
@@ -2092,23 +2268,37 @@ void engine_shutdown()
                 R.dead_pending_push(impl);
             }
         }
-        std::vector<PlanOp> ops;
-        std::vector<HandleImpl *> swept;
-        engine_retire_ops(R, R.seed, ops, swept);
-        if (!ops.empty())
+        if (R.simulated_mode && R.error_set)
         {
-            Plan plan;
-            plan.plan_seq = R.next_plan_seq;
-            plan.entry = R.seed;
-            plan.queue = std::move(ops);
-            std::vector<SeqTask> seq;
-            run_plan(R, plan, seq);
+            // No trustworthy derivation for a retirement plan after a
+            // fault, but engine-owned handles must still be deleted.
+            for (HandleImpl *impl = R.dead_pending_head; impl != nullptr;)
+            {
+                HandleImpl *next = impl->dead_next;
+                engine_release_swept(R, impl);
+                impl = next;
+            }
         }
         else
         {
-            for (HandleImpl *impl : swept)
+            std::vector<PlanOp> ops;
+            std::vector<HandleImpl *> swept;
+            engine_retire_ops(R, R.seed, ops, swept);
+            if (!ops.empty())
             {
-                engine_release_swept(R, impl);
+                Plan plan;
+                plan.plan_seq = R.next_plan_seq;
+                plan.entry = R.seed;
+                plan.queue = std::move(ops);
+                std::vector<SeqTask> seq;
+                run_plan(R, plan, seq);
+            }
+            else
+            {
+                for (HandleImpl *impl : swept)
+                {
+                    engine_release_swept(R, impl);
+                }
             }
         }
     }
@@ -2129,6 +2319,38 @@ void engine_shutdown()
         impl->swept_pending = false;
         impl->pins = 0; // no Acquired from this runtime can still act
         impl->dead.store(false, std::memory_order_relaxed);
+    }
+
+    if (R.simulated_mode)
+    {
+        std::unordered_map<HandleImpl *, void *> buffers;
+        {
+            std::lock_guard<std::mutex> lock(R.mu);
+            buffers.swap(R.sim_acquired);
+            R.sim_access.clear();
+            R.sim_derivation.reset();
+            R.sim_pass.reset();
+        }
+        for (auto const &kv : buffers)
+        {
+            std::free(kv.second);
+        }
+        // Simulation collects no samples. Save the env-named profile
+        // only if the user edited it after init; never rewrite an
+        // untouched file or create an empty one.
+        if (!R.profile_path.empty() &&
+            Profile::global().generation() != R.profile_generation)
+        {
+            try
+            {
+                Profile::global().save(R.profile_path);
+            }
+            catch (std::exception const &e)
+            {
+                R.set_error(e.what());
+            }
+        }
+        return; // no backend-shaped resource was ever constructed
     }
 
     // The trace dump (past the barriers, nothing can append), then
@@ -2159,6 +2381,22 @@ void engine_shutdown()
     // the lane stops FIRST, then its dependencies go.
     R.host_lane->drain_for_teardown(); // FIFO empty; lane still alive
     R.bridge.reset(); // waiters stop (the lane it kicks still exists)
+    // Stop the per-stream profile pumps while the lane-name key storage
+    // (owned by the executor) and every stream are still alive.
+    for (auto &lane : R.exec_lanes)
+    {
+        if (lane != nullptr)
+        {
+            lane->profile_stream_stop();
+        }
+    }
+    for (auto &chan : R.channels)
+    {
+        if (chan != nullptr)
+        {
+            chan->profile_stream_stop();
+        }
+    }
     if (R.host_mint_stream != nullptr)
     {
         // The twins' record stream: after the bridge's waiters stopped
@@ -2203,6 +2441,17 @@ void engine_shutdown()
         }
     }
     R.host_pool.reset(); // the pinned carve
+    if (!R.profile_path.empty())
+    {
+        try
+        {
+            Profile::global().save(R.profile_path);
+        }
+        catch (std::exception const &e)
+        {
+            R.set_error(e.what());
+        }
+    }
 }
 
 // ---- close-and-plan  ----
@@ -2250,6 +2499,10 @@ void engine_retire_ops(RuntimeState &R,
 GraphEnd engine_issue_batch(RuntimeState &R)
 {
     std::lock_guard<std::mutex> lock(R.mu);
+    if (R.simulated_mode && R.shutting_down)
+    {
+        throw Error("nnhaul: simulate runtime is shutting down");
+    }
     if (R.error_set)
     {
         throw Error(R.error);
@@ -2433,8 +2686,31 @@ GraphEnd engine_issue_batch(RuntimeState &R)
     PlannedBatch pb;
     try
     {
+        // The planner sees the simulator's cost source. A missing
+        // channel uses the constant fallback's effective rate.
+        std::vector<double> planner_rates(R.inv->lane_count(), 0.0);
+        std::uint64_t const sim_fallback =
+            engine_sim_default_ns_value();
+        double const fallback_rate = sim_fallback != 0
+            ? static_cast<double>(chunk_class_bytes()) /
+                static_cast<double>(sim_fallback)
+            : 0.0;
+        for (LaneId lane = 0; lane < R.inv->lane_count(); ++lane)
+        {
+            if (auto c = Profile::global().channel(
+                    R.inv->lane_name(lane));
+                c && std::isfinite(c->mean_rate()) &&
+                c->mean_rate() > 0.0)
+            {
+                planner_rates[lane] = c->mean_rate();
+            }
+            else
+            {
+                planner_rates[lane] = fallback_rate;
+            }
+        }
         pb = planner::run(R.planner_plugin, req, *R.inv, R.tiles,
-            R.channel_rates);
+            planner_rates);
     }
     catch (PlanCensusError const &e)
     {
@@ -2780,6 +3056,78 @@ GraphEnd engine_issue_batch(RuntimeState &R)
         }
     }
 
+    if (R.simulated_mode)
+    {
+        try
+        {
+            engine_validate_sim_model(R, plan, in);
+            for (std::size_t n = 0; n < plan.growth.size(); ++n)
+            {
+                if (plan.growth[n] != 0)
+                {
+                    R.sim_derivation->grow_state(
+                        n, R.inv->pool_cardinality(static_cast<NodeId>(n)));
+                }
+            }
+            PlanDerivation deriv = R.sim_derivation->run(plan);
+            engine_simulate_plan(R, plan, deriv, true);
+        }
+        catch (std::exception const &e)
+        {
+            R.simulation_faulted = true;
+            R.set_error(e.what());
+            throw Error(e.what());
+        }
+        engine_note_plan_ops(R, plan, plan.queue);
+        R.seed = verdict.exit;
+        R.next_plan_seq = plan.plan_seq + 1;
+        R.model_read_only = true;
+        R.batch_counter += 1;
+        R.batches_planned += 1;
+        R.planned_ops += plan.queue.size();
+        R.sim_last_batch = R.batch_counter;
+        R.sim_last_plan_seq = plan.plan_seq;
+
+        for (Task *t = first; t != nullptr; t = t->next)
+        {
+            TaskView v;
+            v.submit_seq = t->submit_seq;
+            v.worker = static_cast<WorkerId>(t->node);
+            v.kind = R.inv->is_host(t->node) ? Kind::Cpu : Kind::Cuda;
+            v.footprint = t->footprint;
+            v.phase = TaskPhase::Done;
+            v.codelet = t->codelet != nullptr ? t->codelet->name()
+                                              : std::string();
+            R.task_log.push_back(std::move(v));
+        }
+        for (Task *t = first; t != nullptr;)
+        {
+            Task *next = t->next;
+            R.arena.free(t);
+            t = next;
+        }
+        for (HandleImpl *impl : swept)
+        {
+            engine_release_swept(R, impl);
+        }
+        {
+            constexpr std::size_t kLogCap = std::size_t{1} << 18;
+            if (R.task_log.size() > kLogCap)
+            {
+                R.task_log.erase(R.task_log.begin(),
+                    R.task_log.end()
+                        - static_cast<std::ptrdiff_t>(kLogCap));
+            }
+            if (R.copy_log_.size() > kLogCap)
+            {
+                R.copy_log_.erase(R.copy_log_.begin(),
+                    R.copy_log_.end()
+                        - static_cast<std::ptrdiff_t>(kLogCap));
+            }
+        }
+        return GraphEnd{R.batch_counter, false};
+    }
+
     std::size_t slot = 0;
     try
     {
@@ -2965,7 +3313,22 @@ std::uint64_t engine_join_oldest(RuntimeState &R)
     R.unretired.pop_front();
 
     engine_note_batch(R, record.plan, R.executor->last_issue());
-    engine_simulate_plan(R, record.plan, record.deriv);
+    try
+    {
+        engine_simulate_plan(R, record.plan, record.deriv);
+    }
+    catch (std::exception const &)
+    {
+        // Diagnostic-only: a model/clock fault never fails the run.
+    }
+    try
+    {
+        engine_profile_plan(R, record.plan);
+    }
+    catch (std::exception const &)
+    {
+        // Profiling is diagnostic; never fail the run.
+    }
 
     // The batch's task views flip to Done; the arena takes the nodes.
     std::size_t ntasks = 0;
@@ -3025,6 +3388,14 @@ void engine_join_all(RuntimeState &R, bool force)
             {
                 R.set_error(e.what());
             }
+            try
+            {
+                engine_profile_plan(R, record.plan);
+            }
+            catch (std::exception const &)
+            {
+                // Profiling is diagnostic.
+            }
             for (Task *t = record.tasks; t != nullptr;)
             {
                 Task *next = t->next;
@@ -3065,8 +3436,502 @@ void engine_sync_close(RuntimeState &R)
 
 // ---- the host acquires  ----
 
+namespace
+{
+//! Price a simulated boundary COPY plan (acquire's D2H/H2D transfers)
+//! through the SAME Derivation/TimingPass the engine uses. Only
+//! lane-carrying COPYs are emitted; the host gather/publish kernel is
+//! not priced (documented fidelity boundary).
+void sim_run_copy_plan(RuntimeState &R, std::vector<PlanOp> ops)
+{
+    if (ops.empty())
+    {
+        return;
+    }
+    Plan plan;
+    plan.plan_seq = R.next_plan_seq;
+    plan.entry = R.seed;
+    plan.queue = std::move(ops);
+
+    // Complete the model BEFORE Derivation mutates carried state: a
+    // missing channel rate must not advance last_seq_/facts.
+    R.sim_model.task_node_ns.clear();
+    R.sim_model.task_node_rmse_ns.clear();
+    R.sim_model.channel_bytes_per_ns.assign(R.inv->lane_count(), 0);
+    R.sim_model.channel_rate_rmse.assign(R.inv->lane_count(), 0.0);
+    std::uint64_t const fallback = engine_sim_default_ns_value();
+    for (PlanOp const &op : plan.queue)
+    {
+        if (op.kind == PlanOpKind::TileOp)
+        {
+            // The boundary publish/gather host act is a protocol no-op
+            // priced at zero; the transfer COPYs carry the cost.
+            R.sim_model.task_node_ns[(
+                static_cast<std::uint64_t>(op.u.tile_op.task) << 8) |
+                op.u.tile_op.node] = 0;
+        }
+    }
+    for (LaneId lane = 0; lane < R.inv->lane_count(); ++lane)
+    {
+        double rate = 0.0;
+        if (engine_sim_channel_rate(R, lane, rate))
+        {
+            R.sim_model.channel_bytes_per_ns[lane] = rate;
+            if (auto c = Profile::global().channel(
+                    R.inv->lane_name(lane)))
+            {
+                R.sim_model.channel_rate_rmse[lane] = c->rmse_rate();
+            }
+        }
+    }
+    for (PlanOp const &op : plan.queue)
+    {
+        if (op.kind != PlanOpKind::Copy)
+        {
+            continue;
+        }
+        LaneId const lane = R.inv->lane_of_chan(
+            op.u.copy.src.node, op.u.copy.dst.node);
+        double rate = 0.0;
+        if (!engine_sim_channel_rate(R, lane, rate) && fallback == 0)
+        {
+            std::string const msg =
+                "simulate boundary census: duration-model-miss for COPY "
+                "channel " + std::to_string(op.u.copy.src.node) + "->" +
+                std::to_string(op.u.copy.dst.node);
+            R.simulation_faulted = true;
+            R.set_error(msg);
+            throw Error(msg);
+        }
+    }
+
+    R.sim_model.copy_fallback_ns = fallback;
+
+    PlanDerivation const d = R.sim_derivation->run(plan);
+    if (!R.sim_pass)
+    {
+        R.sim_pass = std::make_unique<TimingPass>(*R.inv, R.sim_model,
+            &R.tiles);
+    }
+    PlanTiming timing;
+    try
+    {
+        timing = R.sim_pass->run_plan(plan, d.owed_set);
+    }
+    catch (std::exception const &ex)
+    {
+        std::string const msg = std::string("simulate boundary census: ") +
+            ex.what();
+        R.simulation_faulted = true;
+        R.set_error(msg);
+        throw Error(msg);
+    }
+
+    std::vector<OpRef> live;
+    DependencyState const &dep = R.sim_derivation->state();
+    for (OpRef r : dep.producer_)
+    {
+        if (r != kNoRef)
+        {
+            live.push_back(r);
+        }
+    }
+    for (OpRef r : dep.user_)
+    {
+        if (r != kNoRef)
+        {
+            live.push_back(r);
+        }
+    }
+    R.sim_pass->retire(live);
+    R.simulate_makespan_ns = R.sim_pass->run_makespan();
+    R.next_plan_seq = plan.plan_seq + 1;
+    R.model_read_only = true;
+    R.sim_last_plan_seq = plan.plan_seq;
+    R.simulated_ops += plan.queue.size();
+    R.planned_ops += plan.queue.size();
+    R.sim_plans.push_back(PlanSim{plan.plan_seq,
+        timing.local_makespan_ns, timing.local_makespan_rmse_ns,
+        timing.records.size()});
+    engine_note_plan_ops(R, plan, plan.queue);
+}
+} // namespace
+
 void *engine_acquire(RuntimeState &R, HandleImpl &impl, Access access)
 {
+    if (R.simulated_mode)
+    {
+        {
+            std::lock_guard<std::mutex> lock(R.mu);
+            if (R.shutting_down)
+            {
+                throw Error("nnhaul::acquire: runtime is shutting down");
+            }
+        }
+        // The boundary acquire plans the pending batch first, exactly as
+        // the execute path does (engine_issue_batch takes R.mu itself).
+        (void)engine_issue_batch(R);
+        std::lock_guard<std::mutex> lock(R.mu);
+        if (R.shutting_down)
+        {
+            throw Error("nnhaul::acquire: runtime is shutting down");
+        }
+        if (R.error_set)
+        {
+            throw Error(R.error);
+        }
+        if (impl.dead.load(std::memory_order_relaxed))
+        {
+            throw Error("handle \"" + label_of(impl) + "\" is dead");
+        }
+        auto it = R.sim_acquired.find(&impl);
+        if (it == R.sim_acquired.end())
+        {
+            NodeId const host = R.inv->host_id();
+            bool const need_actual = access != Access::Write;
+            std::vector<std::size_t> missing; // no host binding at all
+            std::vector<std::size_t> stale;   // host binding outdated
+            std::set<ChunkId> used;
+            for (EntryBinding const &b : R.seed)
+            {
+                if (b.node == host)
+                {
+                    used.insert(b.chunk);
+                }
+            }
+            for (std::size_t i = 0; i < impl.n; ++i)
+            {
+                bool bound = false;
+                bool actual = false;
+                for (EntryBinding const &b : R.seed)
+                {
+                    if (b.tile == impl.tile_id &&
+                        b.index == static_cast<ChunkIndex>(i) &&
+                        b.node == host)
+                    {
+                        bound = true;
+                        actual = b.actual;
+                        break;
+                    }
+                }
+                if (!bound)
+                {
+                    missing.push_back(i);
+                }
+                else if (need_actual && !actual)
+                {
+                    stale.push_back(i);
+                }
+            }
+            std::vector<ChunkId> assign;
+            std::size_t const card = R.inv->pool_cardinality(host);
+            for (ChunkId c = 0; c < card && assign.size() < missing.size();
+                 ++c)
+            {
+                if (used.find(c) == used.end())
+                {
+                    assign.push_back(c);
+                }
+            }
+            // Every refreshed chunk must have an actual source NOW,
+            // before any mutation. A chunk with no source is the same
+            // caller error execute reports, and it must leave the world
+            // untouched.
+            std::vector<std::size_t> refresh = missing;
+            refresh.insert(refresh.end(), stale.begin(), stale.end());
+            if (need_actual)
+            {
+                for (std::size_t i : refresh)
+                {
+                    bool src = false;
+                    for (EntryBinding const &b : R.seed)
+                    {
+                        if (b.tile == impl.tile_id &&
+                            b.index == static_cast<ChunkIndex>(i) &&
+                            b.node != host && b.actual)
+                        {
+                            src = true;
+                            break;
+                        }
+                    }
+                    if (!src)
+                    {
+                        throw Error("simulate acquire: read of tile " +
+                            std::to_string(impl.tile_id) + " chunk " +
+                            std::to_string(i) +
+                            " that has never been written");
+                    }
+                }
+            }
+            std::size_t grow = missing.size() - assign.size();
+            std::size_t const limit = R.inv->pool_limit(host);
+            // Victims and rescues are only COMMITTED after the limit
+            // check and the buffer allocation succeed.
+            std::vector<std::pair<std::size_t, EntryBinding>> victims;
+            std::vector<PlanOp> rescues;
+            std::vector<PlanOp> unlinks;
+            std::vector<EntryBinding> rescue_bindings;
+            std::vector<EntryBinding> rescue_actualize;
+            std::map<NodeId, std::size_t> dev_targets;
+            auto device_slot = [&](ChunkLoc &out) -> bool {
+                for (std::size_t dn = 0; dn + 1 < R.inv->node_count(); ++dn)
+                {
+                    NodeId const node = static_cast<NodeId>(dn);
+                    std::size_t card_n = R.inv->pool_cardinality(node);
+                    auto tgt = dev_targets.find(node);
+                    if (tgt != dev_targets.end())
+                    {
+                        card_n = tgt->second;
+                    }
+                    std::size_t const lim = R.inv->pool_limit(node);
+                    std::set<ChunkId> used_n;
+                    for (EntryBinding const &o : R.seed)
+                    {
+                        if (o.node == node)
+                        {
+                            used_n.insert(o.chunk);
+                        }
+                    }
+                    for (EntryBinding const &rb : rescue_bindings)
+                    {
+                        if (rb.node == node)
+                        {
+                            used_n.insert(rb.chunk);
+                        }
+                    }
+                    for (ChunkId c = 0; c < card_n; ++c)
+                    {
+                        if (used_n.find(c) == used_n.end())
+                        {
+                            out = ChunkLoc{node, c};
+                            return true;
+                        }
+                    }
+                    if (lim == 0 || card_n + 1 <= lim)
+                    {
+                        dev_targets[node] = lim != 0 ? lim : card_n + 1;
+                        out = ChunkLoc{node,
+                            static_cast<ChunkId>(card_n)};
+                        return true;
+                    }
+                }
+                return false;
+            };
+            for (std::size_t idx = 0;
+                 limit != 0 && card + grow > limit && grow > 0;
+                 ++idx)
+            {
+                if (idx >= R.seed.size())
+                {
+                    break;
+                }
+                EntryBinding const b = R.seed[idx];
+                if (b.node != host || b.tile == impl.tile_id)
+                {
+                    continue;
+                }
+                auto live = R.live_tiles.find(b.tile);
+                if (live != R.live_tiles.end() && live->second->pins > 0)
+                {
+                    continue; // a pinned acquire must not be evicted
+                }
+                bool other_replica = false;
+                for (EntryBinding const &o : R.seed)
+                {
+                    if (o.tile == b.tile && o.index == b.index &&
+                        o.node != host && o.actual)
+                    {
+                        other_replica = true;
+                        break;
+                    }
+                }
+                if (b.actual && !other_replica)
+                {
+                    // The last actual replica: rescue it to a device
+                    // chunk (the real acquire's rescue copy). Reuse an
+                    // existing (outdated) device binding when one stands,
+                    // else place a fresh one.
+                    ChunkLoc dst{0, 0};
+                    bool have_dst = false;
+                    for (EntryBinding const &o : R.seed)
+                    {
+                        if (o.tile == b.tile && o.index == b.index &&
+                            o.node != host)
+                        {
+                            dst = ChunkLoc{o.node, o.chunk};
+                            have_dst = true;
+                            break;
+                        }
+                    }
+                    if (!have_dst)
+                    {
+                        if (!device_slot(dst))
+                        {
+                            continue;
+                        }
+                        rescue_bindings.push_back(EntryBinding{dst.node,
+                            dst.chunk, b.tile, b.index, true});
+                    }
+                    else
+                    {
+                        rescue_actualize.push_back(
+                            EntryBinding{dst.node, dst.chunk, b.tile,
+                                b.index, true});
+                    }
+                    rescues.push_back(make_copy(b.tile, b.index,
+                        ChunkLoc{host, b.chunk}, dst));
+                }
+                victims.emplace_back(idx, b);
+                unlinks.push_back(make_unlink(b.tile, b.index, host,
+                    b.chunk));
+                assign.push_back(b.chunk);
+                --grow;
+            }
+            if (limit != 0 && card + grow > limit)
+            {
+                std::string const msg =
+                    "simulate acquire: host pool-exhaustion — need " +
+                    std::to_string(card + grow) +
+                    " chunks, soft limit is " + std::to_string(limit);
+                throw Error(msg);
+            }
+            // Allocate the placeholder before committing any mutation.
+            void *p = std::calloc(1, impl.nbytes);
+            if (p == nullptr)
+            {
+                throw Error("simulate: cannot allocate a virtual host "
+                            "buffer of " + std::to_string(impl.nbytes) +
+                            " bytes");
+            }
+            for (std::size_t k = victims.size(); k-- > 0;)
+            {
+                R.seed.erase(R.seed.begin() +
+                    static_cast<std::ptrdiff_t>(victims[k].first));
+            }
+            for (EntryBinding const &b : rescue_bindings)
+            {
+                R.seed.push_back(b);
+            }
+            for (EntryBinding const &r : rescue_actualize)
+            {
+                for (EntryBinding &b : R.seed)
+                {
+                    if (b.tile == r.tile && b.index == r.index &&
+                        b.node == r.node && b.chunk == r.chunk)
+                    {
+                        b.actual = true;
+                    }
+                }
+            }
+            for (auto const &kv : dev_targets)
+            {
+                R.inv->grow_node(kv.first, kv.second);
+                R.sim_derivation->grow_state(kv.first, kv.second);
+            }
+            if (grow != 0)
+            {
+                std::size_t const target = limit != 0 ? limit : card + grow;
+                R.inv->grow_node(host, target);
+                R.sim_derivation->grow_state(host, target);
+            }
+            for (std::size_t k = 0; k < grow; ++k)
+            {
+                assign.push_back(static_cast<ChunkId>(card + k));
+            }
+            for (std::size_t k = 0; k < missing.size(); ++k)
+            {
+                R.seed.push_back(EntryBinding{host, assign[k],
+                    impl.tile_id, static_cast<ChunkIndex>(missing[k]),
+                    false});
+            }
+            std::sort(R.seed.begin(), R.seed.end(),
+                [](EntryBinding const &a, EntryBinding const &b) {
+                    return a.node != b.node ? a.node < b.node
+                                             : a.chunk < b.chunk;
+                });
+            it = R.sim_acquired.emplace(&impl, p).first;
+            R.sim_access[&impl] = access;
+
+            if (need_actual || !rescues.empty() || !unlinks.empty())
+            {
+                // Price D2H only for chunks that needed a refresh.
+                std::vector<PlanOp> copies = std::move(rescues);
+                copies.insert(copies.end(), unlinks.begin(),
+                    unlinks.end());
+                std::set<std::size_t> refreshed;
+                if (need_actual)
+                for (std::size_t i : refresh)
+                {
+                    ChunkId host_chunk = 0;
+                    bool host_bound = false;
+                    ChunkLoc dev{0, 0};
+                    bool dev_found = false;
+                    for (EntryBinding const &b : R.seed)
+                    {
+                        if (b.tile != impl.tile_id ||
+                            b.index != static_cast<ChunkIndex>(i))
+                        {
+                            continue;
+                        }
+                        if (b.node == host)
+                        {
+                            host_chunk = b.chunk;
+                            host_bound = true;
+                        }
+                        else if (b.actual && !dev_found)
+                        {
+                            dev = ChunkLoc{b.node, b.chunk};
+                            dev_found = true;
+                        }
+                    }
+                    if (host_bound && dev_found)
+                    {
+                        copies.push_back(make_copy(impl.tile_id,
+                            static_cast<ChunkIndex>(i), dev,
+                            ChunkLoc{host, host_chunk}));
+                        refreshed.insert(i);
+                    }
+                }
+                try
+                {
+                    sim_run_copy_plan(R, std::move(copies));
+                }
+                catch (...)
+                {
+                    std::free(p);
+                    R.sim_acquired.erase(&impl);
+                    R.sim_access.erase(&impl);
+                    throw;
+                }
+                if (need_actual)
+                {
+                    for (std::size_t i : refreshed)
+                    {
+                        for (EntryBinding &b : R.seed)
+                        {
+                            if (b.node == host &&
+                                b.tile == impl.tile_id &&
+                                b.index == static_cast<ChunkIndex>(i))
+                            {
+                                b.actual = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (access != Access::Read)
+        {
+            auto acc = R.sim_access.find(&impl);
+            if (acc == R.sim_access.end() || acc->second == Access::Read)
+            {
+                R.sim_access[&impl] = access;
+            }
+        }
+        impl.pins += 1;
+        (void)access;
+        return it->second;
+    }
     // NO WORLD JOIN (the boundary acquire shape):
     // the pending batch ISSUES —
     // its tasks may write the acquired tile, so the mini-plan's seed
@@ -3588,6 +4453,92 @@ void engine_release(RuntimeState &R, HandleImpl &impl,
     {
         return; // an Acquired from a previous runtime generation
     }
+    if (R.simulated_mode)
+    {
+        std::lock_guard<std::mutex> lock(R.mu);
+        if (R.error_set)
+        {
+            // Faulted run: only release the pin/buffer; no publish plan.
+            if (impl.pins > 0)
+            {
+                impl.pins -= 1;
+            }
+            if (impl.pins == 0)
+            {
+                R.sim_access.erase(&impl);
+                auto held = R.sim_acquired.find(&impl);
+                if (held != R.sim_acquired.end())
+                {
+                    std::free(held->second);
+                    R.sim_acquired.erase(held);
+                }
+            }
+            return;
+        }
+        if (impl.pins > 0)
+        {
+            impl.pins -= 1;
+        }
+        if (impl.pins == 0)
+        {
+            auto acc = R.sim_access.find(&impl);
+            if (acc != R.sim_access.end() && acc->second != Access::Read)
+            {
+                // The unpin publishes the user's bytes: the host
+                // bindings become actual (the real publish TILE_OP).
+                NodeId const host = R.inv->host_id();
+                std::vector<Operand> pub_ops;
+                for (EntryBinding &b : R.seed)
+                {
+                    if (b.tile != impl.tile_id)
+                    {
+                        continue;
+                    }
+                    // The publish TILE_OP marks the host actual and every
+                    // other replica outdated.
+                    bool const was_host = b.node == host;
+                    b.actual = was_host;
+                    if (was_host)
+                    {
+                        pub_ops.push_back(Operand{b.tile, b.index,
+                            Access::Write, b.node, b.chunk});
+                    }
+                }
+                if (!pub_ops.empty())
+                {
+                    std::vector<PlanOp> publish;
+                    publish.push_back(make_tile_op(0, host,
+                        std::move(pub_ops)));
+                    try
+                    {
+                        sim_run_copy_plan(R, std::move(publish));
+                    }
+                    catch (std::exception const &e)
+                    {
+                        R.set_error(e.what());
+                        auto held = R.sim_acquired.find(&impl);
+                        if (held != R.sim_acquired.end())
+                        {
+                            std::free(held->second);
+                            R.sim_acquired.erase(held);
+                        }
+                        return;
+                    }
+                }
+            }
+            if (acc != R.sim_access.end())
+            {
+                R.sim_access.erase(acc);
+            }
+            auto it = R.sim_acquired.find(&impl);
+            if (it != R.sim_acquired.end())
+            {
+                std::free(it->second);
+                R.sim_acquired.erase(it);
+            }
+        }
+        return;
+    }
     std::lock_guard<std::mutex> lock(R.mu);
     if (impl.pins > 0)
     {
@@ -3725,11 +4676,11 @@ void engine_note_retire(RuntimeState &R)
 
 // ---- the accounting and the simulate exposure ----
 
-void engine_note_batch(RuntimeState &R, Plan const &plan,
-    PlanExecutor::PlanIssue const &issue)
+void engine_note_plan_ops(RuntimeState &R, Plan const &plan,
+    std::vector<PlanOp> const &ops)
 {
     std::size_t position = 0;
-    for (PlanOp const &op : issue.issue_log)
+    for (PlanOp const &op : ops)
     {
         switch (op.kind)
         {
@@ -3750,12 +4701,6 @@ void engine_note_batch(RuntimeState &R, Plan const &plan,
                     : ("tile " + std::to_string(op.u.copy.tile));
                 rec.src_node = op.u.copy.src.node;
                 rec.dst_node = op.u.copy.dst.node;
-                // The record's bytes: the COPY's occupied span — the
-                // SAME derivation the dispatch issues (tile_chunk_span
-                // over the registered payload
-                // bytes), never a class-constant stamp: a tail chunk's
-                // record carries its payload remainder, a full chunk's
-                // the whole class.
                 rec.nbytes = tile_chunk_span(
                     R.tiles.nbytes(op.u.copy.tile), op.u.copy.index);
                 R.copy_log_.push_back(std::move(rec));
@@ -3769,28 +4714,226 @@ void engine_note_batch(RuntimeState &R, Plan const &plan,
     }
 }
 
-void engine_simulate_plan(RuntimeState &R, Plan const &plan,
-    PlanDerivation const &deriv)
+void engine_profile_plan(RuntimeState &R, Plan const &plan)
 {
-    // Completeness first (a miss belongs to an explicit simulate's
-    // census; the engine's exposure simply does not advance on a
-    // miss): every TILE_OP's (codelet, node) duration and every COPY's
+    if (R.profile_pump_active || !R.profile_collect ||
+        R.tracer == nullptr || !R.tracer->armed())
+    {
+        return;
+    }
+    auto const &records = R.tracer->measured_records();
+    for (std::size_t ri = R.profile_cursor; ri < records.size(); ++ri)
+    {
+        MeasuredTraceRecord const &rec = records[ri];
+        if (rec.plan_seq != plan.plan_seq ||
+            rec.op_position >= plan.queue.size())
+        {
+            continue;
+        }
+        PlanOp const &op = plan.queue[rec.op_position];
+        std::uint64_t const ticks =
+            rec.end_ns > rec.start_ns ? rec.end_ns - rec.start_ns : 0;
+        if (op.kind == PlanOpKind::TileOp)
+        {
+            auto key = R.symbol_profile_key.find(op.u.tile_op.task);
+            if (key != R.symbol_profile_key.end() && ticks != 0)
+            {
+                Profile::global().add_task_sample(
+                    key->second + "@node=" +
+                        std::to_string(op.u.tile_op.node), ticks);
+            }
+        }
+        else if (op.kind == PlanOpKind::Copy && ticks != 0 &&
+                 rec.bytes != 0)
+        {
+            Profile::global().add_channel_sample(
+                R.inv->lane_name(rec.lane), rec.bytes, ticks);
+        }
+    }
+    R.profile_cursor = records.size();
+    if (R.tracer->measure_only() && R.profile_cursor != 0)
+    {
+        R.tracer->drop_measured_prefix(R.profile_cursor);
+        // A profiling run is unbounded by design: erase the composed
+        // block registries too, or memory grows with every plan.
+        R.tracer->trim_harvested_blocks();
+        R.profile_cursor = 0;
+    }
+}
+
+void engine_note_batch(RuntimeState &R, Plan const &plan,
+    PlanExecutor::PlanIssue const &issue)
+{
+    engine_note_plan_ops(R, plan, issue.issue_log);
+}
+
+RuntimeState::~RuntimeState()
+{
+    // Stop the per-stream cost pumps before any key storage, executor,
+    // or lane is destroyed. Idempotent with the normal shutdown path.
+    for (auto &lane : exec_lanes)
+    {
+        if (lane != nullptr)
+        {
+            lane->profile_stream_stop();
+        }
+    }
+    for (auto &chan : channels)
+    {
+        if (chan != nullptr)
+        {
+            chan->profile_stream_stop();
+        }
+    }
+}
+
+namespace
+{
+std::uint64_t profile_ticks(double mean)
+{
+    if (!std::isfinite(mean) || mean < 0.0 ||
+        mean >= static_cast<double>(
+            std::numeric_limits<std::int64_t>::max()))
+    {
+        throw std::runtime_error(
+            "profile entry has a non-representable mean duration");
+    }
+    return static_cast<std::uint64_t>(std::llround(mean));
+}
+} // namespace
+
+bool engine_sim_task_cost(RuntimeState &R, TaskId task, NodeId node,
+    std::uint64_t &ticks)
+{    auto pk = R.symbol_profile_key.find(task);
+    if (pk != R.symbol_profile_key.end())
+    {
+        if (auto c = Profile::global().task(
+                pk->second + "@node=" + std::to_string(node)))
+        {
+            ticks = profile_ticks(c->mean());
+            return true;
+        }
+    }
+    auto tc = R.task_codelet.find(task);
+    if (tc != R.task_codelet.end())
+    {
+        auto nm = R.codelet_names.find(tc->second);
+        if (nm != R.codelet_names.end())
+        {
+            std::string cname = nm->second;
+            for (char &ch : cname)
+            {
+                if (ch == ';' || ch == '=' || ch == '@' || ch == ':' ||
+                    ch == ',' || ch == '#' || ch == '\t' || ch == '\n')
+                {
+                    ch = '_';
+                }
+            }
+            if (auto c = Profile::global().task(
+                    "codelet=" + cname + "@node=" +
+                        std::to_string(node)))
+            {
+                ticks = profile_ticks(c->mean());
+                return true;
+            }
+        }
+
+    }
+    std::uint64_t const fallback = engine_sim_default_ns_value();
+    if (fallback != 0)
+    {
+        ticks = fallback;
+        return true;
+    }
+    return false;
+}
+
+double engine_sim_task_rmse(RuntimeState &R, TaskId task, NodeId node)
+{
+    auto pk = R.symbol_profile_key.find(task);
+    if (pk != R.symbol_profile_key.end())
+    {
+        if (auto c = Profile::global().task(
+                pk->second + "@node=" + std::to_string(node)))
+        {
+            return c->rmse();
+        }
+    }
+    auto tc = R.task_codelet.find(task);
+    if (tc != R.task_codelet.end())
+    {
+        auto nm = R.codelet_names.find(tc->second);
+        if (nm != R.codelet_names.end())
+        {
+            std::string cname = nm->second;
+            for (char &ch : cname)
+            {
+                if (ch == ';' || ch == '=' || ch == '@' || ch == ':' ||
+                    ch == ',' || ch == '#' || ch == '\t' || ch == '\n')
+                {
+                    ch = '_';
+                }
+            }
+            if (auto c = Profile::global().task(
+                    "codelet=" + cname + "@node=" +
+                        std::to_string(node)))
+            {
+                return c->rmse();
+            }
+        }
+    }
+    return 0.0;
+}
+
+bool engine_sim_channel_rate(RuntimeState &R, LaneId lane,
+    double &bytes_per_tick)
+{
+    if (lane == kNoLane)
+    {
+        return false;
+    }
+    if (auto c = Profile::global().channel(R.inv->lane_name(lane)))
+    {
+        if (std::isfinite(c->mean_rate()) &&
+            c->mean_rate() > 0.0)
+        {
+            bytes_per_tick = c->mean_rate();
+            return true;
+        }
+    }
+    if (engine_sim_default_ns_value() != 0)
+    {
+        bytes_per_tick = 0.0; // priced by copy_fallback_ns
+        return true;
+    }
+    return false;
+}
+
+void engine_simulate_plan(RuntimeState &R, Plan const &plan,
+    PlanDerivation const &deriv, bool required)
+{
+    std::uint64_t const fallback = engine_sim_default_ns_value();
+    auto duration_of = [&](TaskId task, NodeId node,
+                           std::uint64_t &out) -> bool {
+        return engine_sim_task_cost(R, task, node, out);
+    };
+
+    // Completeness: every TILE_OP's (codelet, node) and every COPY's
     // channel rate must be modeled.
     for (PlanOp const &op : plan.queue)
     {
+        std::uint64_t tmp = 0;
         if (op.kind == PlanOpKind::TileOp)
         {
-            auto tc = R.task_codelet.find(op.u.tile_op.task);
-            if (tc == R.task_codelet.end())
+            if (!duration_of(op.u.tile_op.task, op.u.tile_op.node, tmp))
             {
-                return;
-            }
-            std::uint64_t const key =
-                (static_cast<std::uint64_t>(tc->second) << 8) |
-                op.u.tile_op.node;
-            if (R.duration_by_codelet.find(key) ==
-                R.duration_by_codelet.end())
-            {
+                if (required)
+                {
+                    throw std::runtime_error(
+                        "simulate: duration-model-miss for TILE_OP task " +
+                        std::to_string(op.u.tile_op.task) + " on node " +
+                        std::to_string(op.u.tile_op.node));
+                }
                 return;
             }
         }
@@ -3798,30 +4941,37 @@ void engine_simulate_plan(RuntimeState &R, Plan const &plan,
         {
             LaneId const lane = R.inv->lane_of_chan(
                 op.u.copy.src.node, op.u.copy.dst.node);
-            if (lane == kNoLane ||
-                static_cast<std::size_t>(lane) >=
-                    R.channel_rates.size() ||
-                R.channel_rates[lane] == 0)
+            double rate = 0.0;
+            bool const rated = engine_sim_channel_rate(R, lane, rate);
+            if (!rated && fallback == 0)
             {
+                if (required)
+                {
+                    throw std::runtime_error(
+                        "simulate: duration-model-miss for COPY channel " +
+                        std::to_string(op.u.copy.src.node) + "->" +
+                        std::to_string(op.u.copy.dst.node));
+                }
                 return;
             }
         }
     }
 
-    // The owed origins must be timed too: a plan whose owed sets name
-    // an op of a SKIPPED plan skips as well — its start rule would
-    // demand a simulated end that was never registered (the chunk's
-    // USER fact never resets, so freed-and-reused chunks
-    // keep owing their last producers across plans).
-    for (std::vector<OpRef> const &owed : deriv.owed_set)
+    // The owed origins must be timed too (execute exposure only: in
+    // required mode every plan is simulated, so no skipped origin).
+    if (!required)
     {
-        for (OpRef ref : owed)
+        for (std::vector<OpRef> const &owed : deriv.owed_set)
         {
-            std::uint64_t const origin = ref >> 32;
-            if (origin != plan.plan_seq &&
-                R.simulated_plans.find(origin) == R.simulated_plans.end())
+            for (OpRef ref : owed)
             {
-                return;
+                std::uint64_t const origin = ref >> 32;
+                if (origin != plan.plan_seq &&
+                    R.simulated_plans.find(origin) ==
+                        R.simulated_plans.end())
+                {
+                    return;
+                }
             }
         }
     }
@@ -3829,32 +4979,66 @@ void engine_simulate_plan(RuntimeState &R, Plan const &plan,
     // The instance-keyed view (the model's consumers name instances;
     // the loading surface names codelets).
     R.sim_model.task_node_ns.clear();
-    R.sim_model.channel_bytes_per_ns = R.channel_rates;
+    R.sim_model.task_node_rmse_ns.clear();
+    R.sim_model.channel_bytes_per_ns.assign(R.inv->lane_count(), 0);
+    R.sim_model.channel_rate_rmse.assign(R.inv->lane_count(), 0.0);
+    R.sim_model.copy_fallback_ns = fallback;
+    for (LaneId lane = 0; lane < R.inv->lane_count(); ++lane)
+    {
+        double rate = 0.0;
+        if (engine_sim_channel_rate(R, lane, rate))
+        {
+            R.sim_model.channel_bytes_per_ns[lane] = rate;
+            if (auto c = Profile::global().channel(
+                    R.inv->lane_name(lane)))
+            {
+                R.sim_model.channel_rate_rmse[lane] = c->rmse_rate();
+            }
+        }
+    }
     for (PlanOp const &op : plan.queue)
     {
         if (op.kind != PlanOpKind::TileOp)
         {
             continue;
         }
-        std::uint32_t const codelet = R.task_codelet[op.u.tile_op.task];
-        std::uint64_t const ckey =
-            (static_cast<std::uint64_t>(codelet) << 8) |
-            op.u.tile_op.node;
+        std::uint64_t d = 0;
+        if (!duration_of(op.u.tile_op.task, op.u.tile_op.node, d))
+        {
+            // The completeness pass saw an entry, but the Profile is
+            // editable and may have changed since. Never store a zero
+            // duration for a missing entry.
+            if (required)
+            {
+                throw std::runtime_error(
+                    "simulate: duration-model-miss for TILE_OP task " +
+                    std::to_string(op.u.tile_op.task) + " on node " +
+                    std::to_string(op.u.tile_op.node));
+            }
+            return;
+        }
         R.sim_model.task_node_ns[(
             static_cast<std::uint64_t>(op.u.tile_op.task) << 8) |
-            op.u.tile_op.node] = R.duration_by_codelet[ckey];
+            op.u.tile_op.node] = d;
+        R.sim_model.task_node_rmse_ns[(
+            static_cast<std::uint64_t>(op.u.tile_op.task) << 8) |
+            op.u.tile_op.node] =
+            engine_sim_task_rmse(R, op.u.tile_op.task,
+                op.u.tile_op.node);
     }
     if (!R.sim_pass)
     {
-        R.sim_pass = std::make_unique<TimingPass>(*R.inv, R.sim_model);
+        R.sim_pass = std::make_unique<TimingPass>(*R.inv, R.sim_model,
+            &R.tiles);
     }
-    R.sim_pass->run_plan(plan, deriv.owed_set);
+    PlanTiming const timing = R.sim_pass->run_plan(plan, deriv.owed_set);
 
-    // The retire seam: the live refs are every op a current fact of
-    // the dependency state names (a USER fact or a PRODUCER fact; the
-    // USER fact never resets).
+    // The retire seam: every op a current fact of the dependency state
+    // names.
     std::vector<OpRef> live;
-    DependencyState const &dep = R.executor->dep_state();
+    DependencyState const &dep = R.simulated_mode
+        ? R.sim_derivation->state()
+        : R.executor->dep_state();
     for (OpRef r : dep.producer_)
     {
         if (r != kNoRef)
@@ -3872,6 +5056,15 @@ void engine_simulate_plan(RuntimeState &R, Plan const &plan,
     R.sim_pass->retire(live);
     R.simulate_makespan_ns = R.sim_pass->run_makespan();
     R.simulated_plans.insert(plan.plan_seq);
+
+    if (R.simulated_mode)
+    {
+        R.sim_last_plan_seq = plan.plan_seq;
+        R.simulated_ops += plan.queue.size();
+        R.sim_plans.push_back(PlanSim{plan.plan_seq,
+            timing.local_makespan_ns, timing.local_makespan_rmse_ns,
+            timing.records.size()});
+    }
 }
 
 } // namespace nnhaul
