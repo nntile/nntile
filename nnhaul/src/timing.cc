@@ -172,6 +172,7 @@ TimingPass::TimingPass(NodeInventory const &inv, DurationModel const &model,
     // union empty. The lane set is inventory truth, static for the run.
     lane_clock_.assign(inv.lane_count(), 0);
     lane_clock_rmse_.assign(inv.lane_count(), 0.0);
+    lane_derived_.assign(inv.lane_count(), false);
     touched_.assign(inv.lane_count(), false);
 }
 
@@ -241,7 +242,7 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         // registry-miss analog - loud.
         double start = lane_clock_[l];
         double start_rmse = lane_clock_rmse_[l];
-        OpRef start_src = kNoRef;
+        bool start_from_owed = false;
         if (p < owed_sets.size())
         {
             for (OpRef a : owed_sets[p])
@@ -267,13 +268,14 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
                     !almost_equal(it->second, start))
                 {
                     start = it->second;
-                    start_src = a;
+                    start_from_owed = true;
                     auto const rit = owed_end_rmse_.find(a);
                     start_rmse = rit == owed_end_rmse_.end()
                         ? 0.0 : rit->second;
                 }
                 else if (almost_equal(it->second, start))
                 {
+                    start_from_owed = true;
                     auto const rit = owed_end_rmse_.find(a);
                     if (rit != owed_end_rmse_.end())
                     {
@@ -299,6 +301,7 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         double const end_rmse = std::hypot(start_rmse, d_rmse);
         lane_clock_[l] = end;
         lane_clock_rmse_[l] = end_rmse;
+        lane_derived_[l] = d == 0.0 && start_from_owed;
         owed_end_[make_op_ref(plan.plan_seq, p)] = end;
         owed_end_rmse_[make_op_ref(plan.plan_seq, p)] = end_rmse;
         owed_end_lane_[make_op_ref(plan.plan_seq, p)] = l;
@@ -320,13 +323,10 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         }
         else if (almost_equal(end, out.local_makespan))
         {
-            // A zero-duration op whose start came from another tied
-            // lane adds no new end information: its end_rmse already
-            // contains that lane's uncertainty.
-            bool const causal_dup = d == 0.0 && start_src != kNoRef &&
-                owed_end_lane_.find(start_src) != owed_end_lane_.end() &&
-                owed_end_lane_.at(start_src) != l &&
-                local_max_terms.count(owed_end_lane_.at(start_src)) != 0;
+            // A zero-duration op whose start binds an owed end adds no
+            // new end information: its end_rmse already contains that
+            // upstream uncertainty.
+            bool const causal_dup = d == 0.0 && start_from_owed;
             if (!causal_dup)
             {
                 local_max_terms[l] = end_rmse;
@@ -413,9 +413,15 @@ double TimingPass::run_makespan_rmse() const
         }
         else if (almost_equal(lane_clock_[l], best))
         {
-            // Distinct lanes: treated as independent, the conservative
-            // choice when shared upstream uncertainty is unknown.
-            rmse = std::hypot(rmse, lr);
+            // A lane whose clock is an inherited zero-duration end adds
+            // no new uncertainty; the source lane's term already has it.
+            if (!lane_derived_[l])
+            {
+                // Distinct lanes: treated as independent, the
+                // conservative choice when shared upstream uncertainty
+                // is unknown.
+                rmse = std::hypot(rmse, lr);
+            }
         }
     }
     return rmse;

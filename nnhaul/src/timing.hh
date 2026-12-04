@@ -179,6 +179,7 @@ class TimingPass
                                        // occupied span, not the class
     std::vector<double> lane_clock_; // run-absolute µs; zero at cold start
     std::vector<double> lane_clock_rmse_;
+    std::vector<bool> lane_derived_; // clock is an inherited (zero-d) end
     std::vector<bool> touched_;             // the monotone union since
                                             // cold start
     std::unordered_map<OpRef, double> owed_end_;

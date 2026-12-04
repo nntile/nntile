@@ -216,7 +216,7 @@ It ships the headers under `include/nnhaul/` and a CMake package under
 ```cmake
 cmake_minimum_required(VERSION 3.18)
 project(myapp LANGUAGES CXX)
-find_package(nnhaul 1.0 REQUIRED)   # -DCMAKE_PREFIX_PATH=/opt/nnhaul
+find_package(nnhaul 2.0 REQUIRED)   # -DCMAKE_PREFIX_PATH=/opt/nnhaul
 add_executable(myapp myapp.cc)
 target_link_libraries(myapp PRIVATE nnhaul::nnhaul)
 ```
