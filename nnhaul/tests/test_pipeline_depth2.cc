@@ -66,6 +66,14 @@ void slow_fill(void **buffers, void *cl_args) noexcept
     }
 }
 
+// A host write body: marks the acquired host replica publishable.
+void host_write(void **buffers, void *cl_args) noexcept
+{
+    (void) cl_args;
+    auto *b = static_cast<nnhaul::Buffer *>(buffers[0]);
+    std::memset(b->get_ptr<unsigned char>(), 0, b->nbytes());
+}
+
 // The host consumer of the LIVE predecessor's output (C = A + 1): its
 // launch gates on the predecessor's device op — the host-lane wait of
 // a device mint, with the staging COPY's wait riding the late record
@@ -105,10 +113,12 @@ int main()
     nnhaul::Codelet fill("pipe-fill", nullptr, slow_fill, nullptr);
     nnhaul::Codelet add1("pipe-add1", host_add1, nullptr, nullptr);
     nnhaul::Codelet reader("pipe-read", nullptr, dev_read, nullptr);
-    // A modeled duration so the execute-mode timing pass has a cost; the
-    // fallback prices the boundary plan's host act as well.
-    nnhaul::set_duration(fill, nnhaul::cuda_worker, 1.0);
-    nnhaul::set_simulation_default(1.0);
+    nnhaul::Codelet hostw("pipe-hostw", host_write, nullptr, nullptr);
+    // Zero device cost, so the deferred block's makespan increase comes
+    // only from the boundary plan (priced by the fallback), not from the
+    // batch that carries it.
+    nnhaul::set_duration(fill, nnhaul::cuda_worker, 0.0);
+    nnhaul::set_simulation_default(1000.0);
 
     nnhaul::Handle a(1024);
     nnhaul::Handle c(1024);
@@ -178,21 +188,22 @@ int main()
     // ---- a boundary plan released while an older batch is unretired:
     //      its simulation defers behind that batch, then drains ----
     {
-        double const before =
-            nnhaul::manager_stats().simulate_makespan;
         nnhaul::Handle dx(512);
         nnhaul::insert(fill, {{&dx, nnhaul::Access::Write}}, &pattern,
             sizeof(pattern), nnhaul::cuda_worker);
         (void) nnhaul::signal_graph_end(); // unretired
+        std::uint64_t const sims_before =
+            nnhaul::manager_stats().deferred_sims;
+        nnhaul::Handle hb(512);
         {
-            nnhaul::Handle hb(512);
-            {
-                auto wb = hb.acquire(nnhaul::Access::Write);
-            } // release publishes a boundary plan behind dx
-        }
+            auto wb = hb.acquire(nnhaul::Access::Write);
+            nnhaul::insert(hostw, {{&hb, nnhaul::Access::Write}},
+                nullptr, 0, nnhaul::host_worker());
+            (void) nnhaul::signal_graph_end(); // second unretired batch
+        } // release publishes a boundary plan behind it
         (void) nnhaul::join_predecessor();
         nnhaul::wait();
-        CHECK(nnhaul::manager_stats().simulate_makespan > before);
+        CHECK(nnhaul::manager_stats().deferred_sims > sims_before);
     }
 
     // ---- the loud third-batch abort (the last phase: it poisons the

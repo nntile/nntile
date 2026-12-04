@@ -3380,6 +3380,7 @@ static void engine_drain_deferred_sim(RuntimeState &R)
     {
         RuntimeState::DeferredSim d = std::move(R.deferred_sim.front());
         R.deferred_sim.pop_front();
+        ++R.deferred_sims;
         try
         {
             engine_simulate_plan(R, d.plan, d.deriv, d.required,
@@ -5139,6 +5140,7 @@ void engine_simulate_plan_ordered(RuntimeState &R, Plan const &plan,
         }
         RuntimeState::DeferredSim d = std::move(front);
         R.deferred_sim.pop_front();
+        ++R.deferred_sims;
         try
         {
             engine_simulate_plan(R, d.plan, d.deriv, d.required,

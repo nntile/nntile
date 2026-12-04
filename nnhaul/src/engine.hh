@@ -479,6 +479,8 @@ struct RuntimeState
     // Execute-mode diagnostics stop after a model/clock fault instead of
     // consuming a partially advanced timing pass.
     bool sim_stopped = false;
+    // Deferred boundary plans the diagnostics actually simulated.
+    std::uint64_t deferred_sims = 0;
     bool model_read_only = false;
     // The plans the timing pass actually RAN (the exposure is
     // opportunistic — plans naming unmodeled symbols or channels
