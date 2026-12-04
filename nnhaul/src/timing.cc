@@ -208,6 +208,59 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
     // max. A later tie on the same lane replaces (never adds) that
     // lane's term.
     std::unordered_map<LaneId, double> local_max_terms;
+    std::unordered_map<LaneId, std::vector<LaneId>> local_max_folded;
+    auto add_local_term = [&](LaneId key, double value,
+        std::vector<LaneId> const &folded) {
+        if (key == kNoLane)
+        {
+            return;
+        }
+        auto const existing = local_max_terms.find(key);
+        if (existing != local_max_terms.end())
+        {
+            // The same lane's later end already includes the earlier
+            // one: replace, never add.
+            local_max_terms[key] = value;
+            local_max_folded[key] = folded;
+            double combined = 0.0;
+            for (auto const &kv : local_max_terms)
+            {
+                combined = std::hypot(combined, kv.second);
+            }
+            out.local_makespan_rmse = combined;
+            return;
+        }
+        for (auto const &kv : local_max_folded)
+        {
+            if (std::find(kv.second.begin(), kv.second.end(), key) !=
+                kv.second.end())
+            {
+                return; // already represented by a folded term
+            }
+        }
+        for (auto it = local_max_folded.begin();
+             it != local_max_folded.end();)
+        {
+            if (std::find(folded.begin(), folded.end(), it->first) !=
+                folded.end())
+            {
+                local_max_terms.erase(it->first);
+                it = local_max_folded.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+        local_max_terms[key] = value;
+        local_max_folded[key] = folded;
+        double combined = 0.0;
+        for (auto const &kv : local_max_terms)
+        {
+            combined = std::hypot(combined, kv.second);
+        }
+        out.local_makespan_rmse = combined;
+    };
     for (std::size_t p = 0; p < plan.queue.size(); ++p)
     {
         PlanOp const &op = plan.queue[p];
@@ -250,9 +303,22 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         double const own_rmse = lane_clock_rmse_[l];
         LaneId const own_source = lane_source_[l];
         std::vector<LaneId> sources;
-        if (own_rmse > 0.0 && own_source != kNoLane)
+        if (own_rmse > 0.0)
         {
-            sources.push_back(own_source);
+            if (own_source == kNoLane || own_source == l)
+            {
+                // Carry the lane's already-folded set forward; a fresh
+                // independent lane folds only itself.
+                sources = lane_supersedes_[l];
+                if (sources.empty())
+                {
+                    sources.push_back(l);
+                }
+            }
+            else
+            {
+                sources.push_back(own_source);
+            }
         }
         if (p < owed_sets.size())
         {
@@ -342,7 +408,8 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         {
             source = sources.front();
         }
-        else if (own_rmse > 0.0 && own_source == l)
+        else if (own_rmse > 0.0 &&
+                 (own_source == l || own_source == kNoLane))
         {
             // This lane contributes its own independent term and folds
             // the other tied sources; it can represent the combination.
@@ -353,11 +420,22 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         lane_source_[l] = source;
         if (source == l)
         {
+            if (std::find(sources.begin(), sources.end(), l) ==
+                sources.end())
+            {
+                sources.push_back(l);
+            }
+            lane_supersedes_[l] = sources;
+        }
+        else if (source == kNoLane)
+        {
+            // Keep the combination's folded set for later ops on this
+            // lane.
             lane_supersedes_[l] = sources;
         }
         else
         {
-            lane_supersedes_[l].clear();
+            lane_supersedes_[l].assign(1, source);
         }
         owed_end_[make_op_ref(plan.plan_seq, p)] = end;
         owed_end_rmse_[make_op_ref(plan.plan_seq, p)] = end_rmse;
@@ -368,6 +446,10 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         SimTraceRecord const rec{p, op.kind, l, start, end, d_rmse};
         trace_.push_back(rec);
         out.records.push_back(rec);
+        LaneId term_key = (source == kNoLane || source == l)
+            ? l : source;
+        std::vector<LaneId> const term_folded = term_key == l
+            ? lane_supersedes_[l] : std::vector<LaneId>{source};
         if (!have_local_max ||
             (end > out.local_makespan &&
              !almost_equal(end, out.local_makespan)))
@@ -376,49 +458,13 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
                                          // over this plan's OWN ops
             out.local_makespan_rmse = end_rmse;
             local_max_terms.clear();
-            if (source != kNoLane)
-            {
-                local_max_terms[source] = end_rmse;
-            }
+            local_max_folded.clear();
+            add_local_term(term_key, end_rmse, term_folded);
             have_local_max = true;
         }
         else if (almost_equal(end, out.local_makespan))
         {
-            if (source == kNoLane)
-            {
-                // A combination folds its constituent sources: drop the
-                // ones already counted here and add the combined term.
-                for (LaneId s : sources)
-                {
-                    local_max_terms.erase(s);
-                }
-                local_max_terms[l] = end_rmse;
-                double combined = 0.0;
-                for (auto const &kv : local_max_terms)
-                {
-                    combined = std::hypot(combined, kv.second);
-                }
-                out.local_makespan_rmse = combined;
-            }
-            else
-            {
-                if (source == l)
-                {
-                    // This end already folds its start sources in; drop
-                    // their separate terms so they are not added twice.
-                    for (LaneId s : sources)
-                    {
-                        local_max_terms.erase(s);
-                    }
-                }
-                local_max_terms[source] = end_rmse;
-                double combined = 0.0;
-                for (auto const &kv : local_max_terms)
-                {
-                    combined = std::hypot(combined, kv.second);
-                }
-                out.local_makespan_rmse = combined;
-            }
+            add_local_term(term_key, end_rmse, term_folded);
         }
     }
 
