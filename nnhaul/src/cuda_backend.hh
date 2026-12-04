@@ -304,17 +304,9 @@ class CudaLaneOps
     std::vector<std::uint64_t> stamp_values_;
     std::vector<bool> stamp_leased_; // the lease bitmap, provision bits
     std::vector<EventHandle> stamp_free_;
-    // Profiling-only timing provision: one timing-enabled CUDA event per
-    // stamp position instead of a host clock read. The event chain gives
-    // each op's DEVICE execution interval without a per-op barrier; the
-    // pair read is cudaEventElapsedTime at the queue-close join. Disabled
-    // when a trace is also requested (the trace needs the host clock's
-    // one absolute domain).
-    bool timing_stamps_ = false;
+    // Per-stream host-clock profiling consumer; samples are approximate
+    // (completion observation cadence), never device timestamps.
     bool pump_enabled_ = false;
-    std::vector<cudaEvent_t> timing_events_;
-    std::vector<bool> timing_leased_;
-    std::vector<EventHandle> timing_free_;
     // The provision is read/written by the engine thread (acquire/release,
     // pair reads) and by the bridge waiter thread (stamp records). Growth
     // must not reallocate under a waiter's in-flight record.

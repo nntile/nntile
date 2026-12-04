@@ -74,10 +74,9 @@ class ChannelCost
  * executor-measured exact key wins over the wildcard. Channel keys are the inventory's lane names
  * (`chan(a,b)`).
  *
- * Collection is enabled by NNHAUL_PROFILE_PATH (any non-empty value except
- * "0"); when it
- * names a path the profile is loaded at init and saved at shutdown (a
- * simulate-only run saves only if the user changed it).
+ * Collection is enabled unless NNHAUL_PROFILE_PATH is set to exactly "0";
+ * when it names a path the profile is loaded at init and saved at shutdown
+ * (a simulate-only run saves only if the user changed it).
  */
 class Profile
 {

@@ -62,6 +62,13 @@ void create_context_locked()
         return;
     }
     g_context_config_locked = true;
+    // The context is created lazily, so the environment could have been
+    // changed between init_context(simulate=True) and this point. The
+    // stored request is authoritative.
+    if (g_context_config.simulate)
+    {
+        setenv("NNHAUL_SIMULATE", "1", 1);
+    }
     g_context = std::make_unique<nntile::Context>(
         g_context_config.ncuda,
         g_context_config.verbose,

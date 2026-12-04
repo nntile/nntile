@@ -15,12 +15,14 @@
 #include <nnhaul/nnhaul.hh>
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <charconv>
 #include <cmath>
 #include <vector>
 #include <cstdio>
 #include <cstdlib>
+#include <fcntl.h>
 #include <limits>
 #include <fstream>
 #include <iomanip>
@@ -28,6 +30,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <unistd.h>
 
 namespace nnhaul
 {
@@ -194,8 +197,13 @@ void Profile::clear()
 void Profile::save(std::string const &path) const
 {
     // Write beside the target and rename: a crash or short write must
-    // not truncate the previous good profile.
-    std::string const tmp = path + ".tmp";
+    // not truncate the previous good profile. The temp name is unique
+    // per process and call so concurrent writers sharing a home
+    // directory cannot clobber each other's in-flight file.
+    static std::atomic<unsigned long> serial{0};
+    std::string const tmp = path + ".tmp." +
+        std::to_string(static_cast<unsigned long>(::getpid())) + "." +
+        std::to_string(serial.fetch_add(1));
     {
         std::ofstream out(tmp, std::ios::trunc);
         if (!out)
@@ -209,6 +217,13 @@ void Profile::save(std::string const &path) const
             std::remove(tmp.c_str());
             throw Error("profile: write failed for '" + tmp + "'");
         }
+    }
+    // Make the rename durable for a later reader on another host.
+    int const fd = ::open(tmp.c_str(), O_RDONLY);
+    if (fd >= 0)
+    {
+        (void) ::fsync(fd);
+        (void) ::close(fd);
     }
     if (std::rename(tmp.c_str(), path.c_str()) != 0)
     {
@@ -310,24 +325,30 @@ void Profile::load_text(std::string const &text)
         }
         return v;
     };
-    auto parse_rmse = [&](std::string const &s) {
-        if (s == "inf")
-        {
-            return std::numeric_limits<double>::infinity();
-        }
-        return parse_double(s, "rmse", false);
-    };
+    int version = 0;
     while (std::getline(in, line))
     {
         ++lineno;
         if (line == "# nnhaul profile 1" || line == "# nnhaul profile 2")
         {
+            int const v = line == "# nnhaul profile 2" ? 2 : 1;
+            if (version != 0 && version != v)
+            {
+                throw Error("profile: line " + std::to_string(lineno) +
+                            " mixes profile versions");
+            }
+            version = v;
             version_ok = true;
             continue;
         }
         if (line.empty() || line[0] == '#')
         {
             continue;
+        }
+        if (version == 0)
+        {
+            throw Error("profile: line " + std::to_string(lineno) +
+                        " appears before the version header");
         }
         std::vector<std::string> fields;
         std::size_t at = 0;
@@ -342,14 +363,20 @@ void Profile::load_text(std::string const &text)
             }
             at = tab + 1;
         }
-        if ((fields.size() != 4 && fields.size() != 6 &&
-             fields.size() != 7) || fields[1].empty())
+        // Version 2 rows are the full statistic form. The legacy 4-column
+        // task and 4/6-column channel rows belong to version 1 only, so a
+        // truncated version-2 row cannot be silently reinterpreted.
+        bool const stat_form = version == 2;
+        if (fields[1].empty() ||
+            (stat_form ? fields.size() != 7
+                       : (fields.size() != 4 && fields.size() != 6)))
         {
             throw Error("profile: line " + std::to_string(lineno) +
-                        " is not '<kind>\t<key>\t<mean>\t<rmse>\t<n>"
-                        "\t<sum>\t<hypot>'");
+                        (stat_form
+                         ? " is not '<kind>\t<key>\t<mean>\t<rmse>\t<n>"
+                           "\t<sum>\t<hypot>'"
+                         : " is not a legacy 4- or 6-column row"));
         }
-        bool const stat_form = fields.size() == 7;
         std::uint64_t n = 0;
         double mean = 0.0;
         double rmse = 0.0;
@@ -370,16 +397,16 @@ void Profile::load_text(std::string const &text)
                             " has a too-large evaluation count");
             }
             mean = parse_double(fields[2], "mean", false);
-            rmse = parse_rmse(fields[3]);
+            rmse = parse_double(fields[3], "rmse", false);
             sum = mean * static_cast<double>(n);
             double const ms = mean * mean + rmse * rmse;
             hypot = std::isfinite(ms)
                 ? std::sqrt(ms * static_cast<double>(n))
                 : std::numeric_limits<double>::infinity();
-            if (!std::isfinite(sum))
+            if (!std::isfinite(sum) || !std::isfinite(hypot))
             {
                 throw Error("profile: line " + std::to_string(lineno) +
-                            " has an overflowing mean");
+                            " has overflowing statistics");
             }
         }
         else if (fields.size() == 6)

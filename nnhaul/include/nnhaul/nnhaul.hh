@@ -480,7 +480,8 @@ void set_default_cpu_worker(WorkerId id);
  * modeled duration in ns of the codelet's task symbol on the named
  * node. Writes the codelet wildcard entry `codelet=<name>@node=<n>` in
  * the process-global Profile; a measured exact `codelet=<name>;shapes=...`
- * entry still wins. Run-scoped and read-only once the first plan closes
+ * entry still wins. Process-global (the Profile) and read-only once the
+ * first plan closes
  * (loud after); loud on a foreign worker id. clear_profile() removes the
  * entry. A missing entry uses the explicit fallback only. */
 void set_duration(Codelet const &codelet, WorkerId worker,
@@ -489,7 +490,7 @@ void set_duration(Codelet const &codelet, WorkerId worker,
  * rate in bytes per ns over the ordered pair's channel — one COPY's
  * modeled duration is ceil(occupied span / R(A, B)) when a tile table is
  * supplied (the engine and PlanSimulator do), else the whole chunk class
- * divided by R(A, B). Run-scoped and
+ * divided by R(A, B). Process-global (the Profile) and
  * read-only once the first plan closes (loud after); loud on foreign
  * ids or an unordered inventory pair. */
 void set_channel_rate(WorkerId a, WorkerId b, std::uint64_t bytes_per_ns);

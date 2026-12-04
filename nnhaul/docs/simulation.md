@@ -132,11 +132,14 @@ channel	chan(0,1)	512.0	4.0	2	1024	724.1
 Task columns are `<mean> <rmse> <n> <sum> <hypot>`; channel columns are
 `<mean_rate> <rmse_rate> <n> <sum> <hypot>`. On load `mean`, `rmse` and
 `n` are authoritative and the private sum/hypot are rebuilt from them,
-so a hand-edited public value stays consistent with later samples. The legacy 4-column form
-and the 6-column channel form (`rate samples total_bytes total_ticks`)
-are accepted; the legacy sample count is honored and its accumulated
-totals are validated but the rate statistics are rebuilt from the rate
-and sample count. A COPY is priced as `ceil(occupied span / mean_rate)`
+so a hand-edited public value stays consistent with later samples; the
+public values must be finite. Under the version-1 header the legacy
+4-column task form and 4/6-column channel form (`rate samples total_bytes
+total_ticks`) are accepted; the legacy sample count is honored and its
+accumulated totals are validated but the rate statistics are rebuilt
+from the rate and sample count. A version-2 row must carry all seven
+columns, so a truncated row is rejected instead of being reinterpreted
+as a legacy row. A COPY is priced as `ceil(occupied span / mean_rate)`
 and its rmse is `mean_duration * rmse_rate / mean_rate`.
 
 ## Whole-program mode

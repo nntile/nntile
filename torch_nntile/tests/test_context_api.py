@@ -8,8 +8,10 @@
 from __future__ import annotations
 
 import inspect
+import os
 import subprocess
 import sys
+import tempfile
 import textwrap
 
 import pytest
@@ -131,17 +133,22 @@ def test_profile_stream_collects_real_task_durations():
         torch_nntile.shutdown_context()
         """
     )
-    env = subprocess_environ()
-    env["NNHAUL_PROFILE_PATH"] = "1"
-    env["NNTILE_ENABLE_LOCAL_COMPILER"] = "1"
-    proc = subprocess.run(
-        [sys.executable, "-c", script],
-        capture_output=True,
-        text=True,
-        env=env,
-        check=False,
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
+    fd, profile_path = tempfile.mkstemp(suffix=".profile")
+    os.close(fd)
+    try:
+        env = subprocess_environ()
+        env["NNHAUL_PROFILE_PATH"] = profile_path
+        env["NNTILE_ENABLE_LOCAL_COMPILER"] = "1"
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+    finally:
+        os.remove(profile_path)
 
 
 def test_simulate_env_opt_in_and_products_in_child():

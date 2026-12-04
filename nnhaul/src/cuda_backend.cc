@@ -424,18 +424,29 @@ class CudaProfilePump
         }
         // Reverse so acquisition walks memory forward (diagnostics only).
         std::reverse(free_.begin(), free_.end());
-        thread_ = std::thread([this] {
-            try
+        try
+        {
+            thread_ = std::thread([this] {
+                try
+                {
+                    run_();
+                }
+                catch (...)
+                {
+                    std::lock_guard<std::mutex> lock(mu_);
+                    stop_ = true;
+                    cv_.notify_all();
+                }
+            });
+        }
+        catch (...)
+        {
+            for (Slot &s : slots_)
             {
-                run_();
+                (void) cudaEventDestroy(s.event);
             }
-            catch (...)
-            {
-                std::lock_guard<std::mutex> lock(mu_);
-                stop_ = true;
-                cv_.notify_all();
-            }
-        });
+            throw;
+        }
     }
 
     ~CudaProfilePump()
@@ -491,9 +502,20 @@ class CudaProfilePump
         std::uint64_t bytes, bool channel)
     {
         std::unique_lock<std::mutex> lock(mu_);
-        cv_.wait(lock, [this] { return stop_ || !free_.empty(); });
         if (stop_)
         {
+            return;
+        }
+        if (free_.empty())
+        {
+            // Profiling must never stall the issuing thread. A full ring
+            // means the consumer is behind; drop this sample.
+            if (dropped_++ == 0)
+            {
+                std::fprintf(stderr,
+                    "[nnhaul] cuda profile pump (device %d): event ring "
+                    "full; dropping profile samples\n", ordinal_);
+            }
             return;
         }
         std::size_t const idx = free_.back();
@@ -624,6 +646,7 @@ class CudaProfilePump
     std::condition_variable cv_;
     bool stop_ = false;
     std::size_t pending_ = 0;
+    std::size_t dropped_ = 0;
     std::thread thread_;
 };
 
@@ -632,11 +655,9 @@ CudaLaneOps::CudaLaneOps(int ordinal, CudaEventPool &events)
     : ordinal_(ordinal), events_(&events)
 {
     // The per-stream pump owns profiling; the trace keeps host-clock
-    // stamps. The retired event-stamp chain stays disabled.
-    {
-        pump_enabled_ = profile_enabled();
-        timing_stamps_ = false;
-    }
+    // stamps. A pump setup failure disables profiling instead of
+    // failing init.
+    pump_enabled_ = profile_enabled();
     // The engine's init made the contexts current;
     // this binding is idempotent and keeps the lane self-contained.
     cudaError_t err = cudaSetDevice(ordinal_);
@@ -659,7 +680,18 @@ CudaLaneOps::CudaLaneOps(int ordinal, CudaEventPool &events)
     }
     if (pump_enabled_)
     {
-        profile_pump_ = std::make_unique<CudaProfilePump>(ordinal_, stream_);
+        try
+        {
+            profile_pump_ =
+                std::make_unique<CudaProfilePump>(ordinal_, stream_);
+        }
+        catch (std::exception const &e)
+        {
+            std::fprintf(stderr,
+                "[nnhaul] cuda backend (device %d): profiling disabled: "
+                "%s\n", ordinal_, e.what());
+            pump_enabled_ = false;
+        }
     }
 }
 
@@ -669,11 +701,6 @@ CudaLaneOps::~CudaLaneOps()
     // diagnostic, a destructor never throws.
     (void)cudaSetDevice(ordinal_);
     profile_pump_.reset();
-    for (cudaEvent_t e : timing_events_)
-    {
-        (void) cudaEventDestroy(e);
-    }
-    timing_events_.clear();
     if (stream_ != nullptr && cudaStreamDestroy(stream_) != cudaSuccess)
     {
         std::fprintf(stderr,
@@ -826,57 +853,6 @@ void CudaLaneOps::wait_host_flag(
 EventHandle CudaLaneOps::stamp_acquire()
 {
     std::lock_guard<std::mutex> guard(stamp_mu_);
-    if (timing_stamps_)
-    {
-        if (timing_free_.empty())
-        {
-            constexpr std::size_t kBatch = 256;
-            std::size_t const base = timing_events_.size();
-            int prev = -1;
-            (void) cudaGetDevice(&prev);
-            cudaError_t err = cudaSetDevice(ordinal_);
-            if (err != cudaSuccess)
-            {
-                throw std::runtime_error(
-                    "cuda backend (device " + std::to_string(ordinal_) +
-                    "): cudaSetDevice for the timing stamps failed: " +
-                    cudaGetErrorString(err));
-            }
-            timing_events_.resize(base + kBatch, nullptr);
-            timing_leased_.resize(base + kBatch, true);
-            std::size_t made = 0;
-            for (; made < kBatch; ++made)
-            {
-                err = cudaEventCreateWithFlags(&timing_events_[base + made],
-                    cudaEventDefault);
-                if (err != cudaSuccess)
-                {
-                    break;
-                }
-                timing_free_.push_back(
-                    static_cast<EventHandle>(base + made));
-            }
-            if (made != kBatch)
-            {
-                for (std::size_t i = 0; i < made; ++i)
-                {
-                    (void) cudaEventDestroy(timing_events_[base + i]);
-                }
-                timing_events_.resize(base);
-                timing_leased_.resize(base);
-                (void) cudaSetDevice(prev);
-                throw std::runtime_error(
-                    "cuda backend (device " + std::to_string(ordinal_) +
-                    "): the timing stamp provision's growth failed: " +
-                    cudaGetErrorString(err));
-            }
-            (void) cudaSetDevice(prev);
-        }
-        EventHandle const h = timing_free_.back();
-        timing_free_.pop_back();
-        timing_leased_[static_cast<std::size_t>(h)] = true;
-        return h;
-    }
     if (stamp_free_.empty())
     {
         // The growth batch: the provision grows to the working set
@@ -919,19 +895,6 @@ void CudaLaneOps::stamp_release(EventHandle h)
 {
     std::lock_guard<std::mutex> guard(stamp_mu_);
     std::size_t const at = static_cast<std::size_t>(h);
-    if (timing_stamps_)
-    {
-        if (at >= timing_events_.size() || !timing_leased_[at])
-        {
-            throw std::runtime_error(
-                "cuda backend (device " + std::to_string(ordinal_) +
-                "): timing stamp_release of the unleased stamp " +
-                std::to_string(h) + " — a bookkeeping defect");
-        }
-        timing_leased_[at] = false;
-        timing_free_.push_back(h);
-        return;
-    }
     if (at >= stamp_values_.size())
     {
         throw std::runtime_error(
@@ -958,26 +921,6 @@ void CudaLaneOps::stamp(EventHandle h)
 {
     std::lock_guard<std::mutex> guard(stamp_mu_);
     std::size_t const at = static_cast<std::size_t>(h);
-    if (timing_stamps_)
-    {
-        if (at >= timing_events_.size() || !timing_leased_[at])
-        {
-            throw std::runtime_error(
-                "cuda backend (device " + std::to_string(ordinal_) +
-                "): timing stamp record of stamp " + std::to_string(h) +
-                " outside the leased provision — refused at submission");
-        }
-        cudaError_t const err =
-            cudaEventRecord(timing_events_[at], stream_);
-        if (err != cudaSuccess)
-        {
-            throw std::runtime_error(
-                "cuda backend (device " + std::to_string(ordinal_) +
-                "): timing stamp cudaEventRecord failed: " +
-                cudaGetErrorString(err));
-        }
-        return;
-    }
     // The clock read AT this lane position — the submission's
     // instant, on the submitting thread (the engine thread direct,
     // or the bridge's waiter in the same per-lane order). No CUDA
@@ -1001,35 +944,6 @@ StampFact CudaLaneOps::stamp_read(EventHandle before, EventHandle after)
     std::lock_guard<std::mutex> guard(stamp_mu_);
     std::size_t const b = static_cast<std::size_t>(before);
     std::size_t const a = static_cast<std::size_t>(after);
-    if (timing_stamps_)
-    {
-        if (b >= timing_events_.size() || a >= timing_events_.size() ||
-            !timing_leased_[b] || !timing_leased_[a])
-        {
-            throw std::runtime_error(
-                "cuda backend (device " + std::to_string(ordinal_) +
-                "): timing stamp read outside the leased provision — a "
-                "bookkeeping defect");
-        }
-        float ms = 0.0f;
-        cudaError_t const err =
-            cudaEventElapsedTime(&ms, timing_events_[b],
-                timing_events_[a]);
-        if (err != cudaSuccess)
-        {
-            throw std::runtime_error(
-                "cuda backend (device " + std::to_string(ordinal_) +
-                "): timing stamp cudaEventElapsedTime failed: " +
-                cudaGetErrorString(err));
-        }
-        StampFact fact;
-        // The harvest's absolute domain is unused in measure-only mode;
-        // only end - start (the op's device interval) is consumed.
-        fact.start_ns = 1;
-        fact.end_ns = 1 + static_cast<std::uint64_t>(
-            ms * 1.0e6 + 0.5);
-        return fact;
-    }
     // The queue-close join's read: the barriers
     // retired every recorded position, so both slots carry their
     // positions' clock reads. A slot of zero is unwritten — the

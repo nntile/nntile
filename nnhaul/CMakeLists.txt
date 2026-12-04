@@ -272,7 +272,11 @@ if(NNHAUL_BUILD_TESTS)
             )
         endif()
         add_test(NAME ${_nnhaul_test_target} COMMAND ${_nnhaul_test_target})
-        set_tests_properties(${_nnhaul_test_target} PROPERTIES TIMEOUT 60)
+        set_tests_properties(${_nnhaul_test_target} PROPERTIES
+            TIMEOUT 60
+            # Profiling is on by default and persists to $HOME/.nnhaul;
+            # tests must never load or overwrite a developer's profile.
+            ENVIRONMENT "NNHAUL_PROFILE_PATH=0")
     endfunction()
 
     # The unit suites over the engine's own types.

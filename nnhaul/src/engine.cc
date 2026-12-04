@@ -2335,10 +2335,11 @@ void engine_shutdown()
             std::free(kv.second);
         }
         // Simulation collects no samples. Save the env-named profile
-        // only if the user edited it after init; never rewrite an
-        // untouched file or create an empty one.
+        // only if the user edited it (possibly before init) or changed
+        // it after init; never rewrite an untouched loaded file.
         if (!R.profile_path.empty() &&
-            Profile::global().generation() != R.profile_generation)
+            (Profile::global().user_edited() ||
+             Profile::global().generation() != R.profile_generation))
         {
             try
             {
@@ -2346,6 +2347,8 @@ void engine_shutdown()
             }
             catch (std::exception const &e)
             {
+                std::fprintf(stderr, "[nnhaul] cannot save profile '%s': %s\n",
+                             R.profile_path.c_str(), e.what());
                 R.set_error(e.what());
             }
         }
@@ -2448,6 +2451,8 @@ void engine_shutdown()
         }
         catch (std::exception const &e)
         {
+            std::fprintf(stderr, "[nnhaul] cannot save profile '%s': %s\n",
+                         R.profile_path.c_str(), e.what());
             R.set_error(e.what());
         }
     }

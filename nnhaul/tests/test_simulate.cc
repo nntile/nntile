@@ -2,8 +2,8 @@
  *                              Technology (Skoltech), Russia. All rights reserved.
  *
  * @file tests/test_simulate.cc
- * Simulate-only mode and the public PlanSimulator. No case here makes a
- * CUDA device call: init_simulated / NNHAUL_SIMULATE skip the probe.
+ * Simulate-only mode and the public PlanSimulator. Simulation cases make
+ * no CUDA device call; the few collection cases skip without a device.
  *
  * @version 2.0.0
  * */
@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <cmath>
 #include <cstdlib>
+#include <deque>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -664,7 +665,11 @@ void test_profile_collects_execution()
         return;
     }
     nnhaul::Profile::global().clear();
-    setenv("NNHAUL_PROFILE_PATH", "1", 1);
+    // An explicit temp path: a bare "1" would mean "enabled, default
+    // path" and rewrite the developer's $HOME/.nnhaul at shutdown.
+    char const *path = "/tmp/nnhaul-profile-collect.txt";
+    std::remove(path);
+    setenv("NNHAUL_PROFILE_PATH", path, 1);
     nnhaul::init(0, 1, 0, 0);
     {
         nnhaul::Handle h(1024);
@@ -675,6 +680,7 @@ void test_profile_collects_execution()
     }
     nnhaul::shutdown();
     setenv("NNHAUL_PROFILE_PATH", "0", 1);
+    std::remove(path);
     bool found = false;
     bool timed = false;
     for (std::string const &key : nnhaul::profile_task_keys())
@@ -685,6 +691,77 @@ void test_profile_collects_execution()
     }
     CHECK(found);
     CHECK(timed); // the host lane's body timing produced durations
+}
+
+void test_profile_collects_device_pump()
+{
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0)
+    {
+        return;
+    }
+    auto &prof = nnhaul::Profile::global();
+    prof.clear();
+    char const *path = "/tmp/nnhaul-profile-device.txt";
+    std::remove(path);
+    setenv("NNHAUL_PROFILE_PATH", path, 1);
+    nnhaul::init(0, 1, 0, 0);
+    {
+        nnhaul::Codelet w("dev-collect", nullptr, &noop_body, nullptr);
+        std::deque<nnhaul::Handle> hs;
+        for (int i = 0; i < 8; ++i)
+        {
+            hs.emplace_back(1024);
+        }
+        // Several back-to-back device ops exercise pump reuse and
+        // attribution to the device lane's node.
+        for (nnhaul::Handle &h : hs)
+        {
+            nnhaul::insert(w, {{&h, nnhaul::Access::Write}}, nullptr, 0,
+                nnhaul::cuda_worker);
+        }
+        nnhaul::signal_graph_end();
+        nnhaul::wait();
+    }
+    nnhaul::shutdown();
+    setenv("NNHAUL_PROFILE_PATH", "0", 1);
+    std::remove(path);
+    bool found = false;
+    for (std::string const &key : nnhaul::profile_task_keys())
+    {
+        if (key.find("dev-collect") == std::string::npos ||
+            key.find("@node=0") == std::string::npos)
+        {
+            continue;
+        }
+        auto cost = prof.task(key);
+        found = cost && cost->mean() > 0;
+    }
+    CHECK(found);
+}
+
+void test_profile_disabled_records_nothing()
+{
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0)
+    {
+        return;
+    }
+    auto &prof = nnhaul::Profile::global();
+    prof.clear();
+    prof.mark_env_loaded();
+    setenv("NNHAUL_PROFILE_PATH", "0", 1);
+    nnhaul::init(0, 1, 0, 0);
+    {
+        nnhaul::Handle h(1024);
+        nnhaul::Codelet w("off-collect", &noop_body, nullptr, nullptr);
+        nnhaul::insert(w, {{&h, nnhaul::Access::Write}}, nullptr, 0);
+        nnhaul::signal_graph_end();
+        nnhaul::wait();
+    }
+    nnhaul::shutdown();
+    CHECK(prof.task_count() == 0);
+    CHECK(prof.channel_count() == 0);
 }
 
 void test_profile_default_path()
@@ -799,6 +876,42 @@ void test_profile_editing_and_strict_load()
     {
         prof.load_text("# nnhaul profile 1\n"
                        "channel\tchan(0,1)\t0\t1\n");
+    }
+    catch (std::exception const &)
+    {
+        threw = true;
+    }
+    CHECK(threw);
+
+    // A version-2 row must be complete; truncation is not reinterpreted
+    // as a legacy row.
+    threw = false;
+    try
+    {
+        prof.load_text("# nnhaul profile 2\n"
+                       "task\tk@node=0\t10\t4\n");
+    }
+    catch (std::exception const &)
+    {
+        threw = true;
+    }
+    CHECK(threw);
+    threw = false;
+    try
+    {
+        prof.load_text("# nnhaul profile 2\n"
+                       "channel\tchan(0,1)\t256\t4\t3\t768\n");
+    }
+    catch (std::exception const &)
+    {
+        threw = true;
+    }
+    CHECK(threw);
+    threw = false;
+    try
+    {
+        prof.load_text("# nnhaul profile 2\n"
+                       "task\tk@node=0\t10\tinf\t2\t20\tinf\n");
     }
     catch (std::exception const &)
     {
@@ -965,6 +1078,27 @@ void test_env_profile_malformed_and_untouched_save()
         CHECK(text.find("task=9@node=0") != std::string::npos);
     }
     std::remove(path);
+
+    // An edit made before init_simulated is also saved at shutdown.
+    char const *pre = "/tmp/nnhaul-profile-preinit-save.txt";
+    {
+        std::ofstream out(pre);
+        out << "# nnhaul profile 1\n";
+    }
+    prof.clear();
+    prof.mark_env_loaded();
+    nnhaul::set_profile_task("task=pre@node=0", 7);
+    setenv("NNHAUL_PROFILE_PATH", pre, 1);
+    nnhaul::init_simulated(1, {}, 0, 0);
+    nnhaul::shutdown();
+    setenv("NNHAUL_PROFILE_PATH", "0", 1);
+    {
+        std::ifstream in(pre);
+        std::string text((std::istreambuf_iterator<char>(in)),
+            std::istreambuf_iterator<char>());
+        CHECK(text.find("task=pre@node=0") != std::string::npos);
+    }
+    std::remove(pre);
 }
 
 void test_plan_simulator_exact_key_wins()
@@ -1000,6 +1134,8 @@ int main()
     test_profile_roundtrip_and_precedence();
     test_profile_only_drives_simulation();
     test_profile_collects_execution();
+    test_profile_collects_device_pump();
+    test_profile_disabled_records_nothing();
     test_profile_editing_and_strict_load();
     test_profile_default_path();
     test_env_profile_malformed_and_untouched_save();
