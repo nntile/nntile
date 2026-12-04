@@ -43,9 +43,9 @@ struct SimOp
     std::size_t position = 0;   //!< Queue index within that plan.
     SimOpKind kind = SimOpKind::Copy; //!< The timed op kind.
     int lane = -1;              //!< The run's LaneId.
-    std::uint64_t start_ns = 0; //!< Simulated start.
-    std::uint64_t end_ns = 0;   //!< Simulated end.
-    double rmse_ns = 0.0;       //!< Variation of the modeled duration.
+    double start = 0.0; //!< Simulated start.
+    double end = 0.0;   //!< Simulated end.
+    double rmse = 0.0;       //!< Variation of the modeled duration.
 };
 
 /*! One swimlane row: a lane, its inventory name, and its segments in
@@ -63,21 +63,21 @@ struct SimLane
 struct PlanSim
 {
     std::uint64_t plan_seq = 0;          //!< The plan's run-scoped seq.
-    std::uint64_t local_makespan_ns = 0; //!< Its own maximum end.
-    double local_makespan_rmse_ns = 0.0; //!< Variation of that end.
+    double local_makespan = 0.0; //!< Its own maximum end.
+    double local_makespan_rmse = 0.0; //!< Variation of that end.
     std::size_t record_count = 0;        //!< Timed records it added.
 };
 
 /*! The simulation products, returned by value. In execute mode the
  * whole-run accessor is always default-constructed (`has_plans ==
  * false`); the execute diagnostic remains
- * ManagerStats::simulate_makespan_ns. Empty-but-valid before the first
+ * ManagerStats::simulate_makespan. Empty-but-valid before the first
  * simulated plan and after shutdown. */
 struct SimulationResult
 {
     bool has_plans = false;            //!< True once any plan was simulated.
-    std::uint64_t run_makespan_ns = 0; //!< Max over ALL lane clocks.
-    double run_makespan_rmse_ns = 0.0; //!< Variation of that makespan.
+    double run_makespan = 0.0; //!< Max over ALL lane clocks.
+    double run_makespan_rmse = 0.0; //!< Variation of that makespan.
     /*! The last USER batch simulated; 0 when only boundary/retirement
      * plans ran (has_plans can still be true then). */
     std::uint64_t last_batch = 0;

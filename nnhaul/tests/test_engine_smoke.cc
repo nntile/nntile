@@ -154,7 +154,7 @@ int main()
     CHECK(m.plan_reconcile_ok);
     CHECK(m.tile_ops == 3);
     CHECK(m.copy_ops >= 2); // a: device->host, b: host->device
-    CHECK(m.simulate_makespan_ns > 0);
+    CHECK(m.simulate_makespan > 0);
     CHECK(nnhaul::kernel_launches() == 2);
 
     // Every logged transfer crossed a node pair and carried the

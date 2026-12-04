@@ -156,13 +156,13 @@ Plan make_nine_lane_plan(std::uint64_t seq)
 StampFact stamp_fact(std::chrono::microseconds work)
 {
     StampFact fact;
-    fact.start_ns =
+    fact.start =
         static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now().time_since_epoch())
                 .count());
     std::this_thread::sleep_for(work);
-    fact.end_ns =
+    fact.end =
         static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now().time_since_epoch())
@@ -238,7 +238,7 @@ bool uint_after(
 
 // The "W.FFF" duration of one X line as ns - false unless exactly
 // three decimals follow the dot (the format contract).
-bool dur_ns_of(std::string const &line, std::uint64_t &ns)
+bool dur_of(std::string const &line, std::uint64_t &ns)
 {
     std::size_t const at = line.find("\"dur\": ");
     if (at == std::string::npos)
@@ -348,7 +348,7 @@ bool scan_dump(std::string const &path, Scan &scan)
         {
             return false;
         }
-        if (!dur_ns_of(line, ns))
+        if (!dur_of(line, ns))
         {
             scan.durs_parse = false;
         }
@@ -457,9 +457,9 @@ int main()
         // two stamps really read the clock (a sleep of 1 ms moved it).
         for (MeasuredTraceRecord const &rec : recs)
         {
-            CHECK(rec.end_ns >= rec.start_ns);
-            CHECK(rec.end_ns - rec.start_ns >= 1000000u); // >= 1 ms.
-            CHECK(rec.start_ns != 0 && rec.end_ns != 0);
+            CHECK(rec.end >= rec.start);
+            CHECK(rec.end - rec.start >= 1000000u); // >= 1 ms.
+            CHECK(rec.start != 0 && rec.end != 0);
         }
         // Ordered within a lane: the later op's before-stamp observes
         // the clock after the earlier op's after-stamp - different
@@ -479,7 +479,7 @@ int main()
         trace.begin_plan(plan2);
         std::vector<StampFact> const facts = facts_for(plan2,
             {std::chrono::milliseconds(1), std::chrono::milliseconds(1)});
-        CHECK(facts[0].end_ns <= facts[1].start_ns); // the lane's order,
+        CHECK(facts[0].end <= facts[1].start); // the lane's order,
         // read off the facts the walk produced in issue order.
         trace.note_issued(plan2.queue.size(), true);
         trace.harvest(1, facts);
@@ -489,9 +489,9 @@ int main()
         MeasuredTraceRecord const &a = recs[3]; // plan 1, position 0.
         MeasuredTraceRecord const &b = recs[4]; // plan 1, position 1.
         CHECK(a.lane == 1 && b.lane == 1);
-        CHECK(a.start_ns < a.end_ns);
-        CHECK(b.start_ns < b.end_ns);
-        CHECK(b.start_ns >= a.end_ns); // brackets, in lane order.
+        CHECK(a.start < a.end);
+        CHECK(b.start < b.end);
+        CHECK(b.start >= a.end); // brackets, in lane order.
     }
 
     // ---- the measured swimlane framing ----
@@ -749,10 +749,10 @@ int main()
         CHECK(join.rows[0].measured_lane == 4 &&
               join.rows[0].simulated_lane == 4);
         // Both sides' times exposed as facts, never compared.
-        CHECK(join.rows[0].measured_start_ns == 100 &&
-              join.rows[0].measured_end_ns == 200);
-        CHECK(join.rows[0].simulated_start_ns == 0 &&
-              join.rows[0].simulated_end_ns == 1024);
+        CHECK(join.rows[0].measured_start == 100 &&
+              join.rows[0].measured_end == 200);
+        CHECK(join.rows[0].simulated_start == 0 &&
+              join.rows[0].simulated_end == 1024);
         // Rows ascend by (plan_seq, position).
         CHECK(join.rows[0].plan_seq == 0 && join.rows[0].op_position == 0);
         CHECK(join.rows[1].plan_seq == 0 && join.rows[1].op_position == 2);

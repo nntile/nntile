@@ -24,9 +24,9 @@ void set_simulation_mode(bool enabled)
     ::nnhaul::set_simulation_mode(enabled);
 }
 
-void set_simulation_default_ns(std::uint64_t ns)
+void set_simulation_default(double microsec)
 {
-    ::nnhaul::set_simulation_default_ns(ns);
+    ::nnhaul::set_simulation_default(microsec);
 }
 
 bool simulation_requested()
@@ -44,8 +44,8 @@ SimulationResult simulation_result()
     ::nnhaul::SimulationResult const r = ::nnhaul::simulation_result();
     SimulationResult out;
     out.has_plans = r.has_plans;
-    out.run_makespan_ns = r.run_makespan_ns;
-    out.run_makespan_rmse_ns = r.run_makespan_rmse_ns;
+    out.run_makespan = r.run_makespan;
+    out.run_makespan_rmse = r.run_makespan_rmse;
     out.last_batch = r.last_batch;
     out.last_plan_seq = r.last_plan_seq;
     out.swimlanes_full = r.swimlanes_full;
@@ -54,8 +54,8 @@ SimulationResult simulation_result()
     out.plans.reserve(r.plans.size());
     for (auto const &p : r.plans)
     {
-        out.plans.push_back(PlanSim{p.plan_seq, p.local_makespan_ns,
-            p.local_makespan_rmse_ns, p.record_count});
+        out.plans.push_back(PlanSim{p.plan_seq, p.local_makespan,
+            p.local_makespan_rmse, p.record_count});
     }
 
     auto op_of = [](::nnhaul::SimOp const &o) {
@@ -65,9 +65,9 @@ SimulationResult simulation_result()
         s.kind = o.kind == ::nnhaul::SimOpKind::Copy ? SimOpKind::Copy
                                                      : SimOpKind::TileOp;
         s.lane = o.lane;
-        s.start_ns = o.start_ns;
-        s.end_ns = o.end_ns;
-        s.rmse_ns = o.rmse_ns;
+        s.start = o.start;
+        s.end = o.end;
+        s.rmse = o.rmse;
         return s;
     };
     auto lane_of = [&op_of](::nnhaul::SimLane const &l) {

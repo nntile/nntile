@@ -302,7 +302,7 @@ the queue-close barrier over all lanes.
 Timing is a fact, never an input: load duration-model entries
 (`nnhaul::set_duration`, `nnhaul::set_channel_rate` write the global
 profile) and the lane-clock simulator predicts the plan's makespan
-(`simulate_makespan_ns` in the diagnostics); the same folded owed
+(`simulate_makespan` in the diagnostics); the same folded owed
 sets the executor issues drive both sides. The old `insert(...,
 sim=true)` replay queue is deleted machinery and fails loudly.
 
@@ -336,14 +336,14 @@ init or at first use (never a silent substitution).
   at the first demand, past the head start, to the wall.
 - `NNHAUL_SIMULATE` — `1` starts the whole runtime in simulate-only
   mode. `NNHAUL_SIM_PEERS` (`all` / `none` / `a>b,c>d`) selects the virtual
-  peer matrix for that path; `NNHAUL_SIM_DEFAULT_NS` is the fallback
+  peer matrix for that path; `NNHAUL_SIM_DEFAULT` is the fallback
   interval for unmodeled ops/channels (see `docs/simulation.md`).
 - `NNHAUL_PROFILE_PATH` — profiling is on by default and persists to
   `$HOME/.nnhaul`; a path overrides that file, `0` disables collection.
   The old `NNHAUL_PROFILE` name is a deprecated alias.
   The file is loaded at init and saved at shutdown (a simulate-only run
   saves only if the user edited it). The profile is the simulator's only
-  cost source; `NNHAUL_SIM_DEFAULT_NS` is the explicit fallback.
+  cost source; `NNHAUL_SIM_DEFAULT` is the explicit fallback.
 - `NNHAUL_WORKSPACE_MB` — the per-device GEMM gather/scatter
   workspace (default 1024), allocated at init outside the chunk
   pools.

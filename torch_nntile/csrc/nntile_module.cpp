@@ -108,8 +108,8 @@ py::dict simulation_result_py()
     nntile::SimulationResult const r = nntile::simulation_result();
     py::dict out;
     out["has_plans"] = r.has_plans;
-    out["run_makespan_ns"] = r.run_makespan_ns;
-    out["run_makespan_rmse_ns"] = r.run_makespan_rmse_ns;
+    out["run_makespan"] = r.run_makespan;
+    out["run_makespan_rmse"] = r.run_makespan_rmse;
     out["last_batch"] = r.last_batch;
     out["last_plan_seq"] = r.last_plan_seq;
     py::list plans;
@@ -117,8 +117,8 @@ py::dict simulation_result_py()
     {
         py::dict d;
         d["plan_seq"] = p.plan_seq;
-        d["local_makespan_ns"] = p.local_makespan_ns;
-        d["local_makespan_rmse_ns"] = p.local_makespan_rmse_ns;
+        d["local_makespan"] = p.local_makespan;
+        d["local_makespan_rmse"] = p.local_makespan_rmse;
         d["record_count"] = p.record_count;
         plans.append(d);
     }
@@ -130,9 +130,9 @@ py::dict simulation_result_py()
         d["position"] = op.position;
         d["kind"] = op.kind == nntile::SimOpKind::Copy ? "copy" : "tile_op";
         d["lane"] = op.lane;
-        d["start_ns"] = op.start_ns;
-        d["end_ns"] = op.end_ns;
-        d["rmse_ns"] = op.rmse_ns;
+        d["start"] = op.start;
+        d["end"] = op.end;
+        d["rmse"] = op.rmse;
         trace.append(d);
     }
     py::list lanes;
@@ -149,9 +149,9 @@ py::dict simulation_result_py()
             s["position"] = op.position;
             s["kind"] = op.kind == nntile::SimOpKind::Copy ? "copy"
                                                            : "tile_op";
-            s["start_ns"] = op.start_ns;
-            s["end_ns"] = op.end_ns;
-            s["rmse_ns"] = op.rmse_ns;
+            s["start"] = op.start;
+            s["end"] = op.end;
+            s["rmse"] = op.rmse;
             segs.append(s);
         }
         d["segments"] = segs;
@@ -171,9 +171,9 @@ py::dict simulation_result_py()
             s["position"] = op.position;
             s["kind"] = op.kind == nntile::SimOpKind::Copy ? "copy"
                                                            : "tile_op";
-            s["start_ns"] = op.start_ns;
-            s["end_ns"] = op.end_ns;
-            s["rmse_ns"] = op.rmse_ns;
+            s["start"] = op.start;
+            s["end"] = op.end;
+            s["rmse"] = op.rmse;
             segs.append(s);
         }
         d["segments"] = segs;
@@ -374,9 +374,9 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
         "Load the global cost profile", py::arg("path"));
     m.def("profile_text", &nntile::profile_text,
         "Read the global cost profile as editable text");
-    m.def("set_simulation_default_ns", &nntile::set_simulation_default_ns,
-        "Fallback duration in ns for unmodeled simulation ops (0 clears)",
-        py::arg("ns"));
+    m.def("set_simulation_default", &nntile::set_simulation_default,
+        "Fallback duration in microseconds for unmodeled simulation ops (0 clears)",
+        py::arg("microsec"));
     m.def(
         "is_cpu_fallback_enabled",
         &torch_nntile::is_cpu_fallback_enabled,

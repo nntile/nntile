@@ -336,10 +336,12 @@ def profile_text() -> str:
     return _C.profile_text()
 
 
-def set_simulation_default_ns(ns: int) -> None:
-    """Fallback duration for unmodeled ops/channels. 0 clears the
-    programmatic override; NNHAUL_SIM_DEFAULT_NS still applies."""
-    _C.set_simulation_default_ns(int(ns))
+def set_simulation_default(microsec: float) -> None:
+    """Fallback duration in MICROSECONDS for unmodeled ops/channels.
+
+    0 clears the programmatic override; NNHAUL_SIM_DEFAULT still
+    applies."""
+    _C.set_simulation_default(float(microsec))
 
 
 def ensure_context() -> None:
@@ -357,7 +359,7 @@ def simulation_result() -> dict:
 
     Only meaningful when :func:`init_context` was called with
     ``simulate=True`` (or ``NNHAUL_SIMULATE=1``). Returns a dict with
-    ``run_makespan_ns``, per-plan ``plans``, per-op ``trace``, lane rows
+    ``run_makespan``, per-plan ``plans``, per-op ``trace``, lane rows
     (worker/bus direction) and the full/touched swimlane text.
     """
     return _C.simulation_result()
@@ -483,7 +485,7 @@ __all__ = [
     "save_profile",
     "load_profile",
     "profile_text",
-    "set_simulation_default_ns",
+    "set_simulation_default",
     "execute",
     "local_compiler_enabled",
     "join_predecessor",

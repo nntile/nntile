@@ -12,7 +12,7 @@
  * footprint_of keys on (the codelet's footprint fn result, else the
  * per-buffer sizes), and the same rule visible through the public task
  * views. The duration-history sampling the old suite pinned
- * (sample_of, predicted_ns) died with the reactive engine.
+ * (sample_of, predicted) died with the reactive engine.
  *
  * @version 2.0.0
  * */

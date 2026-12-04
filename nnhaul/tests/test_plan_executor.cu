@@ -661,7 +661,7 @@ void scenario_full_plan()
     CHECK(fx.tracer->measured_records().size() == 6);
     for (MeasuredTraceRecord const &r : fx.tracer->measured_records())
     {
-        CHECK(r.end_ns >= r.start_ns);
+        CHECK(r.end >= r.start);
         CHECK(r.lane != kNoLane);
     }
 }

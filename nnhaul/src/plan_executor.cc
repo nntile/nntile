@@ -51,13 +51,11 @@
 namespace
 {
 // The breakdown knob's clock (diagnosis only, never control flow):
-// steady nanoseconds, local to this file.
-std::uint64_t now_ns_local()
+// steady microseconds, local to this file.
+double now_us_local()
 {
-    return static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch())
-            .count());
+    return std::chrono::duration<double, std::micro>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 // the boundary knob, read once per process (the cached-helper
 // pattern: value-parsed through env_flag_enabled, so `=0` disables).
@@ -797,7 +795,7 @@ void PlanExecutor::submit_(LaneId lane, OpRef tag, std::function<void()> fn,
 
 void PlanExecutor::flush_copy_run_(LaneId lane)
 {
-    std::uint64_t const t_fl0 = copy_diag_on_ ? now_ns_local() : 0;
+    double const t_fl0 = copy_diag_on_ ? now_us_local() : 0;
     CopyRun &run = copy_runs_[lane];
     if (!run.open)
     {
@@ -818,7 +816,7 @@ void PlanExecutor::flush_copy_run_(LaneId lane)
     void *const dst = run.dst;
     std::size_t const nbytes = run.nbytes;
     OpRef const tag = run.tag;
-    std::uint64_t const t_flprep0 = copy_diag_on_ ? now_ns_local() : 0;
+    double const t_flprep0 = copy_diag_on_ ? now_us_local() : 0;
     bridge_->submit(
         lane, tag, [chan, src, dst, nbytes] {
             chan->copy_run(src, dst, nbytes);
@@ -829,11 +827,11 @@ void PlanExecutor::flush_copy_run_(LaneId lane)
         // cudaMemcpyAsync inline; a trailing lane deferred it — the
         // number below is the SUBMIT cost either way, the engine-
         // thread driver call in the common case.
-        copy_diag_.flcopy_ns += now_ns_local() - t_flprep0;
-        copy_diag_.flprep_ns += t_flprep0 - t_fl0;
+        copy_diag_.flcopy += now_us_local() - t_flprep0;
+        copy_diag_.flprep += t_flprep0 - t_fl0;
         ++copy_diag_.flush_n;
     }
-    std::uint64_t const t_mrec0 = copy_diag_on_ ? now_ns_local() : 0;
+    double const t_mrec0 = copy_diag_on_ ? now_us_local() : 0;
     for (std::pair<OpRef, EventHandle> const &m : run.mints)
     {
         // the deferred member's epoch stamp, AT THE FLUSH's
@@ -849,7 +847,7 @@ void PlanExecutor::flush_copy_run_(LaneId lane)
     }
     if (copy_diag_on_)
     {
-        copy_diag_.mrec_ns += now_ns_local() - t_mrec0;
+        copy_diag_.mrec += now_us_local() - t_mrec0;
         copy_diag_.mrec_n += run.mints.size();
     }
     copy_run_ops_ += run.ops;
@@ -937,26 +935,26 @@ void PlanExecutor::issue_wait(
         && plan.queue[position].kind == PlanOpKind::Copy;
     bool const k7_tilo = copy_diag_on_ && position < plan.queue.size()
         && plan.queue[position].kind == PlanOpKind::TileOp;
-    std::uint64_t const copy_diag_t0 = (copy_diag_copy || k7_tilo) ? now_ns_local() : 0;
+    double const copy_diag_t0 = (copy_diag_copy || k7_tilo) ? now_us_local() : 0;
     auto copy_diag_res_done = [&]() {
         if (copy_diag_copy)
         {
-            copy_diag_.wres_ns += now_ns_local() - copy_diag_t0;
+            copy_diag_.wres += now_us_local() - copy_diag_t0;
         }
         if (k7_tilo)
         {
-            copy_diag_.tilo_wres_ns += now_ns_local() - copy_diag_t0;
+            copy_diag_.tilo_wres += now_us_local() - copy_diag_t0;
         }
     };
     auto copy_diag_all_done = [&]() {
         if (copy_diag_copy)
         {
-            copy_diag_.wait_ns += now_ns_local() - copy_diag_t0;
+            copy_diag_.wait += now_us_local() - copy_diag_t0;
             ++copy_diag_.wait_n;
         }
         if (k7_tilo)
         {
-            copy_diag_.tilo_wait_ns += now_ns_local() - copy_diag_t0;
+            copy_diag_.tilo_wait += now_us_local() - copy_diag_t0;
             ++copy_diag_.tilo_wait_n;
         }
     };
@@ -990,13 +988,13 @@ void PlanExecutor::issue_wait(
         // this push on the engine thread, always (the deadlock
         // shape cannot re-form).
         copy_diag_res_done();
-        std::uint64_t const copy_diag_tsub = copy_diag_copy ? now_ns_local() : 0;
+        double const copy_diag_tsub = copy_diag_copy ? now_us_local() : 0;
         submit_(host_exec_lane_, tag, [this, flag] {
             host_lane_->wait(flag);
         });
         if (copy_diag_copy)
         {
-            copy_diag_.wsub_ns += now_ns_local() - copy_diag_tsub;
+            copy_diag_.wsub += now_us_local() - copy_diag_tsub;
         }
         copy_diag_all_done();
         return;
@@ -1062,7 +1060,7 @@ void PlanExecutor::issue_wait(
     // merely break the run — the scan below is the whole cost, a tiny
     // vector).
     // (diagnostic double-count, accepted: when this hook fires — at most
-    // once per run, about once per plan — the flush's time is ALSO inside wres_ns
+    // once per run, about once per plan — the flush's time is ALSO inside wres
     // below, since copy_diag_res_done() closes over the whole resolution
     // walk including this block.)
     bool copy_diag_hook_fired = false;
@@ -1164,12 +1162,12 @@ void PlanExecutor::issue_wait(
             // behind it (a superset of the unmerged gating — a wait
             // names a strictly earlier op, so the added edge only
             // delays, never cycles).
-            std::uint64_t const copy_diag_tsub = copy_diag_copy ? now_ns_local() : 0;
+            double const copy_diag_tsub = copy_diag_copy ? now_us_local() : 0;
             ++r2_stream_waits_; // census: a stream-wait enqueue
             submit_(consumer, tag, std::move(enqueue_wait), false);
             if (copy_diag_copy)
             {
-                copy_diag_.wsub_ns += now_ns_local() - copy_diag_tsub;
+                copy_diag_.wsub += now_us_local() - copy_diag_tsub;
             }
         }
         else
@@ -1178,14 +1176,14 @@ void PlanExecutor::issue_wait(
             {
                 lane_trailing_cache_[consumer] = true;
             }
-            std::uint64_t const copy_diag_tsub = copy_diag_copy ? now_ns_local() : 0;
+            double const copy_diag_tsub = copy_diag_copy ? now_us_local() : 0;
             ++r2_stream_waits_; // census: the parked wait enqueues
                                 // the same stream wait at its mark
             bridge_->recorded_wait(
                 consumer, tag, ref, std::move(enqueue_wait));
             if (copy_diag_copy)
             {
-                copy_diag_.wsub_ns += now_ns_local() - copy_diag_tsub;
+                copy_diag_.wsub += now_us_local() - copy_diag_tsub;
             }
         }
     }
@@ -1203,12 +1201,12 @@ void PlanExecutor::issue_wait(
             // behind it (a superset of the unmerged gating — a wait
             // names a strictly earlier op, so the added edge only
             // delays, never cycles).
-            std::uint64_t const copy_diag_tsub = copy_diag_copy ? now_ns_local() : 0;
+            double const copy_diag_tsub = copy_diag_copy ? now_us_local() : 0;
             ++r2_stream_waits_; // census: a stream-wait enqueue
             submit_(consumer, tag, std::move(enqueue_wait), false);
             if (copy_diag_copy)
             {
-                copy_diag_.wsub_ns += now_ns_local() - copy_diag_tsub;
+                copy_diag_.wsub += now_us_local() - copy_diag_tsub;
             }
         }
         else
@@ -1217,14 +1215,14 @@ void PlanExecutor::issue_wait(
             {
                 lane_trailing_cache_[consumer] = true;
             }
-            std::uint64_t const copy_diag_tsub = copy_diag_copy ? now_ns_local() : 0;
+            double const copy_diag_tsub = copy_diag_copy ? now_us_local() : 0;
             ++r2_stream_waits_; // census: the parked wait enqueues
                                 // the same stream wait at its mark
             bridge_->recorded_wait(
                 consumer, tag, ref, std::move(enqueue_wait));
             if (copy_diag_copy)
             {
-                copy_diag_.wsub_ns += now_ns_local() - copy_diag_tsub;
+                copy_diag_.wsub += now_us_local() - copy_diag_tsub;
             }
         }
     }
@@ -1612,7 +1610,7 @@ std::size_t PlanExecutor::issue(Plan const &plan)
     // exists for (a successor deriving while the predecessor's lanes
     // still run).
     bool const dbg = std::getenv("NNHAUL_ISSUE_BREAKDOWN") != nullptr;
-    std::uint64_t const t_derive0 = dbg ? now_ns_local() : 0;
+    double const t_derive0 = dbg ? now_us_local() : 0;
     // The segment executor's derive: consecutive same-lane ops
     // group into one segment and the intra-segment domination drop
     // removes owed refs provably covered by an earlier member's kept
@@ -1641,8 +1639,8 @@ std::size_t PlanExecutor::issue(Plan const &plan)
     }
     last_derivation_ = slot.deriv;
     PlanDerivation &deriv = slot.deriv;
-    std::uint64_t const ns_derive =
-        dbg ? now_ns_local() - t_derive0 : 0;
+    double const derive_us =
+        dbg ? now_us_local() - t_derive0 : 0;
 
     // The host-flag needs first: every ref a HOST-lane op owes gets a
     // host flag this plan gates on, acquired once per
@@ -1707,7 +1705,7 @@ std::size_t PlanExecutor::issue(Plan const &plan)
     // Then this plan's own mints: acquired and registered now, the
     // record enqueued at the op's issue position immediately after its
     // device work.
-    std::uint64_t const t_mint0 = dbg ? now_ns_local() : 0;
+    double const t_mint0 = dbg ? now_us_local() : 0;
     for (std::size_t p = 0; p < plan.queue.size(); ++p)
     {
         if (!deriv.mints[p])
@@ -1726,8 +1724,8 @@ std::size_t PlanExecutor::issue(Plan const &plan)
         registry_.insert(make_op_ref(plan.plan_seq, p),
             EventRegistry::Entry{handle, lane, home});
     }
-    std::uint64_t const ns_mintacq =
-        dbg ? now_ns_local() - t_mint0 : 0;
+    double const mintacq_us =
+        dbg ? now_us_local() - t_mint0 : 0;
 
     // Pre-existing mints first waited by a host consumer of THIS plan:
     // the flag-setting notify goes into the producer lane now — after
@@ -1782,14 +1780,14 @@ std::size_t PlanExecutor::issue(Plan const &plan)
     bool const breakdown =
         std::getenv("NNHAUL_ISSUE_BREAKDOWN") != nullptr;
     // The boundary brackets (diagnosis only, never control flow):
-    // absolute steady-clock ns at the issue pass's own walls — entry,
+    // absolute steady-clock microseconds at the issue pass's own walls — entry,
     // the issue loop's first dispatch, and the loop end after the
     // terminal mints — read by the boundary drain-tail decode.
     bool const boundary = boundary_breakdown_on();
-    std::uint64_t const tb_issue_entry = boundary ? now_ns_local() : 0;
-    std::uint64_t tb_loop0 = 0, tb_loop_end = 0;
-    std::uint64_t ns_laneless = 0, ns_waits = 0, ns_work = 0,
-                   ns_rest = 0;
+    double const tb_issue_entry = boundary ? now_us_local() : 0;
+    double tb_loop0 = 0.0, tb_loop_end = 0.0;
+    double laneless_us = 0.0, waits_us = 0.0, work_us = 0.0,
+                   rest_us = 0.0;
     // The fine split: [kind][center], centers are resolve+rows,
     // waits, submit, transition, log; plus per-kind op counts.
     enum FineCenter
@@ -1801,16 +1799,16 @@ std::size_t PlanExecutor::issue(Plan const &plan)
         kFineLog,
         kFineCenters
     };
-    std::uint64_t fine_ns[4][kFineCenters] = {};
+    double fine[4][kFineCenters] = {};
     std::uint64_t fine_ops[4] = {0, 0, 0, 0};
-    tb_loop0 = boundary ? now_ns_local() : 0;
+    tb_loop0 = boundary ? now_us_local() : 0;
     std::vector<char> plan_first_op(inv_->lane_count(), 1);
     for (std::size_t p = 0; p < plan.queue.size(); ++p)
     {
         PlanOp const &op = plan.queue[p];
         OpRef const ref = make_op_ref(plan.plan_seq, p);
-        std::uint64_t const tb = breakdown ? now_ns_local() : 0;
-        std::uint64_t op_wait_ns = 0;
+        double const tb = breakdown ? now_us_local() : 0;
+        double op_wait = 0.0;
 
         // The lane: a pure function of the op's own fields.
         // A TILE_OP naming an unknown node throws here (the
@@ -1829,20 +1827,20 @@ std::size_t PlanExecutor::issue(Plan const &plan)
 
         // The rows re-evaluated abort-only (the placement note of
         // light_rows: pre-op state, rows before effects).
-        std::uint64_t const copy_diag_rows0 =
-            copy_diag_on_ && op.kind == PlanOpKind::Copy ? now_ns_local() : 0;
+        double const copy_diag_rows0 =
+            copy_diag_on_ && op.kind == PlanOpKind::Copy ? now_us_local() : 0;
         std::string const row = light_rows(op);
         if (copy_diag_on_ && op.kind == PlanOpKind::Copy)
         {
-            copy_diag_.rows_ns += now_ns_local() - copy_diag_rows0;
+            copy_diag_.rows += now_us_local() - copy_diag_rows0;
             ++copy_diag_.copy_ops;
         }
-        std::uint64_t const t_resolve =
-            breakdown ? now_ns_local() : 0;
+        double const t_resolve =
+            breakdown ? now_us_local() : 0;
         unsigned const kind_idx = static_cast<unsigned>(op.kind);
         if (breakdown)
         {
-            fine_ns[kind_idx][kFineResolve] += t_resolve - tb;
+            fine[kind_idx][kFineResolve] += t_resolve - tb;
         }
         if (!row.empty())
         {
@@ -1869,11 +1867,11 @@ std::size_t PlanExecutor::issue(Plan const &plan)
             ++ops_issued_;
             if (breakdown)
             {
-                std::uint64_t const tl = now_ns_local();
-                ns_laneless += tl - tb;
+                double const tl = now_us_local();
+                laneless_us += tl - tb;
                 fine_ops[kind_idx] += 1;
-                fine_ns[kind_idx][kFineTrans] += tl - t_resolve;
-                fine_ns[kind_idx][kFineLog] += now_ns_local() - tl;
+                fine[kind_idx][kFineTrans] += tl - t_resolve;
+                fine[kind_idx][kFineLog] += now_us_local() - tl;
             }
             continue;
         }
@@ -1907,13 +1905,13 @@ std::size_t PlanExecutor::issue(Plan const &plan)
         }
         if (breakdown)
         {
-            op_wait_ns = now_ns_local() - tb;
-            ns_waits += op_wait_ns;
-            fine_ns[kind_idx][kFineWait] += op_wait_ns -
+            op_wait = now_us_local() - tb;
+            waits_us += op_wait;
+            fine[kind_idx][kFineWait] += op_wait -
                 (t_resolve - tb);
         }
-        std::uint64_t const t_wait_end =
-            breakdown ? tb + op_wait_ns : 0;
+        double const t_wait_end =
+            breakdown ? tb + op_wait : 0;
 
         // The tracer's stamps — armed with the tracer only (an
         // untraced run places none of them). ONE stamp
@@ -1929,9 +1927,9 @@ std::size_t PlanExecutor::issue(Plan const &plan)
         // never inputs: stamps gate nothing.
         bool const traced = tracer_ != nullptr && tracer_->armed();
         EventHandle stamp_read_handle = 0;
-        std::uint64_t const copy_diag_stamp0 =
+        double const copy_diag_stamp0 =
             copy_diag_on_ && traced && op.kind == PlanOpKind::Copy
-            ? now_ns_local()
+            ? now_us_local()
             : 0;
         try
         {
@@ -1951,7 +1949,7 @@ std::size_t PlanExecutor::issue(Plan const &plan)
             }
             if (copy_diag_on_ && traced && op.kind == PlanOpKind::Copy)
             {
-                copy_diag_.stamp_ns += now_ns_local() - copy_diag_stamp0;
+                copy_diag_.stamp += now_us_local() - copy_diag_stamp0;
                 ++copy_diag_.stamp_n;
             }
 
@@ -2079,11 +2077,11 @@ std::size_t PlanExecutor::issue(Plan const &plan)
         }
         if (breakdown)
         {
-            std::uint64_t const tw = now_ns_local();
-            ns_work += tw - tb - op_wait_ns;
-            fine_ns[kind_idx][kFineSubmit] += tw - t_wait_end;
+            double const tw = now_us_local();
+            work_us += tw - tb - op_wait;
+            fine[kind_idx][kFineSubmit] += tw - t_wait_end;
             fine_ops[kind_idx] += 1;
-            op_wait_ns = tw - tb; // this op's total so far
+            op_wait = tw - tb; // this op's total so far
         }
 
         slot.last_op_on_lane[lane] = p;
@@ -2105,20 +2103,20 @@ std::size_t PlanExecutor::issue(Plan const &plan)
                             "transition: ") +
                     ex.what());
         }
-        std::uint64_t const t_trans_end =
-            breakdown ? now_ns_local() : 0;
+        double const t_trans_end =
+            breakdown ? now_us_local() : 0;
         if (breakdown)
         {
-            fine_ns[kind_idx][kFineTrans] += t_trans_end - (tb +
-                op_wait_ns);
+            fine[kind_idx][kFineTrans] += t_trans_end - (tb +
+                op_wait);
         }
 
         slot.issue_log.push_back(op);
         ++ops_issued_;
         if (breakdown)
         {
-            ns_rest += t_trans_end - tb - op_wait_ns;
-            fine_ns[kind_idx][kFineLog] += now_ns_local() -
+            rest_us += t_trans_end - tb - op_wait;
+            fine[kind_idx][kFineLog] += now_us_local() -
                 t_trans_end;
         }
     }
@@ -2148,22 +2146,22 @@ std::size_t PlanExecutor::issue(Plan const &plan)
             static_cast<unsigned long long>(plan.plan_seq),
             static_cast<unsigned long long>(copy_diag_.copy_ops),
             static_cast<unsigned long long>(copy_diag_.wait_n),
-            static_cast<double>(copy_diag_.wait_ns) / 1.0e3,
-            static_cast<double>(copy_diag_.wres_ns) / 1.0e3,
-            static_cast<double>(copy_diag_.wsub_ns) / 1.0e3,
+            copy_diag_.wait,
+            copy_diag_.wres,
+            copy_diag_.wsub,
             static_cast<unsigned long long>(copy_diag_.samelane),
             static_cast<unsigned long long>(copy_diag_.flushhook),
             static_cast<unsigned long long>(copy_diag_.flush_n),
-            static_cast<double>(copy_diag_.flprep_ns) / 1.0e3,
-            static_cast<double>(copy_diag_.flcopy_ns) / 1.0e3,
+            copy_diag_.flprep,
+            copy_diag_.flcopy,
             static_cast<unsigned long long>(copy_diag_.mrec_n),
-            static_cast<double>(copy_diag_.mrec_ns) / 1.0e3,
+            copy_diag_.mrec,
             static_cast<unsigned long long>(copy_diag_.stamp_n),
-            static_cast<double>(copy_diag_.stamp_ns) / 1.0e3,
-            static_cast<double>(copy_diag_.rows_ns) / 1.0e3,
+            copy_diag_.stamp,
+            copy_diag_.rows,
             static_cast<unsigned long long>(copy_diag_.tilo_wait_n),
-            static_cast<double>(copy_diag_.tilo_wait_ns) / 1.0e3,
-            static_cast<double>(copy_diag_.tilo_wres_ns) / 1.0e3);
+            copy_diag_.tilo_wait,
+            copy_diag_.tilo_wres);
         // The elision census, one line per plan (diagnosis only,
         // same knob as the k5 split): waits elided behind the epoch
         // high-water (fast = resolved through the dense rows without
@@ -2332,7 +2330,7 @@ std::size_t PlanExecutor::issue(Plan const &plan)
             [this, lane, handle] { lanes_[lane].lane->mint(handle); });
         slot.terminal_handles[lane] = handle;
     }
-    tb_loop_end = boundary ? now_ns_local() : 0;
+    tb_loop_end = boundary ? now_us_local() : 0;
 
     if (breakdown)
     {
@@ -2341,10 +2339,10 @@ std::size_t PlanExecutor::issue(Plan const &plan)
             "waits_ms=%.2f work_ms=%.2f rest_ms=%.2f\n",
             static_cast<unsigned long long>(plan.plan_seq),
             plan.queue.size(),
-            static_cast<double>(ns_laneless) / 1.0e6,
-            static_cast<double>(ns_waits) / 1.0e6,
-            static_cast<double>(ns_work) / 1.0e6,
-            static_cast<double>(ns_rest) / 1.0e6);
+            laneless_us / 1.0e3,
+            waits_us / 1.0e3,
+            work_us / 1.0e3,
+            rest_us / 1.0e3);
         // The fine split (diagnosis only): per kind, mean
         // MICROSECONDS per op of each center, so a capped-vs-uncapped
         // diff names the center the marginal cost lives in. Centers:
@@ -2367,18 +2365,18 @@ std::size_t PlanExecutor::issue(Plan const &plan)
                 static_cast<unsigned long long>(plan.plan_seq),
                 names[k],
                 static_cast<unsigned long long>(fine_ops[k]),
-                static_cast<double>(fine_ns[k][kFineResolve]) / 1.0e3 * inv,
-                static_cast<double>(fine_ns[k][kFineWait]) / 1.0e3 * inv,
-                static_cast<double>(fine_ns[k][kFineSubmit]) / 1.0e3 * inv,
-                static_cast<double>(fine_ns[k][kFineTrans]) / 1.0e3 * inv,
-                static_cast<double>(fine_ns[k][kFineLog]) / 1.0e3 * inv);
+                fine[k][kFineResolve] * inv,
+                fine[k][kFineWait] * inv,
+                fine[k][kFineSubmit] * inv,
+                fine[k][kFineTrans] * inv,
+                fine[k][kFineLog] * inv);
         }
         std::fprintf(stderr,
             "[nnhaul-issue-pre] seq=%llu derive_ms=%.2f mint_ms=%.2f "
             "mint_n=%zu late_n=%zu\n",
             static_cast<unsigned long long>(plan.plan_seq),
-            static_cast<double>(ns_derive) / 1.0e6,
-            static_cast<double>(ns_mintacq) / 1.0e6,
+            derive_us / 1.0e3,
+            mintacq_us / 1.0e3,
             static_cast<std::size_t>(std::count(deriv.mints.begin(),
                 deriv.mints.end(), true)),
             deriv.late_records.size());
@@ -2389,12 +2387,12 @@ std::size_t PlanExecutor::issue(Plan const &plan)
     if (boundary)
     {
         std::fprintf(stderr,
-            "[nnhaul-boundary-exe] seq=%llu t_entry=%llu t_loop0=%llu "
-            "t_loop_end=%llu\n",
+            "[nnhaul-boundary-exe] seq=%llu t_entry=%.3f t_loop0=%.3f "
+            "t_loop_end=%.3f\n",
             static_cast<unsigned long long>(plan.plan_seq),
-            static_cast<unsigned long long>(tb_issue_entry),
-            static_cast<unsigned long long>(tb_loop0),
-            static_cast<unsigned long long>(tb_loop_end));
+            tb_issue_entry,
+            tb_loop0,
+            tb_loop_end);
     }
     return slot_index;
 }
@@ -2458,8 +2456,8 @@ void PlanExecutor::close_queue(Plan const &plan,
     // moves) — the drain-tail decode reads which sub-phase pays the
     // cap-specific premium.
     bool const boundary = boundary_breakdown_on();
-    std::uint64_t const tb_cq_entry = boundary ? now_ns_local() : 0;
-    std::uint64_t tb_rec_done = 0, tb_ledger_done = 0,
+    double const tb_cq_entry = boundary ? now_us_local() : 0;
+    double tb_rec_done = 0.0, tb_ledger_done = 0.0,
                   tb_swp_done = 0, tb_push_done = 0;
     std::size_t tb_displaced = 0;
 
@@ -2505,7 +2503,7 @@ void PlanExecutor::close_queue(Plan const &plan,
     {
         tracer_->note_issued(slot.issue_log.size(), true);
     }
-    tb_rec_done = boundary ? now_ns_local() : 0;
+    tb_rec_done = boundary ? now_us_local() : 0;
 
     // The barriers over ALL lanes — the join and the detection point —
     // DEVICE LANES FIRST, the host lane LAST (a faulted device lane's
@@ -2561,14 +2559,14 @@ void PlanExecutor::close_queue(Plan const &plan,
     // comment): a fault chain whose victim lane's drain precedes its
     // killer's join can park past this close — the exec lanes join
     // first (the common killers); the corner is teardown-released.
-    std::uint64_t const t_join0 = now_ns_local();
+    double const t_join0 = now_us_local();
     // The per-lane park census (diagnosis only): each device lane's
     // drain and terminal-join park in microseconds, absolute clock
     // walls around the join sequence and the post-join sweeps — the
     // boundary drain-tail decode reads WHICH lane the close parks on.
     // (The `boundary` flag is declared at the close_queue entry.)
     std::string lane_parks;
-    std::uint64_t tb_first_join = 0, tb_joins_done = 0;
+    double tb_first_join = 0.0, tb_joins_done = 0.0;
     for (LaneId lane = 0; lane < inv_->lane_count(); ++lane)
     {
         if (lane == host_exec_lane_)
@@ -2579,21 +2577,21 @@ void PlanExecutor::close_queue(Plan const &plan,
         {
             if (tb_first_join == 0)
             {
-                tb_first_join = now_ns_local();
+                tb_first_join = now_us_local();
             }
         }
         bool const trailing = bridge_->lane_trailing(lane);
         bool joined = false;
-        std::uint64_t park_drain = 0, park_join = 0;
+        double park_drain = 0.0, park_join = 0.0;
         if (trailing)
         {
             try
             {
-                std::uint64_t const t0 = now_ns_local();
+                double const t0 = now_us_local();
                 bridge_->drain_lane(lane);
-                close_drain_ns_ +=
-                    now_ns_local() - t0;
-                park_drain = now_ns_local() - t0;
+                close_drain_ +=
+                    now_us_local() - t0;
+                park_drain = now_us_local() - t0;
                 if (lane < lane_trailing_cache_.size())
                 {
                     lane_trailing_cache_[lane] = false;
@@ -2620,10 +2618,10 @@ void PlanExecutor::close_queue(Plan const &plan,
             // the steady loop by the protocol fixes).
             try
             {
-                std::uint64_t const t0 = now_ns_local();
+                double const t0 = now_us_local();
                 lanes_[lane].lane->barrier();
-                close_join_ns_ += now_ns_local() - t0;
-                park_join = now_ns_local() - t0;
+                close_join_ += now_us_local() - t0;
+                park_join = now_us_local() - t0;
             }
             catch (std::exception const &ex)
             {
@@ -2648,10 +2646,10 @@ void PlanExecutor::close_queue(Plan const &plan,
         {
             try
             {
-                std::uint64_t const t0 = now_ns_local();
+                double const t0 = now_us_local();
                 lanes_[lane].pool->join(slot.terminal_handles[lane]);
-                close_join_ns_ += now_ns_local() - t0;
-                park_join = now_ns_local() - t0;
+                close_join_ += now_us_local() - t0;
+                park_join = now_us_local() - t0;
             }
             catch (std::exception const &ex)
             {
@@ -2666,7 +2664,7 @@ void PlanExecutor::close_queue(Plan const &plan,
                 (trailing ? "1" : "0") + ",dr=" +
                 std::to_string(park_drain / 1000) + ",jn=" +
                 std::to_string(park_join / 1000) + "; ";
-            tb_joins_done = now_ns_local();
+            tb_joins_done = now_us_local();
         }
         if (lane < slot.last_op_on_lane.size() &&
             slot.last_op_on_lane[lane] != kNoPosition)
@@ -2677,9 +2675,9 @@ void PlanExecutor::close_queue(Plan const &plan,
     }
     try
     {
-        std::uint64_t const t0 = now_ns_local();
+        double const t0 = now_us_local();
         host_lane_->barrier();
-        close_host_ns_ += now_ns_local() - t0;
+        close_host_ += now_us_local() - t0;
     }
     catch (std::exception const &ex)
     {
@@ -2687,8 +2685,8 @@ void PlanExecutor::close_queue(Plan const &plan,
             slot.last_op_on_lane[host_exec_lane_],
             ex.what());
     }
-    close_total_ns_ += now_ns_local() - t_join0;
-    std::uint64_t const tb_host_done = boundary ? now_ns_local() : 0;
+    close_total_ += now_us_local() - t_join0;
+    double const tb_host_done = boundary ? now_us_local() : 0;
 
     // The bridge must be idle after the per-lane drains (the wiring
     // contract); pending work here means a lane was never drained —
@@ -2719,9 +2717,9 @@ void PlanExecutor::close_queue(Plan const &plan,
     std::size_t const reg_pre = registry_.map.size();
     {
         std::vector<std::pair<OpRef, EventRegistry::Entry>> displaced;
-        tb_ledger_done = boundary ? now_ns_local() : 0;
+        tb_ledger_done = boundary ? now_us_local() : 0;
         registry_.sweep(dep_state(), displaced);
-        tb_swp_done = boundary ? now_ns_local() : 0;
+        tb_swp_done = boundary ? now_us_local() : 0;
         for (auto &kv : displaced)
         {
             if (boundary)
@@ -2764,7 +2762,7 @@ void PlanExecutor::close_queue(Plan const &plan,
                     render_ref(kv.first) + " was refused: " + ex.what());
         }
     }
-    std::uint64_t const tb_sweep_done = boundary ? now_ns_local() : 0;
+    double const tb_sweep_done = boundary ? now_us_local() : 0;
 
     // The tracer harvest — facts, read only now, never before.
     // The stamps' clock reads are read off their
@@ -2830,7 +2828,7 @@ void PlanExecutor::close_queue(Plan const &plan,
         }
         tracer_->harvest(plan.plan_seq, facts);
     }
-    std::uint64_t const tb_harvest_done = boundary ? now_ns_local() : 0;
+    double const tb_harvest_done = boundary ? now_us_local() : 0;
 
     // The slot's buffers retire with the slot itself (the close drops
     // it): the operand-address arrays and the hook arguments were
@@ -2866,27 +2864,27 @@ void PlanExecutor::close_queue(Plan const &plan,
     issues_.push_back(std::move(retained));
     last_full_ = std::move(issue);
     have_last_ = true;
-    tb_push_done = boundary ? now_ns_local() : 0;
+    tb_push_done = boundary ? now_us_local() : 0;
     if (boundary)
     {
         std::fprintf(stderr,
-            "[nnhaul-boundary-close] seq=%llu t_entry=%llu "
-            "t_rec=%llu t_join0=%llu "
-            "t_firstjoin=%llu t_joinsdone=%llu t_host=%llu "
-            "t_ledger=%llu t_swp=%llu t_sweep=%llu t_harvest=%llu "
-            "t_push=%llu reg_pre=%zu displaced=%zu lanes=[%s]\n",
+            "[nnhaul-boundary-close] seq=%llu t_entry=%.3f "
+            "t_rec=%.3f t_join0=%.3f "
+            "t_firstjoin=%.3f t_joinsdone=%.3f t_host=%.3f "
+            "t_ledger=%.3f t_swp=%.3f t_sweep=%.3f t_harvest=%.3f "
+            "t_push=%.3f reg_pre=%zu displaced=%zu lanes=[%s]\n",
             static_cast<unsigned long long>(plan.plan_seq),
-            static_cast<unsigned long long>(tb_cq_entry),
-            static_cast<unsigned long long>(tb_rec_done),
-            static_cast<unsigned long long>(t_join0),
-            static_cast<unsigned long long>(tb_first_join),
-            static_cast<unsigned long long>(tb_joins_done),
-            static_cast<unsigned long long>(tb_host_done),
-            static_cast<unsigned long long>(tb_ledger_done),
-            static_cast<unsigned long long>(tb_swp_done),
-            static_cast<unsigned long long>(tb_sweep_done),
-            static_cast<unsigned long long>(tb_harvest_done),
-            static_cast<unsigned long long>(tb_push_done),
+            tb_cq_entry,
+            tb_rec_done,
+            t_join0,
+            tb_first_join,
+            tb_joins_done,
+            tb_host_done,
+            tb_ledger_done,
+            tb_swp_done,
+            tb_sweep_done,
+            tb_harvest_done,
+            tb_push_done,
             reg_pre,
             tb_displaced,
             lane_parks.c_str());

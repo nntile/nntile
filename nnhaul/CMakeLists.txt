@@ -352,7 +352,7 @@ if(NNHAUL_BUILD_TESTS)
             COMMAND $<TARGET_FILE:nnhaul_engine_smoke>)
         set_tests_properties(nnhaul_engine_external_planner PROPERTIES
             TIMEOUT 60
-            ENVIRONMENT "NNHAUL_PLANNER=$<TARGET_FILE:nnhaul_example_greedy_planner>")
+            ENVIRONMENT "NNHAUL_PLANNER=$<TARGET_FILE:nnhaul_example_greedy_planner>;NNHAUL_PROFILE_PATH=0;NNHAUL_SIMULATE=0")
     endif()
     nnhaul_test(pipeline_depth2 tests/test_pipeline_depth2.cc)
     nnhaul_test(cross_batch_survival tests/test_cross_batch_survival.cc)
@@ -375,7 +375,8 @@ if(NNHAUL_BUILD_TESTS)
             COMMAND ${NNHAUL_PYTHON3}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/trace_analyzer_test.py
         )
-        set_tests_properties(trace_analyzer PROPERTIES TIMEOUT 60)
+        set_tests_properties(trace_analyzer PROPERTIES TIMEOUT 60
+            ENVIRONMENT "NNHAUL_PROFILE_PATH=0;NNHAUL_SIMULATE=0")
         add_test(
             NAME trace_pipeline
             COMMAND ${NNHAUL_PYTHON3}
@@ -383,7 +384,8 @@ if(NNHAUL_BUILD_TESTS)
                 $<TARGET_FILE:nnhaul_trace_lanes>
                 ${CMAKE_CURRENT_SOURCE_DIR}
         )
-        set_tests_properties(trace_pipeline PROPERTIES TIMEOUT 120)
+        set_tests_properties(trace_pipeline PROPERTIES TIMEOUT 120
+            ENVIRONMENT "NNHAUL_PROFILE_PATH=0;NNHAUL_SIMULATE=0")
     endif()
 
 endif()

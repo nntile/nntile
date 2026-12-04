@@ -39,7 +39,7 @@ namespace
 {
 
 std::atomic<bool> g_simulate_requested{false};
-std::atomic<std::uint64_t> g_sim_default_ns{0};
+std::atomic<double> g_sim_default{0.0};
 std::atomic<bool> g_sim_default_set{false};
 
 bool env_truthy(char const *name)
@@ -77,38 +77,37 @@ void validate_chunk_env()
     }
 }
 
-//! NNHAUL_SIM_DEFAULT_NS: the explicit fallback for an unmodeled
-//! (task, node) / channel. 0 means "no fallback" (the loud census).
-std::uint64_t sim_default_ns()
+//! NNHAUL_SIM_DEFAULT: the explicit fallback for an unmodeled
+//! (task, node) / channel, in MICROSECONDS. 0 means "no fallback" (the
+//! loud census).
+double sim_default()
 {
     if (g_sim_default_set.load(std::memory_order_relaxed) &&
-        g_sim_default_ns.load(std::memory_order_relaxed) != 0)
+        g_sim_default.load(std::memory_order_relaxed) != 0.0)
     {
-        return g_sim_default_ns.load(std::memory_order_relaxed);
+        return g_sim_default.load(std::memory_order_relaxed);
     }
-    char const *e = std::getenv("NNHAUL_SIM_DEFAULT_NS");
+    char const *e = std::getenv("NNHAUL_SIM_DEFAULT");
     if (e == nullptr || *e == '\0')
     {
-        return 0;
-    }
-    if (*e == '-' || *e == '+')
-    {
-        throw Error("NNHAUL_SIM_DEFAULT_NS must be a non-negative integer");
+        return 0.0;
     }
     char *end = nullptr;
     errno = 0;
-    unsigned long long const v = std::strtoull(e, &end, 10);
-    if (end == e || *end != '\0' || errno == ERANGE)
+    double const v = std::strtod(e, &end);
+    if (end == e || *end != '\0' || errno == ERANGE ||
+        !std::isfinite(v) || v < 0.0)
     {
-        throw Error("NNHAUL_SIM_DEFAULT_NS must be a non-negative integer");
+        throw Error("NNHAUL_SIM_DEFAULT must be a finite non-negative "
+                    "number of microseconds");
     }
-    constexpr unsigned long long kMaxNs = 1'000'000'000'000ULL;
-    if (v > kMaxNs)
+    constexpr double kMaxMicrosec = 1.0e12;
+    if (v > kMaxMicrosec)
     {
-        throw Error("NNHAUL_SIM_DEFAULT_NS is above the supported ceiling "
-                    "(1e12 ns)");
+        throw Error("NNHAUL_SIM_DEFAULT is above the supported ceiling "
+                    "(1e12 microseconds)");
     }
-    return static_cast<std::uint64_t>(v);
+    return v;
 }
 
 //! Parse NNHAUL_SIM_PEERS: absent or "all" = every directed device
@@ -223,9 +222,9 @@ std::vector<std::uint8_t> engine_sim_peer_matrix(int ncuda)
     return sim_peer_matrix(static_cast<std::size_t>(ncuda));
 }
 
-std::uint64_t engine_sim_default_ns_value()
+double engine_sim_default_value()
 {
-    return sim_default_ns();
+    return sim_default();
 }
 
 bool simulation_mode_requested()
@@ -240,7 +239,7 @@ void engine_init_simulated(int ncuda,
     std::size_t cuda_cap_bytes_each)
 {
     RuntimeState &R = *rt;
-    (void)sim_default_ns(); // loud on a malformed NNHAUL_SIM_DEFAULT_NS
+    (void)sim_default(); // loud on a malformed NNHAUL_SIM_DEFAULT
     warn_retired_knobs();
     R.generation = g_runtime_generation.fetch_add(
         1, std::memory_order_relaxed) + 1;
@@ -375,9 +374,9 @@ void engine_validate_sim_model(RuntimeState &R, Plan const &plan,
                             std::to_string(p) +
                             " names an unregistered task symbol");
             }
-            std::uint64_t ticks = 0;
+            double microsec = 0.0;
             if (!engine_sim_task_cost(R, op.u.tile_op.task,
-                    op.u.tile_op.node, ticks))
+                    op.u.tile_op.node, microsec))
             {
                 missing = "TILE_OP task " +
                     std::to_string(op.u.tile_op.task) + " on node " +
@@ -437,8 +436,8 @@ SimulationResult engine_simulation_result(RuntimeState &R)
         return out;
     }
     out.has_plans = !R.sim_plans.empty();
-    out.run_makespan_ns = R.sim_pass->run_makespan();
-    out.run_makespan_rmse_ns = R.sim_pass->run_makespan_rmse();
+    out.run_makespan = R.sim_pass->run_makespan();
+    out.run_makespan_rmse = R.sim_pass->run_makespan_rmse();
     out.last_batch = R.sim_last_batch;
     out.last_plan_seq = R.sim_last_plan_seq;
     out.plans = R.sim_plans;
@@ -460,9 +459,9 @@ SimulationResult engine_simulation_result(RuntimeState &R)
             op.kind = r.kind == PlanOpKind::Copy ? SimOpKind::Copy
                                                  : SimOpKind::TileOp;
             op.lane = static_cast<int>(r.lane);
-            op.start_ns = r.start_ns;
-            op.end_ns = r.end_ns;
-            op.rmse_ns = r.rmse_ns;
+            op.start = r.start;
+            op.end = r.end;
+            op.rmse = r.rmse;
             out.trace.push_back(std::move(op));
         }
     }
@@ -524,6 +523,9 @@ PlanSimulator::PlanSimulator(Inventory inventory) :
     impl_(std::make_unique<Impl>())
 {
     impl_->inventory = std::move(inventory);
+    // Load NNHAUL_PROFILE_PATH before the compiler enumerates keys; the
+    // call is idempotent with run().
+    load_profile_from_env_once();
 }
 
 PlanSimulator::~PlanSimulator() = default;
@@ -783,9 +785,9 @@ try
     PlanDerivation const d = deriv.run(plan);
 
     ::nnhaul::DurationModel internal;
-    internal.channel_bytes_per_ns.assign(inv.lane_count(), 0);
+    internal.channel_bytes_per_us.assign(inv.lane_count(), 0);
     internal.channel_rate_rmse.assign(inv.lane_count(), 0.0);
-    std::uint64_t const fallback = sim_default_ns();
+    double const fallback = sim_default();
     for (PlanOp const &op : plan.queue)
     {
         if (op.kind == PlanOpKind::TileOp)
@@ -818,24 +820,21 @@ try
                     (static_cast<std::uint64_t>(op.u.tile_op.task) << 8) |
                     op.u.tile_op.node;
                 double const dm = cost->mean();
-                if (!std::isfinite(dm) || dm < 0.0 ||
-                    dm >= static_cast<double>(
-                        std::numeric_limits<std::int64_t>::max()))
+                if (!std::isfinite(dm) || dm < 0.0)
                 {
                     throw Error("PlanSimulator: profile mean is not a "
                                 "representable duration");
                 }
-                internal.task_node_ns[k] =
-                    static_cast<std::uint64_t>(std::llround(dm));
-                internal.task_node_rmse_ns[k] = cost->rmse();
+                internal.task_node[k] = dm;
+                internal.task_node_rmse[k] = cost->rmse();
             }
-            else if (fallback != 0)
+            else if (fallback != 0.0)
             {
                 std::uint64_t const k =
                     (static_cast<std::uint64_t>(op.u.tile_op.task) << 8) |
                     op.u.tile_op.node;
-                internal.task_node_ns[k] = fallback;
-                internal.task_node_rmse_ns[k] = 0.0;
+                internal.task_node[k] = fallback;
+                internal.task_node_rmse[k] = 0.0;
             }
         }
     }
@@ -845,12 +844,12 @@ try
             c && std::isfinite(c->mean_rate()) &&
             c->mean_rate() > 0.0)
         {
-            internal.channel_bytes_per_ns[lane] = c->mean_rate();
+            internal.channel_bytes_per_us[lane] = c->mean_rate();
             internal.channel_rate_rmse[lane] = c->rmse_rate();
         }
     }
 
-    internal.copy_fallback_ns = fallback;
+    internal.copy_fallback = fallback;
 
     TimingPass pass(inv, internal, &tiles);
     PlanTiming timings;
@@ -867,10 +866,10 @@ try
     out.has_plans = true;
     out.last_batch = 0; // a compiler candidate is not a user batch
     out.last_plan_seq = plan_seq;
-    out.run_makespan_ns = pass.run_makespan();
-    out.run_makespan_rmse_ns = pass.run_makespan_rmse();
-    out.plans.push_back(PlanSim{plan_seq, timings.local_makespan_ns,
-        timings.local_makespan_rmse_ns, timings.records.size()});
+    out.run_makespan = pass.run_makespan();
+    out.run_makespan_rmse = pass.run_makespan_rmse();
+    out.plans.push_back(PlanSim{plan_seq, timings.local_makespan,
+        timings.local_makespan_rmse, timings.records.size()});
 
     std::vector<SimTraceRecord> const &trace = pass.trace();
     for (std::size_t i = 0; i < trace.size(); ++i)
@@ -882,9 +881,9 @@ try
         op.kind = r.kind == PlanOpKind::Copy ? SimOpKind::Copy
                                              : SimOpKind::TileOp;
         op.lane = static_cast<int>(r.lane);
-        op.start_ns = r.start_ns;
-        op.end_ns = r.end_ns;
-        op.rmse_ns = r.rmse_ns;
+        op.start = r.start;
+        op.end = r.end;
+        op.rmse = r.rmse;
         out.trace.push_back(std::move(op));
     }
 
@@ -977,14 +976,19 @@ bool simulation_mode_pinned()
     return g_simulate_requested.load(std::memory_order_relaxed);
 }
 
-void set_simulation_default_ns(std::uint64_t ns)
+void set_simulation_default(double microsec)
 {
-    if (ns > 1'000'000'000'000ULL)
+    if (!std::isfinite(microsec) || microsec < 0.0)
     {
-        throw Error("set_simulation_default_ns is above the supported "
-                    "ceiling (1e12 ns)");
+        throw Error("set_simulation_default must be a finite non-negative "
+                    "number of microseconds");
     }
-    g_sim_default_ns.store(ns, std::memory_order_relaxed);
+    if (microsec > 1.0e12)
+    {
+        throw Error("set_simulation_default is above the supported "
+                    "ceiling (1e12 microseconds)");
+    }
+    g_sim_default.store(microsec, std::memory_order_relaxed);
     g_sim_default_set.store(true, std::memory_order_relaxed);
 }
 
@@ -1024,7 +1028,7 @@ void init_simulated(int ncuda, std::vector<std::uint8_t> const &peer,
     }
     validate_chunk_env();
     (void)chunk_class();
-    (void)sim_default_ns(); // loud on a malformed NNHAUL_SIM_DEFAULT_NS
+    (void)sim_default(); // loud on a malformed NNHAUL_SIM_DEFAULT
     rt = std::make_unique<RuntimeState>();
     try
     {

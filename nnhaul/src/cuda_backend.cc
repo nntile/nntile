@@ -509,7 +509,10 @@ class CudaProfilePump
         if (free_.empty())
         {
             // Profiling must never stall the issuing thread. A full ring
-            // means the consumer is behind; drop this sample.
+            // means the consumer is behind; drop this sample and mark
+            // the gap so the next completion re-baselines instead of
+            // charging the lost interval to an unrelated op.
+            lost_ = true;
             if (dropped_++ == 0)
             {
                 std::fprintf(stderr,
@@ -545,11 +548,12 @@ class CudaProfilePump
     {
         (void) cudaSetDevice(ordinal_);
         std::size_t last_slot = kNoSlot;
-        std::uint64_t last_completion_ns = 0;
+        double last_completion = 0.0;
         for (;;)
         {
             std::size_t idx = kNoSlot;
             Slot meta;
+            bool lost = false;
             {
                 std::unique_lock<std::mutex> lock(mu_);
                 cv_.wait(lock, [this] {
@@ -566,6 +570,8 @@ class CudaProfilePump
                 idx = ready_.front();
                 ready_.pop_front();
                 meta = slots_[idx];
+                lost = lost_;
+                lost_ = false;
             }
             cudaError_t const err = cudaEventSynchronize(meta.event);
             if (err != cudaSuccess)
@@ -584,27 +590,25 @@ class CudaProfilePump
             // host clock at the moment the consumer observes it gives
             // the approximate completion time; the delta from the
             // previous completion is the op's duration.
-            std::uint64_t const now =
-                static_cast<std::uint64_t>(
-                    std::chrono::duration_cast<std::chrono::nanoseconds>(
-                        std::chrono::steady_clock::now().time_since_epoch())
-                        .count());
-            std::uint64_t const ticks = last_completion_ns != 0
-                ? now - last_completion_ns : 0;
-            if (meta.key != nullptr && ticks != 0)
+            double const now = std::chrono::duration<double, std::micro>(
+                std::chrono::steady_clock::now().time_since_epoch())
+                .count();
+            double const microsec = last_completion != 0.0
+                ? now - last_completion : 0.0;
+            if (!lost && meta.key != nullptr && microsec != 0.0)
             {
                 try
                 {
                     if (meta.channel)
                     {
                         Profile::global().add_channel_sample(
-                            *meta.key, meta.bytes, ticks);
+                            *meta.key, meta.bytes, microsec);
                     }
                     else
                     {
                         Profile::global().add_task_sample(
                             *meta.key + "@node=" +
-                                std::to_string(meta.node), ticks);
+                                std::to_string(meta.node), microsec);
                     }
                 }
                 catch (...)
@@ -612,7 +616,7 @@ class CudaProfilePump
                     // Diagnostic only.
                 }
             }
-            last_completion_ns = now;
+            last_completion = now;
             {
                 std::lock_guard<std::mutex> lock(mu_);
                 if (last_slot != kNoSlot)
@@ -647,6 +651,7 @@ class CudaProfilePump
     bool stop_ = false;
     std::size_t pending_ = 0;
     std::size_t dropped_ = 0;
+    bool lost_ = false;
     std::thread thread_;
 };
 
@@ -933,10 +938,8 @@ void CudaLaneOps::stamp(EventHandle h)
             " outside the leased provision — refused at submission");
     }
     stamp_values_[at] =
-        static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now().time_since_epoch())
-                .count());
+        std::chrono::duration<double, std::micro>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 StampFact CudaLaneOps::stamp_read(EventHandle before, EventHandle after)
@@ -965,8 +968,8 @@ StampFact CudaLaneOps::stamp_read(EventHandle before, EventHandle after)
             "position, a barrier defect");
     }
     StampFact fact;
-    fact.start_ns = stamp_values_[b];
-    fact.end_ns = stamp_values_[a];
+    fact.start = stamp_values_[b];
+    fact.end = stamp_values_[a];
     return fact;
 }
 

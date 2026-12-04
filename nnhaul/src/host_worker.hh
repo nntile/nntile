@@ -339,12 +339,12 @@ class HostWorkerLane final : public ExecLane
     HostEventPool pool_;
 
     // The stamp provision (the host realization):
-    // the worker's clock reads at FIFO positions, steady ns, 0 = not
+    // the worker's clock reads at FIFO positions, steady microseconds, 0 = not
     // written (yet). Every access is under mu_ — the engine thread
     // leases, releases, and reads while a successor plan's stamps may
     // still be served; the close's barrier ordered this plan's slots
     // before its own pair read.
-    std::vector<std::uint64_t> stamp_values_;
+    std::vector<double> stamp_values_;
     std::vector<bool> stamp_leased_;
     std::vector<EventHandle> stamp_free_;
 
@@ -365,12 +365,12 @@ class HostWorkerLane final : public ExecLane
 
   public:
     // The breakdown meters (the bridge accessors' siblings): the
-    // worker's busy nanoseconds inside Launch items — the host
+    // worker's busy MICROSECONDS inside Launch items — the host
     // node's CPU bodies, the one place host TILE_OP time lands —
     // and the launch count. Relaxed; diagnosis only.
-    std::uint64_t launch_busy_ns() const
+    double launch_busy() const
     {
-        return launch_busy_ns_.load(std::memory_order_relaxed);
+        return launch_busy_.load(std::memory_order_relaxed);
     }
     std::uint64_t launch_count() const
     {
@@ -378,7 +378,7 @@ class HostWorkerLane final : public ExecLane
     }
 
   private:
-    std::atomic<std::uint64_t> launch_busy_ns_{0};
+    std::atomic<double> launch_busy_{0.0};
     std::atomic<std::uint64_t> launch_count_{0};
 };
 
@@ -519,17 +519,17 @@ class DeferralBridge final
     bool idle() const;
 
     // The engine's close-side breakdown meters (read at shutdown):
-    // the waiters' busy nanoseconds inside non-gate steps, the
-    // nanoseconds PARKED at gates and record-waits, the step count,
+    // the waiters' busy MICROSECONDS inside non-gate steps, the
+    // MICROSECONDS PARKED at gates and record-waits, the step count,
     // and the close split (drain_lane's park vs the terminal joins
     // observed by the executor).
-    std::uint64_t waiter_busy_ns() const
+    double waiter_busy() const
     {
-        return waiter_busy_ns_.load(std::memory_order_relaxed);
+        return waiter_busy_.load(std::memory_order_relaxed);
     }
-    std::uint64_t waiter_parked_ns() const
+    double waiter_parked() const
     {
-        return waiter_parked_ns_.load(std::memory_order_relaxed);
+        return waiter_parked_.load(std::memory_order_relaxed);
     }
     std::uint64_t waiter_steps() const
     {
@@ -618,8 +618,8 @@ class DeferralBridge final
     std::string fault_text_;
 
     // The meters (relaxed — diagnosis counters, never control flow).
-    std::atomic<std::uint64_t> waiter_busy_ns_{0};
-    std::atomic<std::uint64_t> waiter_parked_ns_{0};
+    std::atomic<double> waiter_busy_{0.0};
+    std::atomic<double> waiter_parked_{0.0};
     std::atomic<std::uint64_t> waiter_steps_{0};
     std::atomic<std::uint64_t> gates_parked_{0};
     std::atomic<std::uint64_t> record_waits_{0};

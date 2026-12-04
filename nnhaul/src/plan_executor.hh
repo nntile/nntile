@@ -390,10 +390,10 @@ class PlanExecutor
     // line): the terminal-event joins, the per-lane drains, the host
     // barrier, and the close's whole span — GPU-bound versus
     // deferral-bound in four numbers.
-    std::uint64_t close_join_ns() const { return close_join_ns_; }
-    std::uint64_t close_drain_ns() const { return close_drain_ns_; }
-    std::uint64_t close_host_ns() const { return close_host_ns_; }
-    std::uint64_t close_total_ns() const { return close_total_ns_; }
+    double close_join() const { return close_join_; }
+    double close_drain() const { return close_drain_; }
+    double close_host() const { return close_host_; }
+    double close_total() const { return close_total_; }
 
     // ---- the documented TEST seam: invoked on the engine thread
     //      AFTER the derivation pass and its mint registrations and
@@ -564,26 +564,26 @@ class PlanExecutor
     {
         std::uint64_t copy_ops = 0;
         std::uint64_t wait_n = 0;    // COPY-consumer issue_wait calls
-        std::uint64_t wait_ns = 0;   // their whole walk
-        std::uint64_t wres_ns = 0;   // registry resolve + flush-hook scan
-        std::uint64_t wsub_ns = 0;   // the wait enqueue (incl. driver)
+        double wait = 0.0;   // their whole walk
+        double wres = 0.0;   // registry resolve + flush-hook scan
+        double wsub = 0.0;   // the wait enqueue (incl. driver)
         std::uint64_t samelane = 0;  // owner == consumer
         std::uint64_t flushhook = 0; // waits that flushed an open run
         std::uint64_t flush_n = 0;   // flush_copy_run_ with bytes
-        std::uint64_t flprep_ns = 0; // the run bookkeeping + lambda
-        std::uint64_t flcopy_ns = 0; // the copy_run submit (memcpy)
+        double flprep = 0.0; // the run bookkeeping + lambda
+        double flcopy = 0.0; // the copy_run submit (memcpy)
         std::uint64_t mrec_n = 0;    // deferred member records at flush
-        std::uint64_t mrec_ns = 0;   // their submit loop
+        double mrec = 0.0;   // their submit loop
         std::uint64_t stamp_n = 0;   // COPY stamps placed
-        std::uint64_t stamp_ns = 0;
-        std::uint64_t rows_ns = 0;   // light_rows over COPY ops
+        double stamp = 0.0;
+        double rows = 0.0;   // light_rows over COPY ops
         // The TILE_OP-consumer wait split (diagnosis only): the same
         // res/sub centers as the COPY split above, for the waits
         // TILE_OPs owe — often the fold's cross-lane copy edges, the
         // largest component of the issue pass.
         std::uint64_t tilo_wait_n = 0;
-        std::uint64_t tilo_wait_ns = 0;
-        std::uint64_t tilo_wres_ns = 0;
+        double tilo_wait = 0.0;
+        double tilo_wres = 0.0;
     };
     CopyDiag copy_diag_;
     bool copy_diag_on_ = false; // NNHAUL_COPY_BREAKDOWN, read once
@@ -757,10 +757,10 @@ class PlanExecutor
     // passing one global mutex was slow).
     std::vector<bool> lane_trailing_cache_;
 
-    std::uint64_t close_join_ns_ = 0;
-    std::uint64_t close_drain_ns_ = 0;
-    std::uint64_t close_host_ns_ = 0;
-    std::uint64_t close_total_ns_ = 0;
+    double close_join_ = 0.0;
+    double close_drain_ = 0.0;
+    double close_host_ = 0.0;
+    double close_total_ = 0.0;
 
     // ---- the per-plan RETAINED issue state (the SLOTS:
     //      depth-2 — two un-joined plans' state standing at once; the

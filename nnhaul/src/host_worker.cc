@@ -36,13 +36,22 @@
 namespace
 {
 // The breakdown meters' clock (diagnosis only, never control flow):
-// steady nanoseconds, local to this vendor-free file.
-std::uint64_t now_ns_local()
+// steady MICROSECONDS, local to this vendor-free file.
+double now_us_local()
 {
-    return static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch())
-            .count());
+    return std::chrono::duration<double, std::micro>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// C++17 has no atomic<double>::fetch_add; the meters are relaxed
+// diagnostics, so a CAS loop is enough.
+void add_relaxed(std::atomic<double> &a, double v)
+{
+    double old = a.load(std::memory_order_relaxed);
+    while (!a.compare_exchange_weak(old, old + v,
+        std::memory_order_relaxed))
+    {
+    }
 }
 } // namespace
 
@@ -339,7 +348,7 @@ EventHandle HostWorkerLane::stamp_acquire()
         // The growth batch: the provision grows to the working set
         // (the un-retired plans' stamps) and recycles at the
         // harvests — the FIFO's own harness-fact discipline. Zero is
-        // "not written (yet)": steady ns since epoch is far past it.
+        // "not written (yet)": steady microseconds since epoch is far past it.
         constexpr std::size_t kBatch = 256;
         std::size_t const base = stamp_values_.size();
         stamp_values_.resize(base + kBatch, 0);
@@ -422,8 +431,8 @@ StampFact HostWorkerLane::stamp_read(EventHandle before, EventHandle after)
             "position , a barrier defect");
     }
     StampFact fact;
-    fact.start_ns = stamp_values_[b];
-    fact.end_ns = stamp_values_[a];
+    fact.start = stamp_values_[b];
+    fact.end = stamp_values_[a];
     return fact;
 }
 
@@ -550,7 +559,7 @@ void HostEventPool::join(EventHandle e)
 
 void HostWorkerLane::serve_launch_(Item const &it)
 {
-    std::uint64_t const t0 = now_ns_local();
+    double const t0 = now_us_local();
     bool failed = false;
     try
     {
@@ -576,8 +585,8 @@ void HostWorkerLane::serve_launch_(Item const &it)
         set_fault_locked_("host-lane fault at a Launch of task " +
             std::to_string(it.task) + ": an unknown fault");
     }
-    std::uint64_t const dt = now_ns_local() - t0;
-    launch_busy_ns_.fetch_add(dt, std::memory_order_relaxed);
+    double const dt = now_us_local() - t0;
+    add_relaxed(launch_busy_, dt);
     launch_count_.fetch_add(1, std::memory_order_relaxed);
     if (!failed && it.profile_key != nullptr && dt != 0)
     {
@@ -695,14 +704,12 @@ void HostWorkerLane::serve_()
             // written into the leased slot. The close's barrier
             // orders it before the pair read; mu_ guards against a
             // successor plan's concurrent lease/release.
-            std::uint64_t const ns =
-                static_cast<std::uint64_t>(
-                    std::chrono::duration_cast<std::chrono::nanoseconds>(
-                        std::chrono::steady_clock::now()
-                            .time_since_epoch())
-                        .count());
+            double const stamp_us =
+                std::chrono::duration<double, std::micro>(
+                    std::chrono::steady_clock::now()
+                        .time_since_epoch()).count();
             std::lock_guard<std::mutex> lock(mu_);
-            stamp_values_[static_cast<std::size_t>(it.event)] = ns;
+            stamp_values_[static_cast<std::size_t>(it.event)] = stamp_us;
             break;
         }
         case Item::Kind::Barrier:
@@ -728,12 +735,10 @@ void HostWorkerLane::serve_()
 
 namespace
 {
-std::uint64_t bridge_now_ns()
+double bridge_now_us()
 {
-    return static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch())
-            .count());
+    return std::chrono::duration<double, std::micro>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 }
 
@@ -1053,17 +1058,17 @@ void DeferralBridge::serve_(LaneId lane, LaneState *st)
         }
 
 
-        std::uint64_t const t0 = bridge_now_ns();
-        std::uint64_t parked_ns = 0;
+        double const t0 = bridge_now_us();
+        double parked = 0.0;
         bool surfaced = false;
         std::string fault_text;
         if (step.kind == Step::Kind::Gate)
         {
             gates_parked_.fetch_add(1, std::memory_order_relaxed);
-            std::uint64_t const p0 = bridge_now_ns();
+            double const p0 = bridge_now_us();
             bool const released =
                 !host_->wait_flag(step.gate, stop_flag_);
-            parked_ns = bridge_now_ns() - p0;
+            parked = bridge_now_us() - p0;
             if (released)
             {
                 if (stop_flag_.load(std::memory_order_acquire))
@@ -1085,7 +1090,7 @@ void DeferralBridge::serve_(LaneId lane, LaneState *st)
             // step's body — the stream wait's enqueue — with the same
             // refusal handling a plain call has.
             record_waits_.fetch_add(1, std::memory_order_relaxed);
-            std::uint64_t const p0 = bridge_now_ns();
+            double const p0 = bridge_now_us();
             {
                 std::unique_lock<std::mutex> lock(mu_);
                 cv_recorded_.wait(lock, [this, &step] {
@@ -1116,7 +1121,7 @@ void DeferralBridge::serve_(LaneId lane, LaneState *st)
                           "mint's record stood queued)";
                 }
             }
-            parked_ns = bridge_now_ns() - p0;
+            parked = bridge_now_us() - p0;
             if (!surfaced)
             {
                 try
@@ -1146,9 +1151,8 @@ void DeferralBridge::serve_(LaneId lane, LaneState *st)
                     ex.what();
             }
         }
-        waiter_busy_ns_.fetch_add(
-            bridge_now_ns() - t0 - parked_ns, std::memory_order_relaxed);
-        waiter_parked_ns_.fetch_add(parked_ns, std::memory_order_relaxed);
+        add_relaxed(waiter_busy_, bridge_now_us() - t0 - parked);
+        add_relaxed(waiter_parked_, parked);
         waiter_steps_.fetch_add(1, std::memory_order_relaxed);
 
         {

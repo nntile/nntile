@@ -295,13 +295,13 @@ class CudaLaneOps
     cudaStream_t stream_ = nullptr;
 
     // The stamp provision (the stamp mechanism, the device-lane
-    // realization): the issue positions' clock reads, steady ns, 0 =
+    // realization): the issue positions; clock reads, steady microseconds, 0 =
     // not written (yet). Empty until the first stamp — an untraced
     // run allocates nothing here. The reads come from the submitting
     // thread (the engine thread direct, or the bridge's waiter in
     // the same order); the pair read runs on the engine thread at
     // the close — the barriers order every written slot before it.
-    std::vector<std::uint64_t> stamp_values_;
+    std::vector<double> stamp_values_;
     std::vector<bool> stamp_leased_; // the lease bitmap, provision bits
     std::vector<EventHandle> stamp_free_;
     // Per-stream host-clock profiling consumer; samples are approximate

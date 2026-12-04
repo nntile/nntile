@@ -56,17 +56,14 @@ namespace nnhaul
 {
 
 // One simulated op — queue position, kind, LANE, simulated start,
-// simulated end. The trace carries no plan_seq (plans concatenate in
-// issue order) and LINK/UNLINK never appear. The _ns suffix names the
-// model's own denomination (nanoseconds); the pass moves plain uint64
-// ticks and converts nothing — the unit is the configuration's choice.
+// simulated end, all in MICROSECONDS as double.
 struct SimTraceRecord
 {
     std::size_t op_position;
     PlanOpKind kind;
     LaneId lane;
-    std::uint64_t start_ns, end_ns;
-    double rmse_ns = 0.0;
+    double start = 0.0, end = 0.0;
+    double rmse = 0.0;
 };
 
 // One plan's products, returned BESIDE the plan: the
@@ -74,8 +71,8 @@ struct SimTraceRecord
 // and the plan's slice of the run trace, records in queue order.
 struct PlanTiming
 {
-    std::uint64_t local_makespan_ns = 0;
-    double local_makespan_rmse_ns = 0.0;
+    double local_makespan = 0.0;
+    double local_makespan_rmse = 0.0;
     std::vector<SimTraceRecord> records;
 };
 
@@ -88,8 +85,8 @@ struct RunTiming
 {
     std::vector<PlanTiming> plans;
     std::vector<SimTraceRecord> trace;
-    std::uint64_t run_makespan_ns = 0;
-    double run_makespan_rmse_ns = 0.0;
+    double run_makespan = 0.0;
+    double run_makespan_rmse = 0.0;
 };
 
 // ---- the swimlane frames  ----
@@ -163,7 +160,7 @@ class TimingPass
     // The RUN makespan: the maximum over ALL lane clocks, untouched
     // lanes included — live at any step, the last simulate's run
     // makespan of the stats surface.
-    std::uint64_t run_makespan() const;
+    double run_makespan() const;
     double run_makespan_rmse() const;
 
     // The whole run trace so far, plans concatenated in issue order.
@@ -180,12 +177,11 @@ class TimingPass
     DurationModel const *model_;
     TileTable const *tiles_ = nullptr; // when set, COPYs move the
                                        // occupied span, not the class
-    std::vector<std::uint64_t> lane_clock_; // run-absolute; zero at
-                                            // cold start
+    std::vector<double> lane_clock_; // run-absolute µs; zero at cold start
     std::vector<double> lane_clock_rmse_;
     std::vector<bool> touched_;             // the monotone union since
                                             // cold start
-    std::unordered_map<OpRef, std::uint64_t> owed_end_;
+    std::unordered_map<OpRef, double> owed_end_;
     std::unordered_map<OpRef, double> owed_end_rmse_;
     std::unordered_map<OpRef, LaneId> owed_end_lane_;
     std::vector<SimTraceRecord> trace_;

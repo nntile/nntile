@@ -763,7 +763,7 @@ void set_default_cpu_worker(WorkerId id)
 // ---- the duration model's loading surface  ----
 
 void set_duration(Codelet const &codelet, WorkerId worker,
-    std::uint64_t ns)
+    double microsec)
 {
     RuntimeState *R = rt.get();
     if (R == nullptr)
@@ -792,10 +792,10 @@ void set_duration(Codelet const &codelet, WorkerId worker,
         }
     }
     Profile::global().set_task(
-        "codelet=" + name + "@node=" + std::to_string(worker), ns);
+        "codelet=" + name + "@node=" + std::to_string(worker), microsec);
 }
 
-void set_channel_rate(WorkerId a, WorkerId b, std::uint64_t bytes_per_ns)
+void set_channel_rate(WorkerId a, WorkerId b, double bytes_per_us)
 {
     RuntimeState *R = rt.get();
     if (R == nullptr)
@@ -809,7 +809,7 @@ void set_channel_rate(WorkerId a, WorkerId b, std::uint64_t bytes_per_ns)
         throw Error("nnhaul::set_channel_rate: unknown worker id " +
                     std::to_string(a) + " or " + std::to_string(b));
     }
-    if (bytes_per_ns == 0)
+    if (bytes_per_us == 0.0)
     {
         throw Error("nnhaul::set_channel_rate: a zero rate is not a "
                     "channel entry");
@@ -830,7 +830,7 @@ void set_channel_rate(WorkerId a, WorkerId b, std::uint64_t bytes_per_ns)
     }
     Profile::global().set_channel(R->inv->lane_name(
         R->inv->lane_of_chan(na, nb)),
-        static_cast<double>(bytes_per_ns));
+        static_cast<double>(bytes_per_us));
 }
 
 // ---- the pipeline's public acts ----
@@ -1028,7 +1028,7 @@ Stats stats()
             p.workspace_bytes = 0;
             s.node.push_back(p);
         }
-        s.lane_busy_ns.assign(inv.lane_count(), 0);
+        s.lane_busy.assign(inv.lane_count(), 0);
         s.cross_node_copies = R->copy_log_.size();
         return s;
     }
@@ -1064,16 +1064,16 @@ Stats stats()
     // The per-lane busy counters: the tracer's own facts when it
     // is armed (an untraced run places no stamps, so its lanes read
     // zero — the counters are the trace's own product).
-    s.lane_busy_ns.assign(inv.lane_count(), 0);
+    s.lane_busy.assign(inv.lane_count(), 0);
     if (R->tracer != nullptr && R->tracer->armed())
     {
         for (MeasuredTraceRecord const &r :
             R->tracer->measured_records())
         {
             if (r.lane != kNoLane &&
-                static_cast<std::size_t>(r.lane) < s.lane_busy_ns.size())
+                static_cast<std::size_t>(r.lane) < s.lane_busy.size())
             {
-                s.lane_busy_ns[r.lane] += r.end_ns - r.start_ns;
+                s.lane_busy[r.lane] += r.end - r.start;
             }
         }
     }
@@ -1109,7 +1109,7 @@ ManagerStats manager_stats()
                 m.plan_reconcile_ok && issue.reconcile_ok;
         }
     }
-    m.simulate_makespan_ns = R->simulate_makespan_ns;
+    m.simulate_makespan = R->simulate_makespan;
     if (R->simulated_mode)
     {
         m.simulated = true;

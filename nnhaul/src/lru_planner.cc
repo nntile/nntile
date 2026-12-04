@@ -202,20 +202,18 @@ constexpr std::uint64_t kSeedStamp =
     std::numeric_limits<std::uint64_t>::max();
 
 // The in-walk timers' clock (NNHAUL_PLAN_BREAKDOWN,
-// steady nanoseconds; diagnosis only, never control flow).
-inline std::uint64_t brk_now()
+// steady microseconds; diagnosis only, never control flow).
+inline double brk_now()
 {
-    return static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch())
-            .count());
+    return std::chrono::duration<double, std::micro>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 struct BrkTimer
 {
     bool on;
-    std::uint64_t &acc;
-    std::uint64_t t0;
-    explicit BrkTimer(bool on_, std::uint64_t &acc_) noexcept :
+    double &acc;
+    double t0;
+    explicit BrkTimer(bool on_, double &acc_) noexcept :
         on(on_), acc(acc_), t0(on_ ? brk_now() : 0)
     {
     }
@@ -412,16 +410,16 @@ struct Walk
     // only): the walk's own cost centers, nested ones included in
     // their parents (evict includes rescue+enqueue; drain includes
     // gate+pop_free_run+emit). Diagnosis only, never control flow.
-    mutable std::uint64_t ns_victim_ = 0;
-    mutable std::uint64_t ns_spend_ = 0;
-    mutable std::uint64_t ns_evict_ = 0;
-    mutable std::uint64_t ns_rescue_ = 0;
-    mutable std::uint64_t ns_enq_ = 0;
-    mutable std::uint64_t ns_drain_ = 0;
-    mutable std::uint64_t ns_gate_ = 0;
-    mutable std::uint64_t ns_pfr_ = 0; // pop_free_run call sites
-    mutable std::uint64_t ns_emit_ = 0; // emit_link/copy/unlink/tile_op
-    mutable std::uint64_t ns_fetch_ = 0;
+    mutable double victim_us_ = 0;
+    mutable double spend_us_ = 0;
+    mutable double evict_us_ = 0;
+    mutable double rescue_us_ = 0;
+    mutable double enq_us_ = 0;
+    mutable double drain_us_ = 0;
+    mutable double gate_us_ = 0;
+    mutable double pfr_us_ = 0; // pop_free_run call sites
+    mutable double emit_us_ = 0; // emit_link/copy/unlink/tile_op
+    mutable double fetch_us_ = 0;
     mutable std::uint64_t n_victim_ = 0;
     mutable std::uint64_t n_vscan_ = 0; // victim calls that ran the
                                         // dead-class pass (the gate
@@ -697,7 +695,7 @@ struct Walk
     // content, op order, and every counter are identical either way.
     std::optional<ChunkId> lru_victim(NodeId n) const
     {
-        BrkTimer const brk(brk_on(), ns_victim_);
+        BrkTimer const brk(brk_on(), victim_us_);
         ++n_victim_;
         if (cls_count_[n] != 0)
         {
@@ -781,7 +779,7 @@ struct Walk
     // finds the OLD next use (the entry is replaced only once gone).
     void enqueue_pending(TileId tile, ChunkIndex index)
     {
-        BrkTimer const brk(brk_on(), ns_enq_);
+        BrkTimer const brk(brk_on(), enq_us_);
         std::optional<std::size_t> const next =
             next_read_after(tile, task_idx_);
         if (!next.has_value())
@@ -846,7 +844,7 @@ struct Walk
     // nothing and the just-in-time path covers.
     bool gate_open(NodeId m, std::size_t horizon)
     {
-        BrkTimer const brk(brk_on(), ns_gate_);
+        BrkTimer const brk(brk_on(), gate_us_);
         ++n_gate_;
         std::vector<std::size_t> const &retire = retire_prefix_[m];
         std::vector<std::size_t> const &born = born_prefix_[m];
@@ -924,7 +922,7 @@ struct Walk
     // time, exactly as it always did.
     void drain_pending()
     {
-        BrkTimer const brk(brk_on(), ns_drain_);
+        BrkTimer const brk(brk_on(), drain_us_);
         while (!pending_.empty())
         {
             PendingFire const head = pending_.front();
@@ -989,7 +987,7 @@ struct Walk
             {
                 std::optional<ChunkId> full;
                 {
-                    BrkTimer const brk(brk_on(), ns_pfr_);
+                    BrkTimer const brk(brk_on(), pfr_us_);
                     ++n_pfr_;
                     full = working.pop_free_run(m, chain);
                 }
@@ -1005,7 +1003,7 @@ struct Walk
             }
             if (!c.has_value())
             {
-                BrkTimer const brk(brk_on(), ns_pfr_);
+                BrkTimer const brk(brk_on(), pfr_us_);
                 ++n_pfr_;
                 c = working.pop_free_run(m, 1); // the edge fallback
             }
@@ -1031,7 +1029,7 @@ struct Walk
     // Returns true when a pin was spent.
     bool spend_pinned(NodeId n)
     {
-        BrkTimer const brk(brk_on(), ns_spend_);
+        BrkTimer const brk(brk_on(), spend_us_);
         std::optional<ChunkId> best;
         std::size_t best_consumer = 0;
         ChunkId const card = static_cast<ChunkId>(
@@ -1065,7 +1063,7 @@ struct Walk
 
     void emit_link(TileId tile, ChunkIndex index, NodeId n, ChunkId c)
     {
-        BrkTimer const brk(brk_on(), ns_emit_);
+        BrkTimer const brk(brk_on(), emit_us_);
         plan.queue.push_back(make_link(tile, index, n, c));
         working.link(n, c, LogicalChunk{tile, index});
         touch(n, c); // starts outdated
@@ -1073,7 +1071,7 @@ struct Walk
 
     void emit_unlink(TileId tile, ChunkIndex index, NodeId n, ChunkId c)
     {
-        BrkTimer const brk(brk_on(), ns_emit_);
+        BrkTimer const brk(brk_on(), emit_us_);
         plan.queue.push_back(make_unlink(tile, index, n, c));
         working.unlink(n, c);
         list_remove(n, c); // the recency ends at the unlink
@@ -1083,7 +1081,7 @@ struct Walk
     void emit_copy(TileId tile, ChunkIndex index, ChunkLoc src,
         ChunkLoc dst)
     {
-        BrkTimer const brk(brk_on(), ns_emit_);
+        BrkTimer const brk(brk_on(), emit_us_);
         plan.queue.push_back(make_copy(tile, index, src, dst));
         working.actualize(dst.node, dst.chunk); // dst becomes actual
         touch(src.node, src.chunk);
@@ -1092,7 +1090,7 @@ struct Walk
 
     void emit_tile_op(TaskId task, NodeId n, std::vector<Operand> ops)
     {
-        BrkTimer const brk(brk_on(), ns_emit_);
+        BrkTimer const brk(brk_on(), emit_us_);
         plan.queue.push_back(make_tile_op(task, n, std::move(ops)));
         // The fold's effects, mirroring the checker's fold_tileop
         // exactly : every written operand ACTUAL first, then
@@ -1438,7 +1436,7 @@ struct Walk
             // pop below.
             std::optional<ChunkId> run;
             {
-                BrkTimer const brk(brk_on(), ns_pfr_);
+                BrkTimer const brk(brk_on(), pfr_us_);
                 ++n_pfr_;
                 run = working.pop_free_run(n, nchunks);
             }
@@ -1496,7 +1494,7 @@ struct Walk
     // the engine's dead set is the only tile whose bytes may die here.
     void evict_one(NodeId n, ChunkId v)
     {
-        BrkTimer const brk(brk_on(), ns_evict_);
+        BrkTimer const brk(brk_on(), evict_us_);
         evictions_ += 1;
         std::optional<std::pair<LogicalChunk, bool>> const held =
             working.at(n, v);
@@ -1520,7 +1518,7 @@ struct Walk
     // (a COPY lands, no new binding) before a fresh LINK.
     void rescue(NodeId n, ChunkId v, LogicalChunk lc)
     {
-        BrkTimer const brk(brk_on(), ns_rescue_);
+        BrkTimer const brk(brk_on(), rescue_us_);
         rescues_ += 1;
         need_.what = "evicting the last actual replica of tile " +
             std::to_string(lc.tile) + " chunk " +
@@ -1563,7 +1561,7 @@ struct Walk
             }
             std::optional<ChunkId> mc;
             {
-                BrkTimer const brk(brk_on(), ns_pfr_);
+                BrkTimer const brk(brk_on(), pfr_us_);
                 ++n_pfr_;
                 mc = working.pop_free_run(m, 1);
             }
@@ -1624,7 +1622,7 @@ struct Walk
     // Bring ACTUAL data to node n's (possibly fresh) binding of lc.
     void fetch_actual(LogicalChunk lc, NodeId n, ChunkId dst)
     {
-        BrkTimer const brk(brk_on(), ns_fetch_);
+        BrkTimer const brk(brk_on(), fetch_us_);
         refetches_ += 1;
         // Direct: the lowest NodeId with an actual binding and a
         // channel to n (devices ascending, the host last).
@@ -1705,7 +1703,7 @@ struct Walk
             std::to_string(lc.index) + " needs a free host chunk";
         std::optional<ChunkId> hc;
         {
-            BrkTimer const brk(brk_on(), ns_pfr_);
+            BrkTimer const brk(brk_on(), pfr_us_);
             ++n_pfr_;
             hc = working.pop_free_run(h, 1);
         }
@@ -1951,7 +1949,7 @@ struct Walk
 
     PlannedBatch run()
     {
-        std::uint64_t const tpre0 = brk_on() ? brk_now() : 0;
+        double const pre0 = brk_on() ? brk_now() : 0.0;
         validate_request();
 
         // The working copy: seeded at the entry state, all-free pools
@@ -2189,8 +2187,8 @@ struct Walk
 
         // The dying free of the entry's dead residue rides the queue
         // head, before the first task's ops (position 0 of the walk).
-        std::uint64_t const ns_pre = brk_on() ? brk_now() - tpre0 : 0;
-        std::uint64_t const tstart0 = brk_on() ? brk_now() : 0;
+        double const pre_us = brk_on() ? brk_now() - pre0 : 0;
+        double const start0 = brk_on() ? brk_now() : 0.0;
         // The queue's one exact-size reservation before any
         // emission: a giant plan's doubling growth moved tens of MB
         // of PlanOp copies through the walk (a large cost at giant
@@ -2240,11 +2238,11 @@ struct Walk
             }
         }
         drain_pending();
-        std::uint64_t const ns_start = brk_on() ? brk_now() - tstart0 : 0;
+        double const start_us = brk_on() ? brk_now() - start0 : 0;
 
         // The lowering: task order, tile order given, indexes
         // ascending; ONE whole-tile TILE_OP per task.
-        std::uint64_t const ttasks0 = brk_on() ? brk_now() : 0;
+        double const tasks0 = brk_on() ? brk_now() : 0.0;
         for (std::size_t i = 0; i < req->tasks.size(); ++i)
         {
             PlannedTask const &t = req->tasks[i];
@@ -2311,8 +2309,8 @@ struct Walk
             drain_pending();
         }
 
-        std::uint64_t const ns_tasks = brk_on() ? brk_now() - ttasks0 : 0;
-        std::uint64_t const texit0 = brk_on() ? brk_now() : 0;
+        double const tasks_us = brk_on() ? brk_now() - tasks0 : 0;
+        double const exit0 = brk_on() ? brk_now() : 0.0;
         PlannedBatch out;
         out.plan.plan_seq = req->plan_seq;
         out.plan.entry = entry; // sorted by (node, chunk)
@@ -2346,7 +2344,7 @@ struct Walk
         out.stats.exit_bindings = out.exit.size();
         if (brk_on())
         {
-            std::uint64_t const ns_exit = brk_now() - texit0;
+            double const exit_us = brk_now() - exit0;
             std::fprintf(stderr,
                 "[nnhaul-plan-brk] seq=%llu ops=%zu pre_ms=%.2f "
                 "start_ms=%.2f tasks_ms=%.2f exit_ms=%.2f "
@@ -2356,24 +2354,24 @@ struct Walk
                 "fetch_ms=%.2f\n",
                 static_cast<unsigned long long>(req->plan_seq),
                 out.plan.queue.size(),
-                static_cast<double>(ns_pre) / 1.0e6,
-                static_cast<double>(ns_start) / 1.0e6,
-                static_cast<double>(ns_tasks) / 1.0e6,
-                static_cast<double>(ns_exit) / 1.0e6,
-                static_cast<double>(ns_victim_) / 1.0e6,
+                (pre_us) / 1.0e3,
+                (start_us) / 1.0e3,
+                (tasks_us) / 1.0e3,
+                (exit_us) / 1.0e3,
+                (victim_us_) / 1.0e3,
                 static_cast<unsigned long long>(n_victim_),
                 static_cast<unsigned long long>(n_vscan_),
-                static_cast<double>(ns_spend_) / 1.0e6,
-                static_cast<double>(ns_evict_) / 1.0e6,
-                static_cast<double>(ns_rescue_) / 1.0e6,
-                static_cast<double>(ns_enq_) / 1.0e6,
-                static_cast<double>(ns_drain_) / 1.0e6,
-                static_cast<double>(ns_gate_) / 1.0e6,
+                (spend_us_) / 1.0e3,
+                (evict_us_) / 1.0e3,
+                (rescue_us_) / 1.0e3,
+                (enq_us_) / 1.0e3,
+                (drain_us_) / 1.0e3,
+                (gate_us_) / 1.0e3,
                 static_cast<unsigned long long>(n_gate_),
-                static_cast<double>(ns_pfr_) / 1.0e6,
+                (pfr_us_) / 1.0e3,
                 static_cast<unsigned long long>(n_pfr_),
-                static_cast<double>(ns_emit_) / 1.0e6,
-                static_cast<double>(ns_fetch_) / 1.0e6);
+                (emit_us_) / 1.0e3,
+                (fetch_us_) / 1.0e3);
         }
         return out;
     }

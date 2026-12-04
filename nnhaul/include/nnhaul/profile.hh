@@ -29,10 +29,10 @@
 namespace nnhaul
 {
 
-/*! One task cost entry: running statistics over measured durations
- * (ns). `sum`, `hypot` and `n_evals` are private accumulation state;
- * `mean` and `rmse` are the public values. An empty entry has mean 0 and
- * rmse infinity. */
+/*! One task cost entry: running statistics over measured durations in
+ * MICROSECONDS (double). `sum`, `hypot` and `n_evals` are private
+ * accumulation state; `mean` and `rmse` are the public values. An empty
+ * entry has mean 0 and rmse infinity. */
 class TaskCost
 {
   public:
@@ -48,8 +48,8 @@ class TaskCost
     double rmse_ = std::numeric_limits<double>::infinity();
 };
 
-/*! One channel cost entry: the same statistics over measured bytes/tick
- * rates. `mean_rate()` and `rmse_rate()` are public. */
+/*! One channel cost entry: the same statistics over measured rates in
+ * BYTES PER MICROSECOND. `mean_rate()` and `rmse_rate()` are public. */
 class ChannelCost
 {
   public:
@@ -88,13 +88,15 @@ class Profile
     std::optional<ChannelCost> channel(std::string const &lane_name) const;
 
     // ---- user / measurement updates ----
-    void set_task(std::string const &key, std::uint64_t ticks,
+    //! Durations are microseconds (double); rates are bytes per
+    //! microsecond.
+    void set_task(std::string const &key, double microsec,
         std::uint64_t samples = 1);
     void set_channel(std::string const &lane_name,
-        double bytes_per_tick, std::uint64_t samples = 1);
-    void add_task_sample(std::string const &key, std::uint64_t ticks);
+        double bytes_per_microsec, std::uint64_t samples = 1);
+    void add_task_sample(std::string const &key, double microsec);
     void add_channel_sample(std::string const &lane_name,
-        std::uint64_t bytes, std::uint64_t ticks);
+        std::uint64_t bytes, double microsec);
     void clear();
 
     // ---- persistence (a plain, editable text format) ----
@@ -154,8 +156,8 @@ std::string profile_text();
 std::vector<std::string> profile_task_keys();
 std::vector<std::string> profile_channel_keys();
 /*! Set one task/channel cost (user edit). */
-void set_profile_task(std::string const &key, std::uint64_t ticks);
+void set_profile_task(std::string const &key, double microsec);
 void set_profile_channel(std::string const &lane_name,
-    double bytes_per_tick);
+    double bytes_per_microsec);
 
 } // namespace nnhaul

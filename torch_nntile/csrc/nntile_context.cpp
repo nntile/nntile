@@ -191,6 +191,9 @@ void shutdown_context()
         }
         g_simulate_env_owned = false;
     }
+    // The stored request is runtime-scoped: a context recreated after
+    // shutdown must not silently re-enter simulation mode.
+    g_context_config.simulate = false;
 }
 
 } // namespace torch_nntile

@@ -11,7 +11,7 @@
  * packing, make_link/make_unlink/make_copy/make_tile_op — each setting
  * exactly its kind's fields — operator== for PlanOp and EntryBinding,
  * tile_chunk_count, the tile and executability tables
- *, DurationModel's carries/d_ns/copy_ns (a miss throws
+ *, DurationModel's carries/d/copy (a miss throws
  * duration-model-miss, never serviced), and lane_of_op
  * . No planning, no execution, no device access.
  *
@@ -280,19 +280,19 @@ std::uint64_t task_node_key(TaskId t, NodeId n)
 
 bool DurationModel::carries(TaskId t, NodeId n) const
 {
-    return task_node_ns.find(task_node_key(t, n)) != task_node_ns.end();
+    return task_node.find(task_node_key(t, n)) != task_node.end();
 }
 
 bool DurationModel::carries_channel(LaneId chan) const
 {
     std::size_t const at = static_cast<std::size_t>(chan);
-    return at < channel_bytes_per_ns.size() && channel_bytes_per_ns[at] != 0;
+    return at < channel_bytes_per_us.size() && channel_bytes_per_us[at] != 0;
 }
 
-std::uint64_t DurationModel::d_ns(TaskId t, NodeId n) const
+double DurationModel::d(TaskId t, NodeId n) const
 {
-    auto it = task_node_ns.find(task_node_key(t, n));
-    if (it == task_node_ns.end())
+    auto it = task_node.find(task_node_key(t, n));
+    if (it == task_node.end())
     {
         // Simulate mode's census, never serviced ; the
         // timing pass checks carries() first — this is the belt.
@@ -301,29 +301,27 @@ std::uint64_t DurationModel::d_ns(TaskId t, NodeId n) const
     return it->second;
 }
 
-std::uint64_t DurationModel::copy_ns(LaneId chan) const
+double DurationModel::copy(LaneId chan) const
 {
     if (!carries_channel(chan))
     {
-        // As d_ns: a channel lane the model does not carry (out of
+        // As d: a channel lane the model does not carry (out of
         // range, or a zero rate — no entry) is duration-model-miss.
         throw std::runtime_error("duration-model-miss");
     }
-    double const rate = channel_bytes_per_ns[static_cast<std::size_t>(chan)];
+    double const rate = channel_bytes_per_us[static_cast<std::size_t>(chan)];
     if (!(rate > 0.0) || !std::isfinite(rate))
     {
         throw std::runtime_error("duration-model-invalid: channel rate");
     }
     double const duration =
-        std::ceil(static_cast<double>(chunk_class_bytes()) / rate);
-    if (!std::isfinite(duration) ||
-        duration >= static_cast<double>(
-            std::numeric_limits<std::uint64_t>::max()))
+        static_cast<double>(chunk_class_bytes()) / rate;
+    if (!std::isfinite(duration))
     {
         throw std::runtime_error(
-            "simulate duration overflows the clock");
+            "simulate duration is not finite");
     }
-    return static_cast<std::uint64_t>(duration);
+    return duration;
 }
 
 // ---- the lane mapping  ----

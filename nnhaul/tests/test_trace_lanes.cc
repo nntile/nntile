@@ -269,7 +269,7 @@ int main()
         // The lane counters while the runtime lives, then the dump.
         nnhaul::Stats const st = nnhaul::stats();
         nnhaul::ManagerStats const m = nnhaul::manager_stats();
-        CHECK(st.lane_busy_ns.size() == 4); // exec(0), exec(1),
+        CHECK(st.lane_busy.size() == 4); // exec(0), exec(1),
         // chan(0,1), chan(1,0).
         CHECK(nnhaul::trace_dump(kTracePath));
 
@@ -281,10 +281,10 @@ int main()
              << ", \"copy_ops\": " << m.copy_ops
              << ", \"tile_ops\": " << m.tile_ops
              << ", \"cross_node_copies\": " << st.cross_node_copies
-             << ", \"lane_busy_ns\": [";
-        for (std::size_t l = 0; l < st.lane_busy_ns.size(); ++l)
+             << ", \"lane_busy\": [";
+        for (std::size_t l = 0; l < st.lane_busy.size(); ++l)
         {
-            side << (l == 0 ? "" : ", ") << st.lane_busy_ns[l];
+            side << (l == 0 ? "" : ", ") << st.lane_busy[l];
         }
         side << "]}\n";
         side.close();
@@ -330,9 +330,9 @@ int main()
         CHECK(m.tile_ops == 4 * kTiles);
         CHECK(st.cross_node_copies == m.copy_ops);
         // The traced busy facts: every lane carried intervals.
-        for (std::size_t l = 0; l < st.lane_busy_ns.size(); ++l)
+        for (std::size_t l = 0; l < st.lane_busy.size(); ++l)
         {
-            CHECK(st.lane_busy_ns[l] > 0);
+            CHECK(st.lane_busy[l] > 0);
         }
     }
 

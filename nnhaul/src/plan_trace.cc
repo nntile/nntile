@@ -33,6 +33,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -131,18 +132,36 @@ void append_u64(std::string &out, std::uint64_t v)
     out += std::to_string(v);
 }
 
-// The duration, exact: ns as fractional microseconds with three
-// decimals — dur IS (after − before) in ns, so the ns integer splits
-// into whole us and the thousandth remainder with NO rounding at all.
-// Locale-independent by construction.
-void append_dur_ns(std::string &out, std::uint64_t dur_ns)
+// Trace times are double microseconds. append_double keeps full
+// precision for ts and span; append_dur renders an interval with three
+// decimals.
+void append_double(std::string &out, double v)
 {
-    char buf[32];
-    std::snprintf(buf,
-        sizeof buf,
-        "%llu.%03llu",
-        static_cast<unsigned long long>(dur_ns / 1000),
-        static_cast<unsigned long long>(dur_ns % 1000));
+    char buf[64];
+    std::snprintf(buf, sizeof buf, "%.17g", v);
+    out += buf;
+}
+
+std::string format_microsec(double v)
+{
+    char buf[64];
+    if (v == std::floor(v))
+    {
+        std::snprintf(buf, sizeof buf, "%.0f", v);
+    }
+    else
+    {
+        std::snprintf(buf, sizeof buf, "%.3f", v);
+    }
+    return buf;
+}
+
+// All trace times are microseconds, so the render is the value itself
+// with millisecond-free fixed precision.
+void append_dur(std::string &out, double dur)
+{
+    char buf[64];
+    std::snprintf(buf, sizeof buf, "%.3f", dur);
     out += buf;
 }
 
@@ -171,8 +190,8 @@ std::string render_measured_swimlanes(
                 out += "  [plan" + std::to_string(seg.plan_seq) + " q" +
                     std::to_string(seg.op_position) + " " +
                     kind_name(seg.kind) + " " +
-                    std::to_string(seg.start_ns) + ".." +
-                    std::to_string(seg.end_ns) + "]";
+                    format_microsec(seg.start) + ".." +
+                    format_microsec(seg.end) + "]";
             }
         }
         out += "\n";
@@ -227,8 +246,8 @@ TraceJoin join_measured_and_simulated(
         {
             row.kind = side.m->kind;
             row.measured_lane = side.m->lane;
-            row.measured_start_ns = side.m->start_ns;
-            row.measured_end_ns = side.m->end_ns;
+            row.measured_start = side.m->start;
+            row.measured_end = side.m->end;
         }
         if (side.s != nullptr)
         {
@@ -237,8 +256,8 @@ TraceJoin join_measured_and_simulated(
                 row.kind = side.s->kind;
             }
             row.simulated_lane = side.s->lane;
-            row.simulated_start_ns = side.s->start_ns;
-            row.simulated_end_ns = side.s->end_ns;
+            row.simulated_start = side.s->start;
+            row.simulated_end = side.s->end;
         }
 
         if (side.m != nullptr && side.s != nullptr)
@@ -507,7 +526,7 @@ void PlanTrace::harvest(
     std::size_t delivered = 0;
     for (StampFact const &fact : stamps)
     {
-        if (fact.start_ns != 0 && fact.end_ns != 0)
+        if (fact.start != 0 && fact.end != 0)
         {
             ++delivered;
         }
@@ -519,7 +538,7 @@ void PlanTrace::harvest(
             continue;
         }
         StampFact const &fact = stamps[p];
-        if (fact.start_ns == 0 || fact.end_ns == 0)
+        if (fact.start == 0 || fact.end == 0)
         {
             throw std::runtime_error("stamp fidelity: plan " +
                 std::to_string(plan_seq) + " position " +
@@ -530,7 +549,7 @@ void PlanTrace::harvest(
                 std::to_string(block.ops.size()) + " positions "
                 "delivered pairs");
         }
-        if (fact.end_ns < fact.start_ns)
+        if (fact.end < fact.start)
         {
             throw std::runtime_error("stamp fidelity: plan " +
                 std::to_string(plan_seq) + " position " +
@@ -542,8 +561,8 @@ void PlanTrace::harvest(
             p,
             block.ops[p].kind,
             block.ops[p].lane,
-            fact.start_ns,
-            fact.end_ns,
+            fact.start,
+            fact.end,
             block.ops[p].bytes};
         records_.push_back(rec);
         touched_[block.ops[p].lane] = true;
@@ -640,7 +659,7 @@ namespace
 struct DumpItem
 {
     MeasuredTraceRecord rec;
-    std::uint64_t ts = 0; // whole us against the dump's origin.
+    double ts = 0.0; // microseconds against the dump's origin.
 };
 
 } // namespace
@@ -675,13 +694,13 @@ bool PlanTrace::dump(std::string const &path)
     // events) is exact for the checker, all stamps on the one steady
     // clock (every read is the host clock at the op's issue position,
     // device lanes and host lane alike).
-    std::uint64_t origin = 0;
+    double origin = 0.0;
     bool first = true;
     for (MeasuredTraceRecord const &rec : records)
     {
-        if (first || rec.start_ns < origin)
+        if (first || rec.start < origin)
         {
-            origin = rec.start_ns;
+            origin = rec.start;
             first = false;
         }
     }
@@ -692,7 +711,7 @@ bool PlanTrace::dump(std::string const &path)
     {
         DumpItem item;
         item.rec = rec;
-        item.ts = (rec.start_ns - origin) / 1000;
+        item.ts = rec.start - origin;
         items.push_back(item);
     }
 
@@ -704,7 +723,7 @@ bool PlanTrace::dump(std::string const &path)
         items.end(),
         [](DumpItem const &a, DumpItem const &b) { return a.ts < b.ts; });
 
-    std::uint64_t span_us = 0;
+    double span_us = 0.0;
     if (!items.empty())
     {
         // Sorted: the first item carries the min ts, the last the max.
@@ -750,9 +769,9 @@ bool PlanTrace::dump(std::string const &path)
         out += "\", \"pid\": 1, \"tid\": ";
         append_u64(out, static_cast<std::uint64_t>(rec.lane) + 1);
         out += ", \"ts\": ";
-        append_u64(out, item.ts);
+        append_double(out, item.ts);
         out += ", \"dur\": ";
-        append_dur_ns(out, rec.end_ns - rec.start_ns);
+        append_dur(out, rec.end - rec.start);
         out += ", \"args\": {\"plan_seq\": ";
         append_u64(out, rec.plan_seq);
         out += ", \"position\": ";
@@ -798,7 +817,7 @@ bool PlanTrace::dump(std::string const &path)
         out += "}";
     }
     out += "],\n    \"wall_clock_span_us\": ";
-    append_u64(out, span_us);
+    append_double(out, span_us);
     // The plan section: the planned == issued witness, so a reader can
     // verify it from the trace file alone. fired_ops is the
     // completion-fact count: every instrumented op's after-stamp was

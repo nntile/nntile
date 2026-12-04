@@ -1394,14 +1394,14 @@ CudaLaunchFn engine_device_body(RuntimeState &R, NodeId node,
             // The breakdown knob's bracket (diagnosis only): the
             // whole body — the launch/cuBLAS host work this thread
             // pays — attributed to the codelet's name.
-            std::uint64_t const t0 = now_ns();
+            double const t0 = now_us();
             body(heap ? heap_p.data() : inline_p,
                 cl.empty() ? nullptr
                     : const_cast<unsigned char *>(cl.data()));
-            std::uint64_t const dt = now_ns() - t0;
+            double const dt = now_us() - t0;
             tls = save;
             std::lock_guard<std::mutex> lock(rp->body_mu);
-            auto &slot = rp->body_ns[body_name != nullptr
+            auto &slot = rp->body[body_name != nullptr
                          ? *body_name
                          : std::string("?")];
             slot.first += dt;
@@ -1521,6 +1521,11 @@ void engine_init(int ncpu, int ncuda, std::size_t cpu_cap_bytes,
         {
             throw Error("nnhaul::init: ncpu of " + std::to_string(ncpu) +
                         " is neither 0 nor 1");
+        }
+        if (ncuda < 1 || ncuda > 255)
+        {
+            throw Error("nnhaul::init: ncuda must be in [1, 255] in "
+                        "simulate-only mode");
         }
         engine_init_simulated(ncuda, engine_sim_peer_matrix(ncuda),
             cpu_cap_bytes, cuda_cap_bytes_each);
@@ -2084,24 +2089,24 @@ void echo_counters_at_shutdown(RuntimeState const &R)
         static_cast<unsigned long long>(R.refetches),
         static_cast<unsigned long long>(R.prefetches),
         static_cast<unsigned long long>(R.dying_frees),
-        static_cast<double>(R.bridge->waiter_busy_ns()) / 1.0e6,
-        static_cast<double>(R.bridge->waiter_parked_ns()) / 1.0e6,
+        static_cast<double>(R.bridge->waiter_busy()) / 1.0e3,
+        static_cast<double>(R.bridge->waiter_parked()) / 1.0e3,
         static_cast<unsigned long long>(R.bridge->waiter_steps()),
         static_cast<unsigned long long>(R.bridge->gates_parked()),
         static_cast<unsigned long long>(R.bridge->record_waits()),
-        static_cast<double>(R.executor ? R.executor->close_join_ns()
+        static_cast<double>(R.executor ? R.executor->close_join()
                                        : 0) /
             1.0e6,
-        static_cast<double>(R.executor ? R.executor->close_drain_ns()
+        static_cast<double>(R.executor ? R.executor->close_drain()
                                        : 0) /
             1.0e6,
-        static_cast<double>(R.executor ? R.executor->close_host_ns()
+        static_cast<double>(R.executor ? R.executor->close_host()
                                        : 0) /
             1.0e6,
-        static_cast<double>(R.executor ? R.executor->close_total_ns()
+        static_cast<double>(R.executor ? R.executor->close_total()
                                        : 0) /
             1.0e6,
-        static_cast<double>(R.host_lane->launch_busy_ns()) / 1.0e6,
+        static_cast<double>(R.host_lane->launch_busy()) / 1.0e3,
         static_cast<unsigned long long>(R.host_lane->launch_count()));
     // The gate-family histogram (the executor's diagnosis line): the
     // waited host mint's task symbol per device-waits-host gate. The
@@ -2135,7 +2140,7 @@ void echo_counters_at_shutdown(RuntimeState const &R)
         // knob's artifact — the issue loop's work block attributed to
         // the codelet families).
         std::vector<std::pair<std::uint64_t, std::string const *>> rows;
-        for (auto const &kv : R.body_ns)
+        for (auto const &kv : R.body)
         {
             rows.emplace_back(kv.second.first, &kv.first);
         }
@@ -2153,12 +2158,12 @@ void echo_counters_at_shutdown(RuntimeState const &R)
         for (std::size_t i = 0; i < rows.size() && i < 12; ++i)
         {
             std::string const &name = *rows[i].second;
-            std::uint64_t const n = R.body_ns.find(name)->second.second;
+            std::uint64_t const n = R.body.find(name)->second.second;
             std::fprintf(stderr,
                 "[nnhaul-body] %s total_ms=%.1f launches=%llu "
                 "us_per=%.1f\n",
                 name.c_str(),
-                static_cast<double>(rows[i].first) / 1.0e6,
+                static_cast<double>(rows[i].first) / 1.0e3,
                 static_cast<unsigned long long>(n),
                 n != 0 ? static_cast<double>(rows[i].first) /
                              static_cast<double>(n) / 1.0e3
@@ -2525,14 +2530,14 @@ GraphEnd engine_issue_batch(RuntimeState &R)
         std::lock_guard<std::mutex> sm(R.submit_mu);
         R.queue.take_pending(first, last);
     }
-    std::uint64_t const tb_take = boundary_head ? now_ns() : 0;
+    double const tb_take = boundary_head ? now_us() : 0;
 
     // The pinned-run safety net, before anything plans over the seed.
     if (first != nullptr || !R.dead_pending_empty())
     {
         verify_pins(R);
     }
-    std::uint64_t const tb_pins = boundary_head ? now_ns() : 0;
+    double const tb_pins = boundary_head ? now_us() : 0;
 
     if (first == nullptr)
     {
@@ -2601,23 +2606,23 @@ GraphEnd engine_issue_batch(RuntimeState &R)
     bool const breakdown =
         std::getenv("NNHAUL_ISSUE_BREAKDOWN") != nullptr;
     bool const boundary = boundary_breakdown_on();
-    std::uint64_t t_reg = 0, t_plan = 0, t_check = 0, t_issue = 0;
-    std::uint64_t const t0 = breakdown ? now_ns() : 0;
+    double t_reg = 0.0, t_plan = 0.0, t_check = 0.0, t_issue = 0.0;
+    double const t0 = breakdown ? now_us() : 0;
     // The boundary brackets (diagnosis only, never control flow):
-    // absolute steady-clock nanoseconds at this close's phase walls —
+    // absolute steady-clock microseconds at this close's phase walls —
     // merged offline with the executor's [nnhaul-boundary-exe] and
     // [nnhaul-boundary-close] lines and the trainer's per-iter phase
     // lines, they name what the wait-phase drain tail parks on.
-    std::uint64_t const tb_enter = boundary ? now_ns() : 0;
+    double const tb_enter = boundary ? now_us() : 0;
     // the run-act head split (diagnosis only, never control flow):
     // take (the pending-chain drain) / pins (verify_pins) / reg (the
     // FUSED register+request walk) — with plan0 they tile the
     // engine_issue_batch head the old line read as one block. tb_take/
     // tb_pins were read before the empty-close return; on the steady
     // (non-empty) path they precede tb_enter by microseconds.
-    std::uint64_t tb_reg = 0, tb_comp1 = 0, tb_log = 0;
-    std::uint64_t tb_plan0 = 0, tb_plan1 = 0, tb_check1 = 0,
-                  tb_issue0 = 0;
+    double tb_reg = 0.0, tb_comp1 = 0.0, tb_log = 0.0;
+    double tb_plan0 = 0.0, tb_plan1 = 0.0, tb_check1 = 0.0,
+                  tb_issue0 = 0.0;
     PlanRequest req;
     req.plan_seq = R.next_plan_seq;
     req.entry = R.seed;
@@ -2638,7 +2643,7 @@ GraphEnd engine_issue_batch(RuntimeState &R)
     // products, same order, same symbols (engine_register_batch's
     // body inlined per task). t_reg is its ONE wall (the fused walk
     // admits no honest reg/req split — the pre-fusion t_req bracket
-    // read a second clock a few ns after t_reg and carried no phase
+    // read a second clock a few microseconds after t_reg and carried no phase
     // of its own).
     {
         for (Task *t = first; t != nullptr; t = t->next)
@@ -2681,13 +2686,13 @@ GraphEnd engine_issue_batch(RuntimeState &R)
             pt.task = symbol;
             req.tasks.push_back(std::move(pt));
         }
-        tb_reg = boundary ? now_ns() : 0;
+        tb_reg = boundary ? now_us() : 0;
     }
 
     // Plan (the lowering walk over the state read).
-    t_reg = breakdown ? now_ns() - t0 : 0;
-    std::uint64_t const t1 = breakdown ? now_ns() : 0;
-    tb_plan0 = boundary ? now_ns() : 0;
+    t_reg = breakdown ? now_us() - t0 : 0;
+    double const t1 = breakdown ? now_us() : 0;
+    tb_plan0 = boundary ? now_us() : 0;
     PlannedBatch pb;
     try
     {
@@ -2695,7 +2700,7 @@ GraphEnd engine_issue_batch(RuntimeState &R)
         // channel uses the constant fallback's effective rate.
         std::vector<double> planner_rates(R.inv->lane_count(), 0.0);
         std::uint64_t const sim_fallback =
-            engine_sim_default_ns_value();
+            engine_sim_default_value();
         double const fallback_rate = sim_fallback != 0
             ? static_cast<double>(chunk_class_bytes()) /
                 static_cast<double>(sim_fallback)
@@ -2764,9 +2769,9 @@ GraphEnd engine_issue_batch(RuntimeState &R)
     // ride along (register+request, plan, check, issue — the old
     // engine's diagnostic knob's discipline: env-gated clock reads,
     // off by default, never control flow).
-    t_plan = breakdown ? now_ns() - t1 : 0;
-    tb_plan1 = boundary ? now_ns() : 0;
-    std::uint64_t const t2 = breakdown ? now_ns() : 0;
+    t_plan = breakdown ? now_us() - t1 : 0;
+    tb_plan1 = boundary ? now_us() : 0;
+    double const t2 = breakdown ? now_us() : 0;
     R.evictions += pb.stats.evictions;
     R.rescues += pb.stats.rescues;
     R.refetches += pb.stats.refetches;
@@ -2927,7 +2932,7 @@ GraphEnd engine_issue_batch(RuntimeState &R)
     in.runnable = &R.runnable;
     in.task_sequence = &seq;
     in.chain = R.seed;
-    tb_comp1 = boundary ? now_ns() : 0;
+    tb_comp1 = boundary ? now_us() : 0;
     CheckResult verdict = check(in);
     if (!verdict.pass)
     {
@@ -2947,10 +2952,10 @@ GraphEnd engine_issue_batch(RuntimeState &R)
     // still run — enqueue-before-derive is the ENQUEUE order,
     // which the executor's discipline assertion holds by
     // construction).
-    t_check = breakdown ? now_ns() - t2 : 0;
-    tb_check1 = boundary ? now_ns() : 0;
-    std::uint64_t const t3 = breakdown ? now_ns() : 0;
-    tb_issue0 = boundary ? now_ns() : 0;
+    t_check = breakdown ? now_us() - t2 : 0;
+    tb_check1 = boundary ? now_us() : 0;
+    double const t3 = breakdown ? now_us() : 0;
+    tb_issue0 = boundary ? now_us() : 0;
     // One launch per task occurrence with its FULL operand set, in the
     // submission's buffer order and with each tile's chunks ascending.
     // The checker validates the union over consecutive TILE_OPs (a split
@@ -3167,43 +3172,43 @@ GraphEnd engine_issue_batch(RuntimeState &R)
     R.batch_counter += 1;
     R.batches_planned += 1;
     R.planned_ops += plan.queue.size();
-    tb_log = boundary ? now_ns() : 0;
+    tb_log = boundary ? now_us() : 0;
     // t_exit read HERE, before the [nnhaul-issue] print: with both
     // knobs on, the print's own fprintf must not ride inside the
     // t_log -> t_exit window (the bracket closes at the issue act's
     // last engine work, not after a diagnostic line).
-    std::uint64_t const tb_exit = boundary ? now_ns() : 0;
+    double const tb_exit = boundary ? now_us() : 0;
     if (breakdown)
     {
-        t_issue = now_ns() - t3;
+        t_issue = now_us() - t3;
         std::fprintf(stderr,
             "[nnhaul-issue] seq=%llu reg_ms=%.2f plan_ms=%.2f "
             "check_ms=%.2f issue_ms=%.2f\n",
             static_cast<unsigned long long>(req.plan_seq),
-            static_cast<double>(t_reg) / 1.0e6,
-            static_cast<double>(t_plan) / 1.0e6,
-            static_cast<double>(t_check) / 1.0e6,
-            static_cast<double>(t_issue) / 1.0e6);
+            t_reg / 1.0e3,
+            t_plan / 1.0e3,
+            t_check / 1.0e3,
+            t_issue / 1.0e3);
     }
     if (boundary)
     {
         std::fprintf(stderr,
-            "[nnhaul-boundary-plan] seq=%llu t_enter=%llu "
-            "t_take=%llu t_pins=%llu t_reg=%llu "
-            "t_plan0=%llu t_plan1=%llu t_comp1=%llu t_check1=%llu "
-            "t_issue0=%llu t_log=%llu t_exit=%llu\n",
+            "[nnhaul-boundary-plan] seq=%llu t_enter=%.3f "
+            "t_take=%.3f t_pins=%.3f t_reg=%.3f "
+            "t_plan0=%.3f t_plan1=%.3f t_comp1=%.3f t_check1=%.3f "
+            "t_issue0=%.3f t_log=%.3f t_exit=%.3f\n",
             static_cast<unsigned long long>(req.plan_seq),
-            static_cast<unsigned long long>(tb_enter),
-            static_cast<unsigned long long>(tb_take),
-            static_cast<unsigned long long>(tb_pins),
-            static_cast<unsigned long long>(tb_reg),
-            static_cast<unsigned long long>(tb_plan0),
-            static_cast<unsigned long long>(tb_plan1),
-            static_cast<unsigned long long>(tb_comp1),
-            static_cast<unsigned long long>(tb_check1),
-            static_cast<unsigned long long>(tb_issue0),
-            static_cast<unsigned long long>(tb_log),
-            static_cast<unsigned long long>(tb_exit));
+            tb_enter,
+            tb_take,
+            tb_pins,
+            tb_reg,
+            tb_plan0,
+            tb_plan1,
+            tb_comp1,
+            tb_check1,
+            tb_issue0,
+            tb_log,
+            tb_exit);
     }
     // The task/copy history is a bounded diagnostic window, not a
     // permanent per-op growth log. Only un-retired batches (at most one
@@ -3280,8 +3285,8 @@ std::uint64_t engine_join_oldest(RuntimeState &R)
     // the engine-side post-join host work (t_close1 -> t_exit) that
     // delays the successor iteration's record/compile/issue.
     bool const boundary = boundary_breakdown_on();
-    std::uint64_t const tb_enter = boundary ? now_ns() : 0;
-    std::uint64_t tb_close0 = 0, tb_close1 = 0;
+    double const tb_enter = boundary ? now_us() : 0;
+    double tb_close0 = 0.0, tb_close1 = 0.0;
 
     // The JOIN act: the record's queue-close barriers (reconcile,
     // barriers over ALL lanes, registry sweep, tracer harvest), then
@@ -3290,9 +3295,9 @@ std::uint64_t engine_join_oldest(RuntimeState &R)
     // the accounting below walks the same issue_log it always did.)
     try
     {
-        tb_close0 = boundary ? now_ns() : 0;
+        tb_close0 = boundary ? now_us() : 0;
         R.executor->close(front_record.plan, front_record.slot);
-        tb_close1 = boundary ? now_ns() : 0;
+        tb_close1 = boundary ? now_us() : 0;
     }
     catch (ExecutorCensusError const &e)
     {
@@ -3360,19 +3365,20 @@ std::uint64_t engine_join_oldest(RuntimeState &R)
     if (boundary)
     {
         std::fprintf(stderr,
-            "[nnhaul-boundary-join] seq=%llu t_enter=%llu "
-            "t_close0=%llu t_close1=%llu t_exit=%llu\n",
+            "[nnhaul-boundary-join] seq=%llu t_enter=%.3f "
+            "t_close0=%.3f t_close1=%.3f t_exit=%.3f\n",
             static_cast<unsigned long long>(record.plan.plan_seq),
-            static_cast<unsigned long long>(tb_enter),
-            static_cast<unsigned long long>(tb_close0),
-            static_cast<unsigned long long>(tb_close1),
-            static_cast<unsigned long long>(now_ns()));
+            tb_enter,
+            tb_close0,
+            tb_close1,
+            now_us());
     }
     return record.batch;
 }
 
 static void engine_drain_deferred_sim(RuntimeState &R)
 {
+    std::lock_guard<std::mutex> lock(R.mu);
     while (!R.deferred_sim.empty())
     {
         RuntimeState::DeferredSim d = std::move(R.deferred_sim.front());
@@ -3384,7 +3390,7 @@ static void engine_drain_deferred_sim(RuntimeState &R)
         }
         catch (std::exception const &)
         {
-            // Diagnostic-only; teardown must not fail on a model gap.
+            // Diagnostic-only; one bad entry must not poison the rest.
         }
     }
 }
@@ -3479,18 +3485,18 @@ void sim_run_copy_plan(RuntimeState &R, std::vector<PlanOp> ops)
 
     // Complete the model BEFORE Derivation mutates carried state: a
     // missing channel rate must not advance last_seq_/facts.
-    R.sim_model.task_node_ns.clear();
-    R.sim_model.task_node_rmse_ns.clear();
-    R.sim_model.channel_bytes_per_ns.assign(R.inv->lane_count(), 0);
+    R.sim_model.task_node.clear();
+    R.sim_model.task_node_rmse.clear();
+    R.sim_model.channel_bytes_per_us.assign(R.inv->lane_count(), 0);
     R.sim_model.channel_rate_rmse.assign(R.inv->lane_count(), 0.0);
-    std::uint64_t const fallback = engine_sim_default_ns_value();
+    double const fallback = engine_sim_default_value();
     for (PlanOp const &op : plan.queue)
     {
         if (op.kind == PlanOpKind::TileOp)
         {
             // The boundary publish/gather host act is a protocol no-op
             // priced at zero; the transfer COPYs carry the cost.
-            R.sim_model.task_node_ns[(
+            R.sim_model.task_node[(
                 static_cast<std::uint64_t>(op.u.tile_op.task) << 8) |
                 op.u.tile_op.node] = 0;
         }
@@ -3500,7 +3506,7 @@ void sim_run_copy_plan(RuntimeState &R, std::vector<PlanOp> ops)
         double rate = 0.0;
         if (engine_sim_channel_rate(R, lane, rate))
         {
-            R.sim_model.channel_bytes_per_ns[lane] = rate;
+            R.sim_model.channel_bytes_per_us[lane] = rate;
             if (auto c = Profile::global().channel(
                     R.inv->lane_name(lane)))
             {
@@ -3517,7 +3523,7 @@ void sim_run_copy_plan(RuntimeState &R, std::vector<PlanOp> ops)
         LaneId const lane = R.inv->lane_of_chan(
             op.u.copy.src.node, op.u.copy.dst.node);
         double rate = 0.0;
-        if (!engine_sim_channel_rate(R, lane, rate) && fallback == 0)
+        if (!engine_sim_channel_rate(R, lane, rate) && fallback == 0.0)
         {
             std::string const msg =
                 "simulate boundary census: duration-model-miss for COPY "
@@ -3529,7 +3535,7 @@ void sim_run_copy_plan(RuntimeState &R, std::vector<PlanOp> ops)
         }
     }
 
-    R.sim_model.copy_fallback_ns = fallback;
+    R.sim_model.copy_fallback = fallback;
 
     PlanDerivation const d = R.sim_derivation->run(plan);
     if (!R.sim_pass)
@@ -3568,14 +3574,14 @@ void sim_run_copy_plan(RuntimeState &R, std::vector<PlanOp> ops)
         }
     }
     R.sim_pass->retire(live);
-    R.simulate_makespan_ns = R.sim_pass->run_makespan();
+    R.simulate_makespan = R.sim_pass->run_makespan();
     R.next_plan_seq = plan.plan_seq + 1;
     R.model_read_only = true;
     R.sim_last_plan_seq = plan.plan_seq;
     R.simulated_ops += plan.queue.size();
     R.planned_ops += plan.queue.size();
     R.sim_plans.push_back(PlanSim{plan.plan_seq,
-        timing.local_makespan_ns, timing.local_makespan_rmse_ns,
+        timing.local_makespan, timing.local_makespan_rmse,
         timing.records.size()});
     engine_note_plan_ops(R, plan, plan.queue);
 }
@@ -4755,23 +4761,23 @@ void engine_profile_plan(RuntimeState &R, Plan const &plan)
             continue;
         }
         PlanOp const &op = plan.queue[rec.op_position];
-        std::uint64_t const ticks =
-            rec.end_ns > rec.start_ns ? rec.end_ns - rec.start_ns : 0;
+        double const microsec =
+            rec.end > rec.start ? rec.end - rec.start : 0.0;
         if (op.kind == PlanOpKind::TileOp)
         {
             auto key = R.symbol_profile_key.find(op.u.tile_op.task);
-            if (key != R.symbol_profile_key.end() && ticks != 0)
+            if (key != R.symbol_profile_key.end() && microsec != 0.0)
             {
                 Profile::global().add_task_sample(
                     key->second + "@node=" +
-                        std::to_string(op.u.tile_op.node), ticks);
+                        std::to_string(op.u.tile_op.node), microsec);
             }
         }
-        else if (op.kind == PlanOpKind::Copy && ticks != 0 &&
+        else if (op.kind == PlanOpKind::Copy && microsec != 0.0 &&
                  rec.bytes != 0)
         {
             Profile::global().add_channel_sample(
-                R.inv->lane_name(rec.lane), rec.bytes, ticks);
+                R.inv->lane_name(rec.lane), rec.bytes, microsec);
         }
     }
     R.profile_cursor = records.size();
@@ -4813,28 +4819,26 @@ RuntimeState::~RuntimeState()
 
 namespace
 {
-std::uint64_t profile_ticks(double mean)
+double profile_microsec(double mean)
 {
-    if (!std::isfinite(mean) || mean < 0.0 ||
-        mean >= static_cast<double>(
-            std::numeric_limits<std::int64_t>::max()))
+    if (!std::isfinite(mean) || mean < 0.0)
     {
         throw std::runtime_error(
             "profile entry has a non-representable mean duration");
     }
-    return static_cast<std::uint64_t>(std::llround(mean));
+    return mean;
 }
 } // namespace
 
 bool engine_sim_task_cost(RuntimeState &R, TaskId task, NodeId node,
-    std::uint64_t &ticks)
+    double &microsec)
 {    auto pk = R.symbol_profile_key.find(task);
     if (pk != R.symbol_profile_key.end())
     {
         if (auto c = Profile::global().task(
                 pk->second + "@node=" + std::to_string(node)))
         {
-            ticks = profile_ticks(c->mean());
+            microsec = profile_microsec(c->mean());
             return true;
         }
     }
@@ -4857,16 +4861,16 @@ bool engine_sim_task_cost(RuntimeState &R, TaskId task, NodeId node,
                     "codelet=" + cname + "@node=" +
                         std::to_string(node)))
             {
-                ticks = profile_ticks(c->mean());
+                microsec = profile_microsec(c->mean());
                 return true;
             }
         }
 
     }
-    std::uint64_t const fallback = engine_sim_default_ns_value();
+    double const fallback = engine_sim_default_value();
     if (fallback != 0)
     {
-        ticks = fallback;
+        microsec = fallback;
         return true;
     }
     return false;
@@ -4910,7 +4914,7 @@ double engine_sim_task_rmse(RuntimeState &R, TaskId task, NodeId node)
 }
 
 bool engine_sim_channel_rate(RuntimeState &R, LaneId lane,
-    double &bytes_per_tick)
+    double &bytes_per_us)
 {
     if (lane == kNoLane)
     {
@@ -4921,13 +4925,13 @@ bool engine_sim_channel_rate(RuntimeState &R, LaneId lane,
         if (std::isfinite(c->mean_rate()) &&
             c->mean_rate() > 0.0)
         {
-            bytes_per_tick = c->mean_rate();
+            bytes_per_us = c->mean_rate();
             return true;
         }
     }
-    if (engine_sim_default_ns_value() != 0)
+    if (engine_sim_default_value() != 0)
     {
-        bytes_per_tick = 0.0; // priced by copy_fallback_ns
+        bytes_per_us = 0.0; // priced by copy_fallback
         return true;
     }
     return false;
@@ -4937,9 +4941,9 @@ void engine_simulate_plan(RuntimeState &R, Plan const &plan,
     PlanDerivation const &deriv, bool required,
     std::vector<OpRef> const *live_refs)
 {
-    std::uint64_t const fallback = engine_sim_default_ns_value();
+    double const fallback = engine_sim_default_value();
     auto duration_of = [&](TaskId task, NodeId node,
-                           std::uint64_t &out) -> bool {
+                           double &out) -> bool {
         return engine_sim_task_cost(R, task, node, out);
     };
 
@@ -4947,7 +4951,7 @@ void engine_simulate_plan(RuntimeState &R, Plan const &plan,
     // channel rate must be modeled.
     for (PlanOp const &op : plan.queue)
     {
-        std::uint64_t tmp = 0;
+        double tmp = 0.0;
         if (op.kind == PlanOpKind::TileOp)
         {
             if (!duration_of(op.u.tile_op.task, op.u.tile_op.node, tmp))
@@ -4968,7 +4972,7 @@ void engine_simulate_plan(RuntimeState &R, Plan const &plan,
                 op.u.copy.src.node, op.u.copy.dst.node);
             double rate = 0.0;
             bool const rated = engine_sim_channel_rate(R, lane, rate);
-            if (!rated && fallback == 0)
+            if (!rated && fallback == 0.0)
             {
                 if (required)
                 {
@@ -5003,17 +5007,17 @@ void engine_simulate_plan(RuntimeState &R, Plan const &plan,
 
     // The instance-keyed view (the model's consumers name instances;
     // the loading surface names codelets).
-    R.sim_model.task_node_ns.clear();
-    R.sim_model.task_node_rmse_ns.clear();
-    R.sim_model.channel_bytes_per_ns.assign(R.inv->lane_count(), 0);
+    R.sim_model.task_node.clear();
+    R.sim_model.task_node_rmse.clear();
+    R.sim_model.channel_bytes_per_us.assign(R.inv->lane_count(), 0);
     R.sim_model.channel_rate_rmse.assign(R.inv->lane_count(), 0.0);
-    R.sim_model.copy_fallback_ns = fallback;
+    R.sim_model.copy_fallback = fallback;
     for (LaneId lane = 0; lane < R.inv->lane_count(); ++lane)
     {
         double rate = 0.0;
         if (engine_sim_channel_rate(R, lane, rate))
         {
-            R.sim_model.channel_bytes_per_ns[lane] = rate;
+            R.sim_model.channel_bytes_per_us[lane] = rate;
             if (auto c = Profile::global().channel(
                     R.inv->lane_name(lane)))
             {
@@ -5027,7 +5031,7 @@ void engine_simulate_plan(RuntimeState &R, Plan const &plan,
         {
             continue;
         }
-        std::uint64_t d = 0;
+        double d = 0.0;
         if (!duration_of(op.u.tile_op.task, op.u.tile_op.node, d))
         {
             // The completeness pass saw an entry, but the Profile is
@@ -5042,10 +5046,10 @@ void engine_simulate_plan(RuntimeState &R, Plan const &plan,
             }
             return;
         }
-        R.sim_model.task_node_ns[(
+        R.sim_model.task_node[(
             static_cast<std::uint64_t>(op.u.tile_op.task) << 8) |
             op.u.tile_op.node] = d;
-        R.sim_model.task_node_rmse_ns[(
+        R.sim_model.task_node_rmse[(
             static_cast<std::uint64_t>(op.u.tile_op.task) << 8) |
             op.u.tile_op.node] =
             engine_sim_task_rmse(R, op.u.tile_op.task,
@@ -5087,7 +5091,7 @@ void engine_simulate_plan(RuntimeState &R, Plan const &plan,
         }
     }
     R.sim_pass->retire(live);
-    R.simulate_makespan_ns = R.sim_pass->run_makespan();
+    R.simulate_makespan = R.sim_pass->run_makespan();
     R.simulated_plans.insert(plan.plan_seq);
 
     if (R.simulated_mode)
@@ -5095,7 +5099,7 @@ void engine_simulate_plan(RuntimeState &R, Plan const &plan,
         R.sim_last_plan_seq = plan.plan_seq;
         R.simulated_ops += plan.queue.size();
         R.sim_plans.push_back(PlanSim{plan.plan_seq,
-            timing.local_makespan_ns, timing.local_makespan_rmse_ns,
+            timing.local_makespan, timing.local_makespan_rmse,
             timing.records.size()});
     }
 }
@@ -5123,8 +5127,15 @@ void engine_simulate_plan_ordered(RuntimeState &R, Plan const &plan,
         }
         RuntimeState::DeferredSim d = std::move(front);
         R.deferred_sim.pop_front();
-        engine_simulate_plan(R, d.plan, d.deriv, d.required,
-            &d.deriv.live_refs);
+        try
+        {
+            engine_simulate_plan(R, d.plan, d.deriv, d.required,
+                &d.deriv.live_refs);
+        }
+        catch (std::exception const &)
+        {
+            // Diagnostic-only; skip this entry, keep the order intact.
+        }
     }
 }
 

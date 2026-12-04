@@ -26,6 +26,7 @@
 
 #include <stdexcept>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <string>
 #include <unordered_set>
@@ -65,13 +66,13 @@ std::string ref_decode(OpRef r)
         std::to_string(r & 0xffffffffu) + ")";
 }
 
-// The modeled duration of one lane-carrying op: D(task, node) for a
-// TILE_OP, ceil(occupied span / R) for a COPY over its channel lane
-// (chunk_class_bytes() / R when no tile table is supplied).
+// The modeled duration of one lane-carrying op, in microseconds:
+// D(task, node) for a TILE_OP, occupied span / R for a COPY over its
+// channel lane (chunk_class / R when no tile table is supplied).
 // Completeness is checked up front: carries() first, then a
 // duration-model-miss — the model's own throwing lookup is the belt
 // (plan.cc), never the serviced path.
-std::uint64_t modeled_duration(PlanOp const &op, LaneId lane,
+double modeled_duration(PlanOp const &op, LaneId lane,
     NodeInventory const &inv, DurationModel const &model,
     std::uint64_t plan_seq, std::size_t position,
     TileTable const *tiles)
@@ -88,80 +89,67 @@ std::uint64_t modeled_duration(PlanOp const &op, LaneId lane,
                 where(plan_seq, position) + " - the duration model "
                 "carries no (task, node) entry");
         }
-        return model.d_ns(t, n);
+        return model.d(t, n);
     }
     // PlanOpKind::Copy: the only other lane-carrying kind.
-    std::uint64_t const span = tiles != nullptr &&
+    double const span = tiles != nullptr &&
             tiles->carries(op.u.copy.tile)
-        ? tile_chunk_span(tiles->nbytes(op.u.copy.tile), op.u.copy.index)
-        : chunk_class_bytes();
+        ? static_cast<double>(
+            tile_chunk_span(tiles->nbytes(op.u.copy.tile),
+                op.u.copy.index))
+        : static_cast<double>(chunk_class_bytes());
     if (!model.carries_channel(lane))
     {
-        if (model.copy_fallback_ns != 0)
+        if (model.copy_fallback != 0.0)
         {
-            if (span != 0 &&
-                model.copy_fallback_ns >
-                    std::numeric_limits<std::uint64_t>::max() / span)
-            {
-                throw std::runtime_error(
-                    "simulate fallback duration overflows the clock");
-            }
-            std::uint64_t const scaled = span * model.copy_fallback_ns;
-            std::uint64_t const cls = chunk_class_bytes();
-            return scaled / cls + (scaled % cls != 0 ? 1 : 0);
+            return span * model.copy_fallback /
+                static_cast<double>(chunk_class_bytes());
         }
         throw std::runtime_error("duration-model-miss: rate of " +
             inv.lane_name(lane) + " at " + where(plan_seq, position) +
             " - the duration model carries no channel rate");
     }
-    double const rate = model.channel_bytes_per_ns[lane];
-    if (span == 0)
+    double const rate = model.channel_bytes_per_us[lane];
+    if (span == 0.0)
     {
-        return 0;
+        return 0.0;
     }
     if (!(rate > 0.0) || !std::isfinite(rate))
     {
         throw std::runtime_error("duration-model-invalid: rate of " +
             inv.lane_name(lane) + " at " + where(plan_seq, position));
     }
-    if (tiles != nullptr && tiles->carries(op.u.copy.tile))
+    double const duration = span / rate;
+    if (!std::isfinite(duration))
     {
-        double const duration =
-            std::ceil(static_cast<double>(span) / rate);
-        if (!std::isfinite(duration) ||
-            duration >= static_cast<double>(
-                std::numeric_limits<std::uint64_t>::max()))
-        {
-            throw std::runtime_error(
-                "simulate duration overflows the clock at " +
-                where(plan_seq, position));
-        }
-        return static_cast<std::uint64_t>(duration);
+        throw std::runtime_error(
+            "simulate duration is not finite at " +
+            where(plan_seq, position));
     }
-    return model.copy_ns(lane);
+    return duration;
 }
 
 double modeled_duration_rmse(PlanOp const &op, LaneId lane,
-    DurationModel const &model, std::uint64_t mean_ns)
+    DurationModel const &model, double mean)
 {
     if (op.kind == PlanOpKind::TileOp)
     {
-        auto const it = model.task_node_rmse_ns.find(
+        auto const it = model.task_node_rmse.find(
             (static_cast<std::uint64_t>(op.u.tile_op.task) << 8) |
             op.u.tile_op.node);
-        return it == model.task_node_rmse_ns.end() ? 0.0 : it->second;
+        return it == model.task_node_rmse.end() ? 0.0 : it->second;
     }
     if (lane >= model.channel_rate_rmse.size())
     {
         return 0.0;
     }
-    double const rate = lane < model.channel_bytes_per_ns.size()
-        ? model.channel_bytes_per_ns[lane] : 0.0;
+    double const rate = lane < model.channel_bytes_per_us.size()
+        ? model.channel_bytes_per_us[lane] : 0.0;
     if (!(rate > 0.0))
     {
         return 0.0;
     }
-    return static_cast<double>(mean_ns) *
+    return static_cast<double>(mean) *
         (model.channel_rate_rmse[lane] / rate);
 }
 
@@ -203,7 +191,10 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
 
     PlanTiming out;
     bool have_local_max = false;
-    LaneId local_max_lane = kNoLane;
+    // The uncertainty of each lane's contribution at the current local
+    // max. A later tie on the same lane replaces (never adds) that
+    // lane's term.
+    std::unordered_map<LaneId, double> local_max_terms;
     for (std::size_t p = 0; p < plan.queue.size(); ++p)
     {
         PlanOp const &op = plan.queue[p];
@@ -229,7 +220,7 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
             continue;
         }
 
-        std::uint64_t const d =
+        double const d =
             modeled_duration(op, l, *inv_, *model_, plan.plan_seq, p,
                 tiles_);
         double const d_rmse =
@@ -241,7 +232,7 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         // no registered end is a caller defect (a correct derivation
         // names only timed ops of the live dependency state), the
         // registry-miss analog - loud.
-        std::uint64_t start = lane_clock_[l];
+        double start = lane_clock_[l];
         double start_rmse = lane_clock_rmse_[l];
         if (p < owed_sets.size())
         {
@@ -288,13 +279,13 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         // and the op's end registers — every timed op registers;
         // minting is not the simulator's business (the executor prices
         // the event, the pass prices the arithmetic).
-        if (d > std::numeric_limits<std::uint64_t>::max() - start)
+        double const end = start + d;
+        if (!std::isfinite(end))
         {
             throw std::runtime_error(
-                "timing pass: simulated clock overflow at " +
+                "timing pass: simulated clock is not finite at " +
                 where(plan.plan_seq, p));
         }
-        std::uint64_t const end = start + d;
         double const end_rmse = std::hypot(start_rmse, d_rmse);
         lane_clock_[l] = end;
         lane_clock_rmse_[l] = end_rmse;
@@ -306,31 +297,24 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         SimTraceRecord const rec{p, op.kind, l, start, end, d_rmse};
         trace_.push_back(rec);
         out.records.push_back(rec);
-        if (!have_local_max || end > out.local_makespan_ns)
+        if (!have_local_max || end > out.local_makespan)
         {
-            out.local_makespan_ns = end; // the LOCAL makespan: the max
+            out.local_makespan = end; // the LOCAL makespan: the max
                                          // over this plan's OWN ops
-            out.local_makespan_rmse_ns = end_rmse;
-            local_max_lane = l;
+            out.local_makespan_rmse = end_rmse;
+            local_max_terms.clear();
+            local_max_terms[l] = end_rmse;
             have_local_max = true;
         }
-        else if (end == out.local_makespan_ns)
+        else if (end == out.local_makespan)
         {
-            if (l == local_max_lane)
+            local_max_terms[l] = end_rmse;
+            double combined = 0.0;
+            for (auto const &kv : local_max_terms)
             {
-                // The same lane's later op already carries the earlier
-                // end's uncertainty; combining would count it twice.
-                out.local_makespan_rmse_ns = std::max(
-                    out.local_makespan_rmse_ns, end_rmse);
+                combined = std::hypot(combined, kv.second);
             }
-            else
-            {
-                // Distinct lanes are treated as independent (the
-                // available conservative choice; shared upstream
-                // uncertainty is not tracked).
-                out.local_makespan_rmse_ns = std::hypot(
-                    out.local_makespan_rmse_ns, end_rmse);
-            }
+            out.local_makespan_rmse = combined;
         }
     }
 
@@ -373,12 +357,12 @@ void TimingPass::retire(std::vector<OpRef> const &live_refs)
     }
 }
 
-std::uint64_t TimingPass::run_makespan() const
+double TimingPass::run_makespan() const
 {
     // The RUN makespan: the maximum over ALL lane clocks, untouched
     // lanes included - an unowed tail on one lane outliving the
     // successor plan is exactly what a per-plan number would hide.
-    std::uint64_t m = 0;
+    double m = 0.0;
     for (std::size_t l = 0; l < lane_clock_.size(); ++l)
     {
         if (lane_clock_[l] > m)
@@ -391,10 +375,9 @@ std::uint64_t TimingPass::run_makespan() const
 
 double TimingPass::run_makespan_rmse() const
 {
-    std::uint64_t best = 0;
+    double best = 0.0;
     double rmse = 0.0;
-    bool have = false;
-    for (std::size_t l = 0; l < lane_clock_.size(); ++l)
+    bool have = false;    for (std::size_t l = 0; l < lane_clock_.size(); ++l)
     {
         double const lr = l < lane_clock_rmse_.size()
             ? lane_clock_rmse_[l] : 0.0;
@@ -455,6 +438,20 @@ std::string TimingPass::render_swimlanes(LaneFrame frame) const
     return nnhaul::render_swimlanes(swimlanes(frame), *inv_);
 }
 
+std::string format_microsec(double v)
+{
+    char buf[64];
+    if (v == std::floor(v))
+    {
+        std::snprintf(buf, sizeof buf, "%.0f", v);
+    }
+    else
+    {
+        std::snprintf(buf, sizeof buf, "%.3f", v);
+    }
+    return buf;
+}
+
 std::string render_swimlanes(
     SimSwimlanes const &lanes, NodeInventory const &inv)
 {
@@ -475,8 +472,8 @@ std::string render_swimlanes(
             {
                 out += "  [p" + std::to_string(seg.op_position) + " " +
                     kind_name(seg.kind) + " " +
-                    std::to_string(seg.start_ns) + ".." +
-                    std::to_string(seg.end_ns) + "]";
+                    format_microsec(seg.start) + ".." +
+                    format_microsec(seg.end) + "]";
             }
         }
         out += "\n";
@@ -516,8 +513,8 @@ RunTiming simulate_run(std::vector<Plan> const &plans,
         }
     }
     out.trace = pass.trace();
-    out.run_makespan_ns = pass.run_makespan();
-    out.run_makespan_rmse_ns = pass.run_makespan_rmse();
+    out.run_makespan = pass.run_makespan();
+    out.run_makespan_rmse = pass.run_makespan_rmse();
     return out;
 }
 

@@ -311,7 +311,7 @@ struct Census
 // Run-scoped engine configuration beside the node inventory: static
 // for the run, read-only, INPUT only — never an observation. The
 // table: D(T, N) per (task, node) pair; R(A,B) per channel, per
-// ordered pair, one COPY = ceil(occupied span / R(A,B)) with a tile
+// ordered pair, one COPY = occupied span / R(A,B) with a tile
 // table, else chunk_class_bytes() / R(A,B); LINK and UNLINK
 // are exactly zero, compile-time — no entry, no lookup. A lookup that
 // misses is duration-model-miss (simulate's census, never
@@ -320,22 +320,22 @@ struct Census
 // the model.
 struct DurationModel
 {
-    std::unordered_map<std::uint64_t, std::uint64_t> task_node_ns;
-    // (TaskId<<8)|NodeId -> D(T, N) in ns
-    std::unordered_map<std::uint64_t, double> task_node_rmse_ns;
-    // (TaskId<<8)|NodeId -> rmse of D(T, N) in ns
+    std::unordered_map<std::uint64_t, double> task_node;
+    // (TaskId<<8)|NodeId -> D(T, N) in microseconds
+    std::unordered_map<std::uint64_t, double> task_node_rmse;
+    // (TaskId<<8)|NodeId -> rmse of D(T, N) in microseconds
 
-    std::vector<double> channel_bytes_per_ns;
+    std::vector<double> channel_bytes_per_us;
     std::vector<double> channel_rate_rmse;
     // R(A,B) per channel lane and its rmse, dense by LaneId; a slot of
     // zero is not an entry.
-    std::uint64_t copy_fallback_ns = 0;
+    double copy_fallback = 0.0;
 
     bool carries(TaskId t, NodeId n) const;
     bool carries_channel(LaneId chan) const;
 
-    std::uint64_t d_ns(TaskId t, NodeId n) const; // miss -> the throw
-    std::uint64_t copy_ns(LaneId chan) const;     // chunk_class_bytes() /
+    double d(TaskId t, NodeId n) const; // miss -> the throw
+    double copy(LaneId chan) const;     // chunk_class_bytes() /
                                                   // R(A,B)
 };
 

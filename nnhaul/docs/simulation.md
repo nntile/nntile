@@ -33,7 +33,7 @@ allocation/eviction ladder is virtual. Two surfaces share one simulator:
 
 `nnhaul::SimulationResult` (`nnhaul/simulate.hh`):
 
-- `run_makespan_ns` — the maximum lane clock over the run.
+- `run_makespan` — the maximum lane clock over the run.
 - `plans` — per plan: `plan_seq`, local makespan, trace record count.
 - `trace` — per timed op: plan, queue position, kind (`copy`/`tile_op`),
   lane, start/end.
@@ -68,7 +68,7 @@ Durations/rates come from the process-global `nnhaul::Profile`
   the thread drains them, the deltas shrink toward that cadence rather
   than the device interval. This is an accepted approximation, not a
   device timestamp. A transfer
-  contributes `(bytes, ticks)` to its channel. The host lane times its
+  contributes `(bytes, microseconds)` to its channel. The host lane times its
   own body and publishes directly. Boundary events after inter-stream
   waits and at the start of each plan on a lane prevent wait and
   plan-start idle time from being charged to the following task. A
@@ -80,8 +80,8 @@ Durations/rates come from the process-global `nnhaul::Profile`
   4.25 s OFF and 4.26 s ON (under 1%); see the benchmark note below.
 - **Read/edited by the user:** `nnhaul::profile_text()`,
   `nnhaul::save_profile(path)`, `nnhaul::load_profile(path)`,
-  `nnhaul::set_profile_task(key, ticks)`,
-  `nnhaul::set_profile_channel(lane, bytes_per_tick)`,
+  `nnhaul::set_profile_task(key, microsec)`,
+  `nnhaul::set_profile_channel(lane, bytes_per_microsec)`,
   `nnhaul::clear_profile()`; torch exposes
   `profile_text/save_profile/load_profile/clear_profile`.
   Each entry carries running statistics: private sum, hypot and
@@ -97,8 +97,8 @@ Durations/rates come from the process-global `nnhaul::Profile`
   `chan(a,b)`. `set_duration`/`set_channel_rate` write user entries.
   The simulators return both the mean makespan and its rmse, and each
   simulated op carries the rmse of its modeled duration.
-- **Fallback only when absent:** `NNHAUL_SIM_DEFAULT_NS` /
-  `set_simulation_default_ns(ns)` supplies a constant interval for an
+- **Fallback only when absent:** `NNHAUL_SIM_DEFAULT` /
+  `set_simulation_default(microseconds)` supplies a constant interval for an
   unmodeled task and a full-chunk copy (rmse 0); without it a missing
   entry is the loud `duration-model-miss` census.
 
@@ -124,23 +124,27 @@ CUDA event timestamps was ~20% slower and is not used.
 The on-disk format is tab-separated, line-oriented and editable:
 
 ```
-# nnhaul profile 2
+# nnhaul profile 3
 task	codelet=gemm;shapes=128:512:r,@node=0	1042	12.5	3	3126	1805.6
 channel	chan(0,1)	512.0	4.0	2	1024	724.1
 ```
 
-Task columns are `<mean> <rmse> <n> <sum> <hypot>`; channel columns are
-`<mean_rate> <rmse_rate> <n> <sum> <hypot>`. On load `mean`, `rmse` and
+Task columns are `<mean_microsec> <rmse_microsec> <n> <sum> <hypot>`;
+channel columns are `<mean_rate_bpus> <rmse_rate_bpus> <n> <sum>
+<hypot>` (bytes per microsecond). All times are double microseconds.
+On load `mean`, `rmse` and
 `n` are authoritative and the private sum/hypot are rebuilt from them,
 so a hand-edited public value stays consistent with later samples; the
 public values must be finite. Under the version-1 header the legacy
 4-column task form and 4/6-column channel form (`rate samples total_bytes
-total_ticks`) are accepted; the legacy sample count is honored and its
+total_time`) are accepted; the legacy sample count is honored and its
 accumulated totals are validated but the rate statistics are rebuilt
-from the rate and sample count. A version-2 row must carry all seven
-columns, so a truncated row is rejected instead of being reinterpreted
-as a legacy row. A COPY is priced as `ceil(occupied span / mean_rate)`
-and its rmse is `mean_duration * rmse_rate / mean_rate`.
+from the rate and sample count. Version 2 and version 3 rows must carry
+all seven columns, so a truncated row is rejected instead of being
+reinterpreted as a legacy row. Versions 1 and 2 stored nanoseconds and
+are scaled to microseconds on load. A COPY is priced as `occupied span /
+mean_rate` microseconds and its rmse is `mean_duration * rmse_rate /
+mean_rate`.
 
 ## Whole-program mode
 
@@ -155,15 +159,15 @@ nnhaul::shutdown();
 Equivalent triggers:
 
 ```bash
-NNHAUL_SIMULATE=1 NNHAUL_SIM_DEFAULT_NS=10 nntile-program
+NNHAUL_SIMULATE=1 NNHAUL_SIM_DEFAULT=10 nntile-program
 ```
 
 ```python
 import torch_nntile
 torch_nntile.init_context(simulate=True)
-torch_nntile.set_simulation_default_ns(10)  # placeholder model
+torch_nntile.set_simulation_default(10)  # placeholder model
 # ... ordinary torch_nntile work ...
-print(torch_nntile.simulation_result()["run_makespan_ns"])
+print(torch_nntile.simulation_result()["run_makespan"])
 ```
 
 `acquire()` returns a zero-filled virtual host buffer (values are
@@ -225,14 +229,14 @@ per `run()`; use a fresh simulator (or `reset()` and re-seed) per candidate.
 Whole-program simulation has **unlimited device pools** unless you set
 `NNHAUL_LIMIT_CUDA_MEM` (execute mode substitutes a ~90%-of-free-VRAM cap
 when nntile configures the device). Set the limit to mirror a real run.
-The execute-mode `ManagerStats::simulate_makespan_ns` diagnostic is
+The execute-mode `ManagerStats::simulate_makespan` diagnostic is
 partial: an unmodeled publish host act stops it, and later plans owing that
 op are skipped; whole-run simulate prices that act at zero and continues.
 The lane-clock products follow the engine's timing pass; see
 `planner-api.md` for the plan vocabulary.
 
 - With no channel Profile entry the planner topology treats the channel
-  as neutral (1 B/ns). When `NNHAUL_SIM_DEFAULT_NS` is set, the engine
+  as neutral (1 B/microsecond). When `NNHAUL_SIM_DEFAULT` is set, the engine
   converts it to an equivalent full-chunk rate before planning, so the
   chosen topology and the timing pass agree for full-chunk COPYs. The
   two can still differ for partial spans when only the fallback is

@@ -151,12 +151,10 @@ std::size_t cublas_workspace_bytes();
 // allocation gate, honored there — see engine.cc.)
 void warn_retired_knobs();
 
-inline std::uint64_t now_ns()
+inline double now_us()
 {
-    return static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch())
-            .count());
+    return std::chrono::duration<double, std::micro>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 // ---- the in-codelet TLS  ----
@@ -477,7 +475,7 @@ struct RuntimeState
     // plan closes.
     DurationModel sim_model;
     std::unique_ptr<TimingPass> sim_pass;
-    std::uint64_t simulate_makespan_ns = 0;
+    std::uint64_t simulate_makespan = 0;
     bool model_read_only = false;
     // The plans the timing pass actually RAN (the exposure is
     // opportunistic — plans naming unmodeled symbols or channels
@@ -529,7 +527,7 @@ struct RuntimeState
     // The breakdown knob's per-codelet body histogram (diagnosis
     // only): codelet id -> name and symbol -> that name's node (both
     // recorded once at registration; the nodes are stable pointers),
-    // then name -> (busy ns, launches), filled by the device bodies
+    // then name -> (busy microseconds, launches), filled by the device bodies
     // under the mutex when NNHAUL_ISSUE_BREAKDOWN is set. Off by
     // default; never control flow.
     std::unordered_map<std::uint32_t, std::string> codelet_names;
@@ -537,7 +535,7 @@ struct RuntimeState
     std::atomic<bool> body_breakdown_{false};
     std::mutex body_mu;
     std::unordered_map<std::string, std::pair<std::uint64_t, std::uint64_t>>
-        body_ns;
+        body;
     std::vector<CopyRecord> copy_log_;
     std::vector<TaskView> task_log;
 };
@@ -571,7 +569,7 @@ bool simulation_mode_requested();
 // The NNHAUL_SIM_PEERS matrix (empty = all), for the env-driven init path.
 std::vector<std::uint8_t> engine_sim_peer_matrix(int ncuda);
 // The effective simulation fallback duration (setter or env), 0 = none.
-std::uint64_t engine_sim_default_ns_value();
+double engine_sim_default_value();
 
 // The final join (every un-retired batch), the trace dump,
 // then resource release in reverse init order. Never throws.
@@ -731,11 +729,11 @@ void engine_profile_plan(RuntimeState &R, Plan const &plan);
 // The ONE simulation cost lookup: exact Profile task key, the codelet
 // wildcard Profile key, then the constant fallback (0 = none).
 bool engine_sim_task_cost(RuntimeState &R, TaskId task, NodeId node,
-    std::uint64_t &ticks);
+    double &microsec);
 //! Clear the pinned simulate-mode request (shutdown path; no locking).
 void clear_simulation_request();
 bool engine_sim_channel_rate(RuntimeState &R, LaneId lane,
-    double &bytes_per_tick);
+    double &bytes_per_us);
 
 // The post-join accounting: counters, the copy log. Requires mu.
 void engine_note_batch(RuntimeState &R, Plan const &plan,

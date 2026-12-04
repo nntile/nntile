@@ -56,14 +56,14 @@ using EventHandle = std::uint32_t;
 using NotifyHook = void (*)(void *arg) noexcept;
 
 // The stamp fact: the pair read's product — the op's start and end
-// clock reads in the ONE steady-clock domain the trace renders, ns.
+// clock reads in the ONE steady-clock domain the trace renders, microseconds.
 // Every lane's read is the HOST clock taken at the op's issue position
 // (stated at each realization); the host lane's worker reads its own
 // clock at its FIFO positions.
 struct StampFact
 {
-    std::uint64_t start_ns = 0;
-    std::uint64_t end_ns = 0;
+    double start = 0.0; // microseconds, steady-clock domain
+    double end = 0.0;
 };
 
 // One execution lane per node, with FULL serialization — the lane's op

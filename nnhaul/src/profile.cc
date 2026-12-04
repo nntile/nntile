@@ -101,10 +101,14 @@ std::optional<ChannelCost> Profile::channel(
     return it->second;
 }
 
-void Profile::set_task(std::string const &key, std::uint64_t ticks,
+void Profile::set_task(std::string const &key, double microsec,
     std::uint64_t samples)
 {
     check_key(key);
+    if (!std::isfinite(microsec) || microsec < 0.0)
+    {
+        throw Error("profile: task duration must be finite and non-negative");
+    }
     std::lock_guard<std::mutex> lock(mu_);
     TaskCost c;
     std::uint64_t const n = samples == 0 ? 1 : samples;
@@ -113,15 +117,14 @@ void Profile::set_task(std::string const &key, std::uint64_t ticks,
     {
         throw Error("profile: task sample count is too large");
     }
-    c.sum_ = static_cast<double>(ticks) * static_cast<double>(n);
-    c.hypot_ = static_cast<double>(ticks) * std::sqrt(
-        static_cast<double>(n));
+    c.sum_ = microsec * static_cast<double>(n);
+    c.hypot_ = microsec * std::sqrt(static_cast<double>(n));
     if (!std::isfinite(c.sum_) || !std::isfinite(c.hypot_))
     {
         throw Error("profile: task stat accumulator overflows");
     }
     c.n_evals_ = static_cast<std::int64_t>(n);
-    c.mean_ = static_cast<double>(ticks);
+    c.mean_ = microsec;
     c.rmse_ = 0.0;
     tasks_[key] = c;
     user_edited_ = true;
@@ -129,11 +132,11 @@ void Profile::set_task(std::string const &key, std::uint64_t ticks,
 }
 
 void Profile::set_channel(std::string const &lane_name,
-    double bytes_per_tick, std::uint64_t samples)
+    double bytes_per_microsec, std::uint64_t samples)
 {
     check_key(lane_name);
     std::lock_guard<std::mutex> lock(mu_);
-    if (!std::isfinite(bytes_per_tick) || bytes_per_tick <= 0.0)
+    if (!std::isfinite(bytes_per_microsec) || bytes_per_microsec <= 0.0)
     {
         throw Error("profile: channel rate must be finite and positive");
     }
@@ -144,43 +147,46 @@ void Profile::set_channel(std::string const &lane_name,
     {
         throw Error("profile: channel sample count is too large");
     }
-    c.sum_ = bytes_per_tick * static_cast<double>(n);
-    c.hypot_ = bytes_per_tick * std::sqrt(static_cast<double>(n));
+    c.sum_ = bytes_per_microsec * static_cast<double>(n);
+    c.hypot_ = bytes_per_microsec * std::sqrt(static_cast<double>(n));
     if (!std::isfinite(c.sum_) || !std::isfinite(c.hypot_))
     {
         throw Error("profile: channel stat accumulator overflows");
     }
     c.n_evals_ = static_cast<std::int64_t>(n);
-    c.mean_ = bytes_per_tick;
+    c.mean_ = bytes_per_microsec;
     c.rmse_ = 0.0;
     channels_[lane_name] = c;
     user_edited_ = true;
     ++generation_;
 }
 
-void Profile::add_task_sample(std::string const &key, std::uint64_t ticks)
+void Profile::add_task_sample(std::string const &key, double microsec)
 {
     check_key(key);
+    if (!std::isfinite(microsec) || microsec < 0.0)
+    {
+        throw Error("profile: task duration must be finite and non-negative");
+    }
     std::lock_guard<std::mutex> lock(mu_);
     TaskCost &c = tasks_[key];
-    observe(c.sum_, c.hypot_, c.n_evals_, c.mean_, c.rmse_,
-        static_cast<double>(ticks));
+    observe(c.sum_, c.hypot_, c.n_evals_, c.mean_, c.rmse_, microsec);
     user_edited_ = true;
     ++generation_;
 }
 
 void Profile::add_channel_sample(std::string const &lane_name,
-    std::uint64_t bytes, std::uint64_t ticks)
+    std::uint64_t bytes, double microsec)
 {
     check_key(lane_name);
-    if (bytes == 0 || ticks == 0)
+    if (bytes == 0 || !std::isfinite(microsec) || microsec <= 0.0)
     {
         return;
     }
     std::lock_guard<std::mutex> lock(mu_);
     ChannelCost &c = channels_[lane_name];
     observe(c.sum_, c.hypot_, c.n_evals_, c.mean_, c.rmse_,
-        static_cast<double>(bytes) / static_cast<double>(ticks));
+        static_cast<double>(bytes) / microsec);
     user_edited_ = true;
     ++generation_;
 }
@@ -218,17 +224,34 @@ void Profile::save(std::string const &path) const
             throw Error("profile: write failed for '" + tmp + "'");
         }
     }
-    // Make the rename durable for a later reader on another host.
-    int const fd = ::open(tmp.c_str(), O_RDONLY);
-    if (fd >= 0)
+    // Make the write durable before the rename.
+    int const fd = ::open(tmp.c_str(), O_RDWR);
+    if (fd < 0 || ::fsync(fd) != 0)
     {
-        (void) ::fsync(fd);
-        (void) ::close(fd);
+        if (fd >= 0)
+        {
+            (void) ::close(fd);
+        }
+        std::remove(tmp.c_str());
+        throw Error("profile: cannot sync '" + tmp + "'");
     }
+    (void) ::close(fd);
     if (std::rename(tmp.c_str(), path.c_str()) != 0)
     {
         std::remove(tmp.c_str());
         throw Error("profile: cannot replace '" + path + "'");
+    }
+    // Make the rename durable too (a crash after return must not lose
+    // the new file). Failure here is a warning, not a data error.
+    std::string dir = path;
+    std::size_t const slash = dir.rfind('/');
+    dir = slash == std::string::npos ? std::string(".")
+        : (slash == 0 ? std::string("/") : dir.substr(0, slash));
+    int const dfd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY);
+    if (dfd >= 0)
+    {
+        (void) ::fsync(dfd);
+        (void) ::close(dfd);
     }
 }
 
@@ -252,15 +275,16 @@ std::string Profile::text() const
     std::ostringstream out;
     out.imbue(std::locale::classic());
     out << std::setprecision(17);
-    out << "# nnhaul profile 2\n";
-    out << "# task\t<key>\t<mean>\t<rmse>\t<n>\t<sum>\t<hypot>\n";
+    out << "# nnhaul profile 3\n";
+    out << "# task\t<key>\t<mean_microsec>\t<rmse_microsec>\t<n>"
+        << "\t<sum>\t<hypot>\n";
     for (std::string const &k : tk)
     {
         TaskCost const &c = tasks_.at(k);
         out << "task\t" << k << '\t' << c.mean_ << '\t' << c.rmse_ << '\t'
             << c.n_evals_ << '\t' << c.sum_ << '\t' << c.hypot_ << '\n';
     }
-    out << "# channel\t<lane>\t<mean_rate>\t<rmse_rate>\t<n>"
+    out << "# channel\t<lane>\t<mean_rate_bpus>\t<rmse_rate_bpus>\t<n>"
         << "\t<sum>\t<hypot>\n";
     for (std::string const &k : ck)
     {
@@ -329,9 +353,21 @@ void Profile::load_text(std::string const &text)
     while (std::getline(in, line))
     {
         ++lineno;
-        if (line == "# nnhaul profile 1" || line == "# nnhaul profile 2")
+        if (lineno == 1 && line.size() >= 3 &&
+            static_cast<unsigned char>(line[0]) == 0xEF &&
+            static_cast<unsigned char>(line[1]) == 0xBB &&
+            static_cast<unsigned char>(line[2]) == 0xBF)
         {
-            int const v = line == "# nnhaul profile 2" ? 2 : 1;
+            line.erase(0, 3); // UTF-8 BOM
+        }
+        if (!line.empty() && line.back() == '\r')
+        {
+            line.pop_back(); // CRLF, so a Windows edit still loads
+        }
+        if (line == "# nnhaul profile 1" || line == "# nnhaul profile 2" ||
+            line == "# nnhaul profile 3")
+        {
+            int const v = line.back() - '0';
             if (version != 0 && version != v)
             {
                 throw Error("profile: line " + std::to_string(lineno) +
@@ -366,8 +402,8 @@ void Profile::load_text(std::string const &text)
         // Version 2 rows are the full statistic form. The legacy 4-column
         // task and 4/6-column channel rows belong to version 1 only, so a
         // truncated version-2 row cannot be silently reinterpreted.
-        bool const stat_form = version == 2;
-        if (fields[1].empty() ||
+        bool const stat_form = version >= 2;
+        if (fields.size() < 2 || fields[1].empty() ||
             (stat_form ? fields.size() != 7
                        : (fields.size() != 4 && fields.size() != 6)))
         {
@@ -398,6 +434,13 @@ void Profile::load_text(std::string const &text)
             }
             mean = parse_double(fields[2], "mean", false);
             rmse = parse_double(fields[3], "rmse", false);
+            if (version < 3)
+            {
+                // Versions 1-2 stored nanoseconds; this format stores
+                // microseconds.
+                mean /= 1000.0;
+                rmse /= 1000.0;
+            }
             sum = mean * static_cast<double>(n);
             double const ms = mean * mean + rmse * rmse;
             hypot = std::isfinite(ms)
@@ -425,8 +468,13 @@ void Profile::load_text(std::string const &text)
                             " has an invalid sample count");
             }
             mean = parse_double(fields[2], "channel rate", true);
+            if (version < 3)
+            {
+                // Versions 1-2 stored bytes per nanosecond.
+                mean *= 1000.0;
+            }
             (void)parse_double(fields[4], "total bytes", true);
-            (void)parse_double(fields[5], "total ticks", true);
+            (void)parse_double(fields[5], "total microseconds", true);
             rmse = 0.0;
             sum = mean * static_cast<double>(n);
             hypot = mean * std::sqrt(static_cast<double>(n));
@@ -446,6 +494,19 @@ void Profile::load_text(std::string const &text)
             {
                 mean = parse_double(fields[2], "channel rate", true);
             }
+            if (version < 3)
+            {
+                // Version 1 stored task durations in nanoseconds and
+                // channel rates in bytes per nanosecond.
+                if (fields[0] == "channel")
+                {
+                    mean *= 1000.0;
+                }
+                else
+                {
+                    mean /= 1000.0;
+                }
+            }
             rmse = 0.0;
             sum = mean * static_cast<double>(n);
             hypot = mean * std::sqrt(static_cast<double>(n));
@@ -457,6 +518,11 @@ void Profile::load_text(std::string const &text)
         }
         if (fields[0] == "task")
         {
+            if (mean < 0.0)
+            {
+                throw Error("profile: line " + std::to_string(lineno) +
+                            " has a negative task duration");
+            }
             TaskCost c;
             c.mean_ = mean;
             c.rmse_ = rmse;
@@ -496,8 +562,8 @@ void Profile::load_text(std::string const &text)
     }
     if (!version_ok)
     {
-        throw Error("profile: missing '# nnhaul profile 1' or "
-                    "'# nnhaul profile 2' header");
+        throw Error("profile: missing '# nnhaul profile 1', "
+                    "'# nnhaul profile 2', or '# nnhaul profile 3' header");
     }
     std::lock_guard<std::mutex> lock(mu_);
     tasks_.swap(tasks);
@@ -701,28 +767,31 @@ void reload_profile_from_env()
 
 std::string profile_text()
 {
+    load_profile_from_env_once();
     return Profile::global().text();
 }
 
 std::vector<std::string> profile_task_keys()
 {
+    load_profile_from_env_once();
     return Profile::global().task_keys();
 }
 
 std::vector<std::string> profile_channel_keys()
 {
+    load_profile_from_env_once();
     return Profile::global().channel_keys();
 }
 
-void set_profile_task(std::string const &key, std::uint64_t ticks)
+void set_profile_task(std::string const &key, double microsec)
 {
-    Profile::global().set_task(key, ticks);
+    Profile::global().set_task(key, microsec);
 }
 
 void set_profile_channel(std::string const &lane_name,
-    double bytes_per_tick)
+    double bytes_per_microsec)
 {
-    Profile::global().set_channel(lane_name, bytes_per_tick);
+    Profile::global().set_channel(lane_name, bytes_per_microsec);
 }
 
 } // namespace nnhaul
