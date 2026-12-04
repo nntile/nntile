@@ -71,6 +71,7 @@ void test_device_acquire_prices_copy()
             CHECK(after.trace.size() == 2);
             CHECK(after.trace[1].kind == nnhaul::SimOpKind::Copy);
             CHECK(after.run_makespan == 20);
+            CHECK(after.run_makespan_rmse == 0.0);
         }
     }
     nnhaul::shutdown();

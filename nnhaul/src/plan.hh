@@ -332,7 +332,7 @@ struct DurationModel
     bool carries(TaskId t, NodeId n) const;
     bool carries_channel(LaneId chan) const;
 
-    double d(TaskId t, NodeId n) const; // miss -> the throw
+    double d(TaskId t, NodeId n) const; // miss -> mean 0 (rmse infinite)
     double copy(LaneId chan) const;     // chunk_class_bytes() /
                                                   // R(A,B)
 };

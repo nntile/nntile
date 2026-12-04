@@ -9,8 +9,8 @@
  * @file src/timing.cc
  * The acts behind src/timing.hh: TimingPass's construction at cold
  * start (every lane clock zero), run_plan's per-op walk — lane_of_op,
- * the modeled duration (carries() first, the model's throwing lookup
- * the belt), the start rule's maximum over the lane clock and every
+ * the modeled duration (carries() first; a miss is mean 0 with
+ * infinite rmse), the start rule's maximum over the lane clock and every
  * folded owed end, the end rule, the trace append, the local makespan —
  * retire()'s displacement drop, the run makespan over ALL lane clocks,
  * and the swimlane record and text render over the Full and TouchedSoFar

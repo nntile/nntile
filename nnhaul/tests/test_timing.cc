@@ -892,6 +892,17 @@ void test_missing_model_is_zero_mean_infinite_rmse()
     CHECK(std::isinf(t.records[1].rmse));
     CHECK(std::isinf(t.local_makespan_rmse));
     CHECK(std::isinf(pass.run_makespan_rmse()));
+
+    // One unmodeled op at clock 0 while the other lanes are idle at 0:
+    // an idle lane must not mask the infinite rmse.
+    {
+        Plan p;
+        p.plan_seq = 1;
+        p.queue.push_back(make_tile_op(kGhost, 0, {}));
+        TimingPass single(inv, model);
+        (void) single.run_plan(p, {});
+        CHECK(std::isinf(single.run_makespan_rmse()));
+    }
 }
 
 } // namespace

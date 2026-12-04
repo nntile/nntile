@@ -130,53 +130,6 @@ std::vector<std::uint8_t> sim_peer_matrix(std::size_t devices)
 }
 
 
-std::string render_op(PlanOp const &op)
-{
-    switch (op.kind)
-    {
-    case PlanOpKind::Link:
-        return "LINK tile " + std::to_string(op.u.link.tile) + " chunk " +
-            std::to_string(op.u.link.index) + " -> node " +
-            std::to_string(op.u.link.node) + "." +
-            std::to_string(op.u.link.chunk);
-    case PlanOpKind::Unlink:
-        return "UNLINK tile " + std::to_string(op.u.unlink.tile) + " chunk " +
-            std::to_string(op.u.unlink.index) + " node " +
-            std::to_string(op.u.unlink.node) + "." +
-            std::to_string(op.u.unlink.chunk);
-    case PlanOpKind::Copy:
-        return "COPY tile " + std::to_string(op.u.copy.tile) + " chunk " +
-            std::to_string(op.u.copy.index) + " " +
-            std::to_string(op.u.copy.src.node) + "." +
-            std::to_string(op.u.copy.src.chunk) + " -> " +
-            std::to_string(op.u.copy.dst.node) + "." +
-            std::to_string(op.u.copy.dst.chunk);
-    case PlanOpKind::TileOp:
-        return "TILE_OP task " + std::to_string(op.u.tile_op.task) +
-            " on node " + std::to_string(op.u.tile_op.node);
-    }
-    return "?";
-}
-
-std::string census_full_text(Census const &c)
-{
-    std::string s = "simulate census: " + c.fault;
-    if (!c.inputs.empty())
-    {
-        s += "\n" + c.inputs;
-    }
-    s += "\nentry bindings: " + std::to_string(c.entry.size());
-    s += "\nops prefix: " + std::to_string(c.prefix.size());
-    for (SegmentSnapshot const &seg : c.fold)
-    {
-        s += "\nfold node=" + std::to_string(seg.node) + " pool=" +
-            std::to_string(seg.pool) + " bindings=" +
-            std::to_string(seg.bindings.size()) + " free=" +
-            std::to_string(seg.free_list.size());
-    }
-    return s;
-}
-
 } // namespace
 
 std::vector<std::uint8_t> engine_sim_peer_matrix(int ncuda)
