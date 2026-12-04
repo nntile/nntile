@@ -483,11 +483,10 @@ struct RuntimeState
     std::uint64_t deferred_sims = 0;
     bool model_read_only = false;
     // The plans the timing pass actually RAN (the exposure is
-    // opportunistic — plans naming unmodeled symbols or channels
-    // skip). A later plan whose owed sets name an op of a SKIPPED plan
-    // skips too: its start rule would demand a simulated end that was
-    // never registered (the pass's owed-end-miss is an explicit
-    // simulate's census, never this exposure's).
+    // opportunistic — a diagnostic fault can stop it). A later plan
+    // whose owed sets name an op of a plan that never ran skips too:
+    // its start rule would demand a simulated end that was never
+    // registered.
     std::unordered_set<std::uint64_t> simulated_plans;
 
     // ---- simulate-only mode ----
@@ -725,8 +724,8 @@ void engine_note_plan_ops(RuntimeState &R, Plan const &plan,
 // Feed one executed plan's measured records into the global Profile.
 void engine_profile_plan(RuntimeState &R, Plan const &plan);
 
-// The ONE simulation cost lookup: exact Profile task key, the codelet
-// wildcard Profile key, then the constant fallback (0 = none).
+// The ONE simulation cost lookup: exact Profile task key, then the
+// codelet wildcard Profile key. A miss is not an error.
 bool engine_sim_task_cost(RuntimeState &R, TaskId task, NodeId node,
     double &microsec);
 //! Clear the pinned simulate-mode request (shutdown path; no locking).

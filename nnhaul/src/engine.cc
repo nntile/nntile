@@ -3486,10 +3486,13 @@ void sim_run_copy_plan(RuntimeState &R, std::vector<PlanOp> ops)
         if (op.kind == PlanOpKind::TileOp)
         {
             // The boundary publish/gather host act is a protocol no-op
-            // priced at zero; the transfer COPYs carry the cost.
-            R.sim_model.task_node[(
-                static_cast<std::uint64_t>(op.u.tile_op.task) << 8) |
-                op.u.tile_op.node] = 0;
+            // priced at zero with zero variance; the transfer COPYs
+            // carry the cost.
+            std::uint64_t const key =
+                (static_cast<std::uint64_t>(op.u.tile_op.task) << 8) |
+                op.u.tile_op.node;
+            R.sim_model.task_node[key] = 0;
+            R.sim_model.task_node_rmse[key] = 0.0;
         }
     }
     for (LaneId lane = 0; lane < R.inv->lane_count(); ++lane)

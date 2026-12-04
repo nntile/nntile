@@ -545,7 +545,7 @@ void test_profile_roundtrip_and_precedence()
     prof.set_channel("chan(0,1)", 512);
     (void)text;
 
-    // Profile wins over the constant fallback.
+    // The Profile is the only cost source.
     nnhaul::init_simulated(1, {}, 0, 0);
     {
         nnhaul::Handle h(1024);

@@ -114,9 +114,8 @@ int main()
     nnhaul::Codelet add1("pipe-add1", host_add1, nullptr, nullptr);
     nnhaul::Codelet reader("pipe-read", nullptr, dev_read, nullptr);
     nnhaul::Codelet hostw("pipe-hostw", host_write, nullptr, nullptr);
-    // Zero device cost, so the deferred block's makespan increase comes
-    // only from the boundary plan (priced by the fallback), not from the
-    // batch that carries it.
+    // Zero device cost, so the deferred block exercises the drain
+    // counter; the boundary host act is priced at mean 0 as well.
     nnhaul::set_duration(fill, nnhaul::cuda_worker, 0.0);
 
     nnhaul::Handle a(1024);

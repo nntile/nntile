@@ -483,7 +483,7 @@ void set_default_cpu_worker(WorkerId id);
  * entry still wins. Process-global (the Profile) and read-only once the
  * first plan closes
  * (loud after); loud on a foreign worker id. clear_profile() removes the
- * entry. A missing entry uses the explicit fallback only. */
+ * entry. An unmodeled entry has mean 0 and infinite rmse. */
 void set_duration(Codelet const &codelet, WorkerId worker,
     double microsec);
 /*! The duration model's channel half: R(A, B), the modeled transfer

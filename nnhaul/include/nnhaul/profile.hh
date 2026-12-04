@@ -8,8 +8,8 @@
  * @file include/nnhaul/profile.hh
  * Executed plans feed per-task and per-channel measurements into the
  * global Profile; the user may read, edit, save and load it. Simulate-only
- * mode and PlanSimulator look up every cost here; a missing entry uses
- * only the explicit constant fallback.
+ * mode and PlanSimulator look up every cost here; an unmodeled entry
+ * has mean 0 and infinite rmse.
  *
  * @version 2.0.0
  * */

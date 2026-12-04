@@ -114,9 +114,8 @@ class PlanSimulator : public planner::Sink
     void reset();
 
     //! Simulate the accumulated plan. Costs come ONLY from the global
-    //! Profile; a missing entry uses the global simulation-default
-    //! constant when one is set, else it is a loud census. Runs the same
-    //! checker as the engine. One plan per call.
+    //! Profile; an unmodeled entry has mean 0 and infinite rmse. Runs
+    //! the same checker as the engine. One plan per call.
     SimulationResult run(std::uint64_t plan_seq = 0) const;
 
     //! The lane name for a simulated record's lane ("exec(k)",

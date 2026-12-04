@@ -228,8 +228,9 @@ Whole-program simulation has **unlimited device pools** unless you set
 `NNHAUL_LIMIT_CUDA_MEM` (execute mode substitutes a ~90%-of-free-VRAM cap
 when nntile configures the device). Set the limit to mirror a real run.
 The execute-mode `ManagerStats::simulate_makespan` diagnostic is
-partial: an unmodeled publish host act stops it, and later plans owing that
-op are skipped; whole-run simulate prices that act at zero and continues.
+partial: a model/clock fault stops it; an unmodeled act contributes
+mean 0 and infinite rmse and does not stop it. Whole-run simulate
+prices unmodeled acts the same way.
 The lane-clock products follow the engine's timing pass; see
 `planner-api.md` for the plan vocabulary.
 

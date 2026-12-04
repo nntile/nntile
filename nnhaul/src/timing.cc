@@ -3,8 +3,8 @@
  *
  * NNHaul is a task-based dynamic execution engine. This file is the
  * timing pass's arithmetic: the lane clocks, the start and end rules,
- * the owed-end registry and its displacement retirement, the census-
- * style duration-model-miss, and the swimlane frames.
+ * the owed-end registry and its displacement retirement, the unmodeled-
+ * row mean-0/infinite-rmse rule, and the swimlane frames.
  *
  * @file src/timing.cc
  * The acts behind src/timing.hh: TimingPass's construction at cold
@@ -556,7 +556,6 @@ double TimingPass::run_makespan_rmse() const
         }
     }
     double rmse = 0.0;
-    bool counted = false;
     for (std::size_t const l : at_max)
     {
         // A lane whose clock already folds another tied lane's source
@@ -578,15 +577,14 @@ double TimingPass::run_makespan_rmse() const
         }
         if (!superseded)
         {
-            counted = true;
             rmse = std::hypot(rmse,
                 l < lane_clock_rmse_.size() ? lane_clock_rmse_[l] : 0.0);
         }
     }
-    if (!counted && !at_max.empty())
+    if (!at_max.empty())
     {
-        // Mutually superseding zero-duration lanes: each already folds
-        // the others, so the maximum is the conservative single term.
+        // Never let an idle lane mask a tied lane's (possibly
+        // infinite) uncertainty: fold the maximum term unconditionally.
         for (std::size_t const l : at_max)
         {
             if (l < lane_clock_rmse_.size())
