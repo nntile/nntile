@@ -35,6 +35,7 @@
 #include "plan_executor.hh"
 #include "plan_trace.hh"
 #include "task.hh"
+#include "clock.hh"
 #include "timing.hh"
 
 #include <atomic>
@@ -153,8 +154,7 @@ void warn_retired_knobs();
 
 inline double now_us()
 {
-    return std::chrono::duration<double, std::micro>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
+    return steady_microsec();
 }
 
 // ---- the in-codelet TLS  ----

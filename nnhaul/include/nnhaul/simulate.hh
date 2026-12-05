@@ -64,7 +64,8 @@ struct PlanSim
 {
     std::uint64_t plan_seq = 0;          //!< The plan's run-scoped seq.
     double local_makespan = 0.0; //!< Its own maximum end.
-    double local_makespan_rmse = 0.0; //!< Variation of that end.
+    double local_makespan_rmse = 0.0; //!< Quadrature sum of this plan's
+                                      //!< modeled per-op duration rmse.
     std::size_t record_count = 0;        //!< Timed records it added.
 };
 
@@ -77,7 +78,8 @@ struct SimulationResult
 {
     bool has_plans = false;            //!< True once any plan was simulated.
     double run_makespan = 0.0; //!< Max over ALL lane clocks.
-    double run_makespan_rmse = 0.0; //!< Variation of that makespan.
+    double run_makespan_rmse = 0.0; //!< Quadrature sum of the modeled
+                                     //!< per-op rmse over the run.
     /*! The last USER batch simulated; 0 when only boundary/retirement
      * plans ran (has_plans can still be true then). */
     std::uint64_t last_batch = 0;

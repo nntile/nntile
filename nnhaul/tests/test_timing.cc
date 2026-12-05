@@ -633,7 +633,7 @@ void test_rmse_same_lane_tie_not_double_counted()
     TimingPass pass(inv, model);
     PlanTiming const t = pass.run_plan(p, {{}, {}});
     // The second op's end already carries both independent samples;
-    // the local max must not add the first op's term again. The trace
+    // the quadrature sum counts each op's own modeled rmse once. The trace
     // record carries the op's own duration rmse.
     double const both = std::hypot(2.0, 2.0);
     CHECK(t.records[1].rmse == 2.0);
@@ -724,7 +724,7 @@ void test_derived_lane_rmse_reversed_order()
     CHECK(std::abs(pass.run_makespan_rmse() - 16.0) < 1e-9);
 }
 
-void test_derived_lane_provenance_across_plans()
+void test_cross_plan_rmse_accumulation()
 {
     NodeInventory const inv = make_ii7_inventory();
     DurationModel model = make_ii7_model();
@@ -743,7 +743,7 @@ void test_derived_lane_provenance_across_plans()
     (void) pass.run_plan(p1, {{}, {make_op_ref(1, 0)}});
 
     // A later zero-duration pass-through on the derived lane must keep
-    // its provenance instead of being counted against the source lane.
+    // the run accumulator retains the first plan's uncertainty.
     Plan p2;
     p2.plan_seq = 2;
     p2.queue.push_back(make_tile_op(
@@ -960,7 +960,7 @@ int main()
     test_rmse_cross_lane_tie_combines();
     test_copy_uses_occupied_span_over_rate();
     test_derived_lane_rmse_reversed_order();
-    test_derived_lane_provenance_across_plans();
+    test_cross_plan_rmse_accumulation();
     test_derived_chain_contributes_once();
     test_zero_mean_nonzero_rmse_is_independent();
     test_multi_source_combination_counts_once();

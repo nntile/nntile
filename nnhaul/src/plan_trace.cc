@@ -33,7 +33,7 @@
 
 #include <algorithm>
 #include <cerrno>
-#include <cmath>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -143,18 +143,26 @@ void append_u64(std::string &out, std::uint64_t v)
 void append_double(std::string &out, double v)
 {
     char buf[64];
-    std::snprintf(buf, sizeof buf, "%.17g", v);
-    out += buf;
+    auto const r = std::to_chars(buf, buf + sizeof buf, v);
+    if (r.ec == std::errc())
+    {
+        out.append(buf, r.ptr);
+    }
 }
 
 
 // All trace times are microseconds, so the render is the value itself
-// with millisecond-free fixed precision.
+// with millisecond-free fixed precision. to_chars is locale-independent
+// (the dump must stay valid JSON under any LC_NUMERIC).
 void append_dur(std::string &out, double dur)
 {
     char buf[64];
-    std::snprintf(buf, sizeof buf, "%.3f", dur);
-    out += buf;
+    auto const r = std::to_chars(buf, buf + sizeof buf, dur,
+        std::chars_format::fixed, 3);
+    if (r.ec == std::errc())
+    {
+        out.append(buf, r.ptr);
+    }
 }
 
 } // namespace

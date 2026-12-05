@@ -22,6 +22,7 @@
 
 // SPDX-License-Identifier: MIT
 
+#include "clock.hh"
 #include "host_worker.hh"
 
 #include <nnhaul/profile.hh>
@@ -39,8 +40,7 @@ namespace
 // steady MICROSECONDS, local to this vendor-free file.
 double now_us_local()
 {
-    return std::chrono::duration<double, std::micro>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
+    return nnhaul::steady_microsec();
 }
 
 // C++17 has no atomic<double>::fetch_add; the meters are relaxed
@@ -703,9 +703,7 @@ void HostWorkerLane::serve_()
             // orders it before the pair read; mu_ guards against a
             // successor plan's concurrent lease/release.
             double const stamp_us =
-                std::chrono::duration<double, std::micro>(
-                    std::chrono::steady_clock::now()
-                        .time_since_epoch()).count();
+                steady_microsec();
             std::lock_guard<std::mutex> lock(mu_);
             stamp_values_[static_cast<std::size_t>(it.event)] = stamp_us;
             break;
@@ -735,8 +733,7 @@ namespace
 {
 double bridge_now_us()
 {
-    return std::chrono::duration<double, std::micro>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
+    return nnhaul::steady_microsec();
 }
 }
 
@@ -1156,6 +1153,7 @@ void DeferralBridge::serve_(LaneId lane, LaneState *st)
         add_relaxed(waiter_parked_, parked);
         waiter_steps_.fetch_add(1, std::memory_order_relaxed);
 
+        bool publish_fault = false;
         {
             std::lock_guard<std::mutex> lock(st->mu);
             st->executing = false;
@@ -1164,24 +1162,26 @@ void DeferralBridge::serve_(LaneId lane, LaneState *st)
                 st->faulted = true;
                 st->fault_tag = step.tag;
                 st->fault_text = fault_text;
-                // Publish to the bridge: a cross-lane RecordWait parked
-                // on this lane's mint must wake, like drain_lane's fault.
-                {
-                    std::lock_guard<std::mutex> bridge_lock(mu_);
-                    if (!any_faulted_)
-                    {
-                        any_faulted_ = true;
-                        fault_tag_ = step.tag;
-                        fault_text_ = fault_text;
-                    }
-                    cv_recorded_.notify_all();
-                }
+                publish_fault = true;
             }
             if (!surfaced)
             {
                 st->steps.pop_front();
             }
             st->cv_done.notify_all();
+        }
+        if (publish_fault)
+        {
+            // Outside st->mu: the bridge mu_ -> lane mu_ order is the
+            // engine's (lane_trailing/idle), never invert it here.
+            std::lock_guard<std::mutex> bridge_lock(mu_);
+            if (!any_faulted_)
+            {
+                any_faulted_ = true;
+                fault_tag_ = step.tag;
+                fault_text_ = fault_text;
+            }
+            cv_recorded_.notify_all();
         }
         if (surfaced)
         {

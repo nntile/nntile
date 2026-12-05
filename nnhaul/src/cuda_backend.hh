@@ -274,14 +274,6 @@ class CudaLaneOps
     // past the fault inside this stream's order.
     void barrier();
 
-    // The DEVICE-lane-waits-host-mint mechanism, an implemented but
-    // unused alternative: a cudaLaunchHostFunc on this lane's stream
-    // blocking on the host worker's mint flag. NOT the default —
-    // empirically it wedges the driver under pipelined submission on
-    // this stack (the DeferralBridge's comment carries the finding) —
-    // kept as an option. HAZARD: if the host lane faults so the mint
-    // never fires, this lane's barrier waits forever.
-
 
     cudaStream_t stream() const { return stream_; }
     int ordinal() const { return ordinal_; }
@@ -446,9 +438,6 @@ class CudaExecLane final : public ExecLane
         ops_.profile_stream_boundary();
     }
     void barrier() override { ops_.barrier(); }
-
-    // The device-waits-host-mint gate (CudaLaneOps's
-    // mechanism, this lane's stream).
 
 
     // The SOFT-CEILING precedence for this device's arena growth, in

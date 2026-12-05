@@ -42,11 +42,11 @@
 
 // SPDX-License-Identifier: MIT
 
+#include "clock.hh"
 #include "plan_executor.hh"
 
 #include <nnhaul/profile.hh>
 
-#include <deque>
 
 namespace
 {
@@ -54,8 +54,7 @@ namespace
 // steady microseconds, local to this file.
 double now_us_local()
 {
-    return std::chrono::duration<double, std::micro>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
+    return nnhaul::steady_microsec();
 }
 // the boundary knob, read once per process (the cached-helper
 // pattern: value-parsed through env_flag_enabled, so `=0` disables).

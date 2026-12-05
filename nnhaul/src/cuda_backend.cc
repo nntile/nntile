@@ -5,7 +5,7 @@
  * CUDA backend's acts: the event provision's lease discipline, the
  * shared stream tail's ordering operations, the arena lane's addresses and
  * registration table, the two transfer channels' span-exact copies,
- * the host-mint gate, and the init-time selection, probe, and enable.
+ * and the init-time selection, probe, and enable.
  *
  * @file src/cuda_backend.cc
  * The acts behind src/cuda_backend.hh: cudaEventRecord /
@@ -57,11 +57,19 @@ class CudaDeviceGuard
   public:
     explicit CudaDeviceGuard(int ordinal)
     {
-        if (cudaGetDevice(&previous_) == cudaSuccess &&
-            cudaSetDevice(ordinal) == cudaSuccess)
+        cudaError_t err = cudaGetDevice(&previous_);
+        if (err == cudaSuccess)
         {
-            active_ = true;
+            err = cudaSetDevice(ordinal);
         }
+        if (err != cudaSuccess)
+        {
+            throw std::runtime_error(
+                "cuda backend: cannot bind device " +
+                std::to_string(ordinal) + ": " +
+                cudaGetErrorString(err));
+        }
+        active_ = true;
     }
     ~CudaDeviceGuard()
     {

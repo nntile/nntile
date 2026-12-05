@@ -966,7 +966,11 @@ Stats stats()
     if (R->simulated_mode)
     {
         s.simulated = true;
-        s.cpu_cap_bytes = inv.pool_limit(inv.host_id()) * chunk_class_bytes();
+        std::size_t const host_limit = inv.pool_limit(inv.host_id());
+        s.cpu_cap_bytes =
+            (host_limit != 0 ? host_limit
+                : inv.pool_cardinality(inv.host_id())) *
+            chunk_class_bytes();
         // The predicted exit's bindings per node (the virtual residency
         // fact; no applied table exists).
         std::vector<std::size_t> bound(inv.node_count(), 0);
