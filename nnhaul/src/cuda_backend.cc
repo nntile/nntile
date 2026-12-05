@@ -24,6 +24,7 @@
 
 // SPDX-License-Identifier: MIT
 
+#include "clock.hh"
 #include "cuda_backend.hh"
 
 #include <nnhaul/profile.hh>
@@ -610,9 +611,7 @@ class CudaProfilePump
             // host clock at the moment the consumer observes it gives
             // the approximate completion time; the delta from the
             // previous completion is the op's duration.
-            double const now = std::chrono::duration<double, std::micro>(
-                std::chrono::steady_clock::now().time_since_epoch())
-                .count();
+            double const now = steady_microsec();
             double const microsec = last_completion != 0.0
                 ? now - last_completion : 0.0;
             if (meta.key != nullptr && microsec != 0.0)
@@ -946,9 +945,7 @@ void CudaLaneOps::stamp(EventHandle h)
             "): stamp record of stamp " + std::to_string(h) +
             " outside the leased provision — refused at submission");
     }
-    stamp_values_[at] =
-        std::chrono::duration<double, std::micro>(
-            std::chrono::steady_clock::now().time_since_epoch()).count();
+    stamp_values_[at] = steady_microsec();
 }
 
 StampFact CudaLaneOps::stamp_read(EventHandle before, EventHandle after)

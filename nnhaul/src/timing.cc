@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <stdexcept>
 #include <cmath>
+#include <charconv>
 #include <cstdio>
 #include <limits>
 #include <string>
@@ -400,15 +401,15 @@ std::string TimingPass::render_swimlanes(LaneFrame frame) const
 std::string format_microsec(double v)
 {
     char buf[64];
-    if (v == std::floor(v))
+    auto const r = v == std::floor(v)
+        ? std::to_chars(buf, buf + sizeof buf, v)
+        : std::to_chars(buf, buf + sizeof buf, v,
+            std::chars_format::fixed, 3);
+    if (r.ec != std::errc())
     {
-        std::snprintf(buf, sizeof buf, "%.0f", v);
+        return "0";
     }
-    else
-    {
-        std::snprintf(buf, sizeof buf, "%.3f", v);
-    }
-    return buf;
+    return std::string(buf, r.ptr);
 }
 
 // Ties on a double clock are classified with a small relative tolerance:

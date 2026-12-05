@@ -754,8 +754,10 @@ DeferralBridge::DeferralBridge(HostWorkerLane &host) : host_(&host)
     // Fix: the predicate reads faulted() via a cached atomic the hook
     // publishes — see host_faulted_ below.
     host.set_fault_notifier([this]() {
-        std::lock_guard<std::mutex> lock(mu_);
-        host_faulted_ = true;
+        // No bridge mu_ here: the notifier runs under the lane mutex,
+        // and the engine takes bridge mu_ before lane mu_. The atomic
+        // store plus notify preserves the lock order.
+        host_faulted_.store(true, std::memory_order_release);
         cv_recorded_.notify_all();
     });
 }
@@ -1094,7 +1096,7 @@ void DeferralBridge::serve_(LaneId lane, LaneState *st)
                 cv_recorded_.wait(lock, [this, &step] {
                     return stop_flag_.load(std::memory_order_acquire) ||
                         recorded_.count(step.mint) != 0 || any_faulted_ ||
-                        host_faulted_;
+                        host_faulted_.load(std::memory_order_acquire);
                 });
                 if (recorded_.count(step.mint) == 0)
                 {
@@ -1110,7 +1112,7 @@ void DeferralBridge::serve_(LaneId lane, LaneState *st)
                     // the host worker — its fault means the record
                     // never lands. faulted() is a join-time census
                     // fact, never an event query.
-                    fault_text = host_faulted_
+                    fault_text = host_faulted_.load(std::memory_order_acquire)
                         ? "a recorded-wait released by a HOST-lane "
                           "fault (the awaited mint's record twin never "
                           "fired)"

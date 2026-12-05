@@ -30,6 +30,7 @@
 
 // SPDX-License-Identifier: MIT
 
+#include "../src/clock.hh"
 #include "../src/plan_trace.hh"
 
 // check.hh's shared macro pulls the OLD public header (nnhaul/nnhaul.hh)
@@ -157,11 +158,9 @@ Plan make_nine_lane_plan(std::uint64_t seq)
 StampFact stamp_fact(std::chrono::microseconds work)
 {
     StampFact fact;
-    fact.start = std::chrono::duration<double, std::micro>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
+    fact.start = nnhaul::steady_microsec();
     std::this_thread::sleep_for(work);
-    fact.end = std::chrono::duration<double, std::micro>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
+    fact.end = nnhaul::steady_microsec();
     return fact;
 }
 

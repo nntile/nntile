@@ -601,7 +601,7 @@ class DeferralBridge final
     std::vector<LaneState *> lane_by_id_;
     bool stop_ = false;            // guarded by mu_
     bool any_faulted_ = false;     // guarded by mu_
-    bool host_faulted_ = false;    // guarded by mu_; the lane's
+    std::atomic<bool> host_faulted_{false}; // the lane's
                                    // notifier publishes it (the cv
                                    // predicate reads it WITHOUT the
                                    // lane's mu_ — no lock-order cycle)
