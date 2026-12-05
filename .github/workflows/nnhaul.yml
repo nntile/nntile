@@ -88,6 +88,11 @@ jobs:
     name: NNTile 2.0 GPU
     needs: preflight
     if: needs.preflight.outputs.run == 'true'
+    # The cheems group has one GPU. Serialize with the remote-engine GPU
+    # gate (same group) so two main-branch jobs cannot exhaust it.
+    concurrency:
+      group: cheems-gpu
+      cancel-in-progress: false
     runs-on:
       group: cheems
     container:

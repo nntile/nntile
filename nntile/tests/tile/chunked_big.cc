@@ -388,11 +388,11 @@ void run_big_embedding_chunked_graph()
 TEST_CASE("Chunked big-tile graph path (default class)",
     "[graph][tile][chunked]")
 {
-    // Scope the parent memory context: nnhaul sizes the device arena to
-    // 90% of the FREE VRAM, so the re-exec'ed small-class child below
-    // would find no room left and fail on an 11 GiB device if the parent
-    // arena were still alive. The parent run must finish and release its
-    // arena before the child starts.
+    // Scope the parent memory context: the parent arena grows on demand,
+    // so the re-exec'ed small-class child below would find no room left
+    // on an 11 GiB device if the parent arena were still alive. The
+    // parent run must finish and release its arena before the child
+    // starts.
     {
         nntile::test::ContextFixture fixture;
         run_big_tile_chunked_graph();

@@ -81,6 +81,11 @@ jobs:
   gpu:
     name: Remote-engine GPU gate
     if: github.event_name != 'pull_request'
+    # The cheems group has one GPU. Serialize with the NNTile 2.0 GPU
+    # gate (same group) so two main-branch jobs cannot exhaust it.
+    concurrency:
+      group: cheems-gpu
+      cancel-in-progress: false
     runs-on:
       group: cheems
     container:

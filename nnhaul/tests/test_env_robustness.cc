@@ -55,8 +55,8 @@ int main()
     CHECK(nnhaul::env_parse_long("-5", parsed) && parsed == -5);
 
     // NNHAUL_LIMIT_CUDA_MEM (read per call): sane value, then the
-    // rejections. A wrapped cap of 0 used to silently select the
-    // 90%-of-free default.
+    // rejections. A wrapped cap of 0 is rejected, not silently treated
+    // as unlimited.
     set_env("NNHAUL_LIMIT_CUDA_MEM", "5120");
     CHECK(nnhaul::limit_cuda_mem_bytes() == (std::size_t{5120} << 20));
 
