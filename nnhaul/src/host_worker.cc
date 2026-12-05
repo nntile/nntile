@@ -228,6 +228,7 @@ void HostWorkerLane::push_(Item const &it)
 void HostWorkerLane::require_event_(
     EventHandle e, char const *act) const
 {
+    std::lock_guard<std::mutex> lock(mu_);
     if (static_cast<std::size_t>(e) >= provision_)
     {
         // A submission error the lane refuses (the first detection
@@ -352,7 +353,7 @@ EventHandle HostWorkerLane::stamp_acquire()
         constexpr std::size_t kBatch = 256;
         std::size_t const base = stamp_values_.size();
         stamp_values_.resize(base + kBatch, 0);
-        stamp_leased_.resize(base + kBatch, true);
+        stamp_leased_.resize(base + kBatch, false);
         for (std::size_t i = 0; i < kBatch; ++i)
         {
             stamp_free_.push_back(static_cast<EventHandle>(base + i));

@@ -220,9 +220,6 @@ class PlanTrace
     // the accumulation empty. Re-arming re-arms (state kept).
     void arm(std::string path);
 
-    //! Arm measurement only: stamps and measured records are collected,
-    //! but dump() writes no file (the cost-profile feed).
-
     // Disarm: tracing off, everything recorded so far dropped. The
     // engine's act after the run's final dump — the queue-close
     // barriers have retired every recorded position by then, so no
@@ -271,12 +268,6 @@ class PlanTrace
     // The measured trace so far: the composed records of every
     // harvested plan, in (plan_seq, position) order — run order.
     std::vector<MeasuredTraceRecord> const &measured_records() const;
-
-    //! Drop the first n measured records (profile-only accumulation).
-
-    //! Erase every harvested plan block (profile-only accumulation: the
-    //! registry is dead once its records are composed, so a long run must
-    //! not keep one block per plan). Blocks not yet harvested stay put.
 
     // The structured swimlane record over the frame.
     MeasuredSwimlanes swimlanes(LaneFrame frame) const;

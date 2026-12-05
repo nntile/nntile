@@ -161,12 +161,7 @@ TimingPass::TimingPass(NodeInventory const &inv, DurationModel const &model,
     // union empty. The lane set is inventory truth, static for the run.
     lane_clock_.assign(inv.lane_count(), 0);
     lane_clock_rmse_.assign(inv.lane_count(), 0.0);
-    lane_source_.resize(inv.lane_count());
-    lane_supersedes_.resize(inv.lane_count());
-    for (std::size_t l = 0; l < lane_source_.size(); ++l)
-    {
-        lane_source_[l] = static_cast<LaneId>(l);
-    }
+    lane_parts_.resize(inv.lane_count());
     touched_.assign(inv.lane_count(), false);
 }
 
@@ -194,77 +189,22 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
     PlanTiming out;
     bool plan_infinite_rmse = false;
     bool have_local_max = false;
-    // The uncertainty of each lane's contribution at the current local
-    // max. A later tie on the same lane replaces (never adds) that
-    // lane's term.
-    std::unordered_map<LaneId, double> local_max_terms;
-    std::unordered_map<LaneId, std::vector<LaneId>> local_max_folded;
-    auto add_local_term = [&](LaneId key, double value,
-        std::vector<LaneId> const &folded) {
-        if (key == kNoLane)
+    // Independent uncertainty contributions at the current local max,
+    // keyed by the unique source op. Shared upstream sources merge once.
+    std::unordered_map<std::uint64_t, double> local_max_parts;
+    auto parts_rmse = [](auto const &parts) {
+        double v = 0.0;
+        for (auto const &kv : parts)
         {
-            return;
+            v = std::hypot(v, kv.second);
         }
-        auto const existing = local_max_terms.find(key);
-        if (existing != local_max_terms.end())
+        return v;
+    };
+    auto merge_parts = [](auto &dst, auto const &src) {
+        for (auto const &kv : src)
         {
-            // The same lane's later end already includes the earlier
-            // one: replace, never add. It may also fold other terms.
-            local_max_terms[key] = value;
-            local_max_folded[key] = folded;
-            for (auto it = local_max_folded.begin();
-                 it != local_max_folded.end();)
-            {
-                if (it->first != key &&
-                    std::find(folded.begin(), folded.end(), it->first) !=
-                        folded.end())
-                {
-                    local_max_terms.erase(it->first);
-                    it = local_max_folded.erase(it);
-                }
-                else
-                {
-                    ++it;
-                }
-            }
-            double combined = 0.0;
-            for (auto const &kv : local_max_terms)
-            {
-                combined = std::hypot(combined, kv.second);
-            }
-            out.local_makespan_rmse = combined;
-            return;
+            dst[kv.first] = kv.second;
         }
-        for (auto const &kv : local_max_folded)
-        {
-            if (std::find(kv.second.begin(), kv.second.end(), key) !=
-                kv.second.end())
-            {
-                return; // already represented by a folded term
-            }
-        }
-        for (auto it = local_max_folded.begin();
-             it != local_max_folded.end();)
-        {
-            if (std::find(folded.begin(), folded.end(), it->first) !=
-                folded.end())
-            {
-                local_max_terms.erase(it->first);
-                it = local_max_folded.erase(it);
-            }
-            else
-            {
-                ++it;
-            }
-        }
-        local_max_terms[key] = value;
-        local_max_folded[key] = folded;
-        double combined = 0.0;
-        for (auto const &kv : local_max_terms)
-        {
-            combined = std::hypot(combined, kv.second);
-        }
-        out.local_makespan_rmse = combined;
     };
     for (std::size_t p = 0; p < plan.queue.size(); ++p)
     {
@@ -274,10 +214,6 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         {
             if (op.kind == PlanOpKind::Copy)
             {
-                // The checker's row, caught at check time in the
-                // engine (simulate IS check plus this pass); skipping a
-                // COPY here would hide it - loud, the belt behind the
-                // check.
                 throw std::runtime_error("copy-no-channel: COPY at " +
                     where(plan.plan_seq, p) + " over (node " +
                     std::to_string(op.u.copy.src.node) + ", chunk " +
@@ -286,8 +222,6 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
                     std::to_string(op.u.copy.dst.chunk) +
                     ") - the inventory carries no such channel");
             }
-            // LINK/UNLINK: no lane, no server, no times, never owed,
-            // never minted - not in the trace.
             continue;
         }
 
@@ -297,34 +231,9 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         double const d_rmse =
             modeled_duration_rmse(op, l, *model_, d);
 
-        // The start rule: the maximum of the own lane clock and every
-        // folded owed op's simulated end; a missing term is skipped -
-        // the maximum runs over existing terms only. An owed ref with
-        // no registered end is a caller defect (a correct derivation
-        // names only timed ops of the live dependency state), the
-        // registry-miss analog - loud.
+        // The start value is the maximum of the own lane clock and the
+        // folded owed ends (same-lane facts are already in the clock).
         double start = lane_clock_[l];
-        double start_rmse = lane_clock_rmse_[l];
-        double const own_rmse = lane_clock_rmse_[l];
-        LaneId const own_source = lane_source_[l];
-        std::vector<LaneId> sources;
-        if (own_rmse > 0.0)
-        {
-            if (own_source == kNoLane || own_source == l)
-            {
-                // Carry the lane's already-folded set forward; a fresh
-                // independent lane folds only itself.
-                sources = lane_supersedes_[l];
-                if (sources.empty())
-                {
-                    sources.push_back(l);
-                }
-            }
-            else
-            {
-                sources.push_back(own_source);
-            }
-        }
         if (p < owed_sets.size())
         {
             for (OpRef a : owed_sets[p])
@@ -342,52 +251,51 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
                 auto const lit = owed_end_lane_.find(a);
                 if (lit != owed_end_lane_.end() && lit->second == l)
                 {
-                    // Same-lane dependency: the lane clock already
-                    // contains its end and uncertainty.
                     continue;
                 }
-                LaneId asrc = kNoLane;
-                auto const sit = owed_end_source_.find(a);
-                if (sit != owed_end_source_.end())
-                {
-                    asrc = sit->second;
-                }
-                auto const rit = owed_end_rmse_.find(a);
-                double const armse = rit == owed_end_rmse_.end()
-                    ? 0.0 : rit->second;
                 if (it->second > start &&
                     !almost_equal(it->second, start))
                 {
                     start = it->second;
-                    start_rmse = armse;
-                    sources.clear();
-                    if (asrc != kNoLane)
-                    {
-                        sources.push_back(asrc);
-                    }
-                }
-                else if (almost_equal(it->second, start))
-                {
-                    // Same source is the same correlated event: do not
-                    // add it twice. A different source is independent.
-                    if (asrc == kNoLane ||
-                        std::find(sources.begin(), sources.end(), asrc) ==
-                            sources.end())
-                    {
-                        start_rmse = std::hypot(start_rmse, armse);
-                        if (asrc != kNoLane)
-                        {
-                            sources.push_back(asrc);
-                        }
-                    }
                 }
             }
         }
 
-        // The end rule, then the registry acts: the lane clock advances
-        // and the op's end registers — every timed op registers;
-        // minting is not the simulator's business (the executor prices
-        // the event, the pass prices the arithmetic).
+        // Union every independent contribution represented at that
+        // start: the own lane's when it ties the maximum, and each owed
+        // end's when it ties.
+        std::unordered_map<std::uint64_t, double> parts;
+        if (almost_equal(lane_clock_[l], start))
+        {
+            merge_parts(parts, lane_parts_[l]);
+        }
+        if (p < owed_sets.size())
+        {
+            for (OpRef a : owed_sets[p])
+            {
+                auto const lit = owed_end_lane_.find(a);
+                if (lit != owed_end_lane_.end() && lit->second == l)
+                {
+                    continue;
+                }
+                if (almost_equal(owed_end_.at(a), start))
+                {
+                    merge_parts(parts, owed_parts_.at(a));
+                }
+            }
+        }
+
+        OpRef const ref = make_op_ref(plan.plan_seq, p);
+        if (d_rmse != 0.0)
+        {
+            parts[ref] = d_rmse;
+        }
+        double end_rmse = parts_rmse(parts);
+        if (!std::isfinite(d_rmse) || !std::isfinite(end_rmse))
+        {
+            plan_infinite_rmse = true;
+        }
+
         double const end = start + d;
         if (!std::isfinite(end))
         {
@@ -395,85 +303,31 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
                 "timing pass: simulated clock is not finite at " +
                 where(plan.plan_seq, p));
         }
-        double const end_rmse = std::hypot(start_rmse, d_rmse);
-        if (!std::isfinite(d_rmse) || !std::isfinite(end_rmse))
-        {
-            plan_infinite_rmse = true;
-        }
-        // The ultimate independent source of this end. An op with its
-        // own duration uncertainty is its own source. A zero-duration,
-        // zero-rmse op inherits: one source stays that source, several
-        // independent sources are represented by their own lanes.
-        LaneId source = kNoLane;
-        if (d > 0.0 || d_rmse > 0.0)
-        {
-            source = l;
-        }
-        else if (sources.empty())
-        {
-            source = own_source;
-        }
-        else if (sources.size() == 1)
-        {
-            source = sources.front();
-        }
-        else if (own_rmse > 0.0 &&
-                 (own_source == l || own_source == kNoLane))
-        {
-            // This lane contributes its own independent term and folds
-            // the other tied sources; it can represent the combination.
-            source = l;
-        }
         lane_clock_[l] = end;
         lane_clock_rmse_[l] = end_rmse;
-        lane_source_[l] = source;
-        if (source == l)
-        {
-            if (std::find(sources.begin(), sources.end(), l) ==
-                sources.end())
-            {
-                sources.push_back(l);
-            }
-            lane_supersedes_[l] = sources;
-        }
-        else if (source == kNoLane)
-        {
-            // Keep the combination's folded set for later ops on this
-            // lane.
-            lane_supersedes_[l] = sources;
-        }
-        else
-        {
-            lane_supersedes_[l].assign(1, source);
-        }
-        owed_end_[make_op_ref(plan.plan_seq, p)] = end;
-        owed_end_rmse_[make_op_ref(plan.plan_seq, p)] = end_rmse;
-        owed_end_lane_[make_op_ref(plan.plan_seq, p)] = l;
-        owed_end_source_[make_op_ref(plan.plan_seq, p)] = source;
+        lane_parts_[l] = parts;
+        owed_end_[ref] = end;
+        owed_end_rmse_[ref] = end_rmse;
+        owed_end_lane_[ref] = l;
+        owed_parts_[ref] = parts;
         touched_[l] = true;
 
         SimTraceRecord const rec{p, op.kind, l, start, end, d_rmse};
         trace_.push_back(rec);
         out.records.push_back(rec);
-        LaneId term_key = (source == kNoLane || source == l)
-            ? l : source;
-        std::vector<LaneId> const term_folded = term_key == l
-            ? lane_supersedes_[l] : std::vector<LaneId>{source};
         if (!have_local_max ||
             (end > out.local_makespan &&
              !almost_equal(end, out.local_makespan)))
         {
-            out.local_makespan = end; // the LOCAL makespan: the max
-                                         // over this plan's OWN ops
+            out.local_makespan = end;
+            local_max_parts = parts;
             out.local_makespan_rmse = end_rmse;
-            local_max_terms.clear();
-            local_max_folded.clear();
-            add_local_term(term_key, end_rmse, term_folded);
             have_local_max = true;
         }
         else if (almost_equal(end, out.local_makespan))
         {
-            add_local_term(term_key, end_rmse, term_folded);
+            merge_parts(local_max_parts, parts);
+            out.local_makespan_rmse = parts_rmse(local_max_parts);
         }
     }
 
@@ -507,7 +361,7 @@ void TimingPass::retire(std::vector<OpRef> const &live_refs)
         owed_end_.clear();
         owed_end_rmse_.clear();
         owed_end_lane_.clear();
-        owed_end_source_.clear();
+        owed_parts_.clear();
         return;
     }
     std::unordered_set<OpRef> live(live_refs.begin(), live_refs.end());
@@ -517,7 +371,7 @@ void TimingPass::retire(std::vector<OpRef> const &live_refs)
         {
             owed_end_rmse_.erase(it->first);
             owed_end_lane_.erase(it->first);
-            owed_end_source_.erase(it->first);
+            owed_parts_.erase(it->first);
             it = owed_end_.erase(it);
         }
         else
@@ -554,12 +408,6 @@ double TimingPass::run_makespan_rmse() const
     std::vector<std::size_t> at_max;
     for (std::size_t l = 0; l < lane_clock_.size(); ++l)
     {
-        if (lane_source_[l] != static_cast<LaneId>(l))
-        {
-            // An inherited clock mirrors its source lane at the same
-            // clock; counting it would add the source term twice.
-            continue;
-        }
         if (!have ||
             (lane_clock_[l] > best &&
              !almost_equal(lane_clock_[l], best)))
@@ -573,43 +421,18 @@ double TimingPass::run_makespan_rmse() const
             at_max.push_back(l);
         }
     }
-    double rmse = 0.0;
+    std::unordered_map<std::uint64_t, double> parts;
     for (std::size_t const l : at_max)
     {
-        // A lane whose clock already folds another tied lane's source
-        // supersedes that lane; counting both would add it twice.
-        bool superseded = false;
-        for (std::size_t const other : at_max)
+        for (auto const &kv : lane_parts_[l])
         {
-            if (other == l)
-            {
-                continue;
-            }
-            std::vector<LaneId> const &s = lane_supersedes_[other];
-            if (std::find(s.begin(), s.end(), static_cast<LaneId>(l)) !=
-                s.end())
-            {
-                superseded = true;
-                break;
-            }
-        }
-        if (!superseded)
-        {
-            rmse = std::hypot(rmse,
-                l < lane_clock_rmse_.size() ? lane_clock_rmse_[l] : 0.0);
+            parts[kv.first] = kv.second;
         }
     }
-    if (!at_max.empty())
+    double rmse = 0.0;
+    for (auto const &kv : parts)
     {
-        // Never let an idle lane mask a tied lane's (possibly
-        // infinite) uncertainty: fold the maximum term unconditionally.
-        for (std::size_t const l : at_max)
-        {
-            if (l < lane_clock_rmse_.size())
-            {
-                rmse = std::max(rmse, lane_clock_rmse_[l]);
-            }
-        }
+        rmse = std::hypot(rmse, kv.second);
     }
     return rmse;
 }

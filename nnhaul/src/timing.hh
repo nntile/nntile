@@ -181,17 +181,17 @@ class TimingPass
                                        // occupied span, not the class
     std::vector<double> lane_clock_; // run-absolute µs; zero at cold start
     std::vector<double> lane_clock_rmse_;
-    // Ultimate independent source of each lane's clock uncertainty;
-    // kNoLane means a combination already represented by its sources.
-    std::vector<LaneId> lane_source_;
-    // Source lanes already folded into an independent lane's clock.
-    std::vector<std::vector<LaneId>> lane_supersedes_;
+    // Independent uncertainty contributions per lane, keyed by the
+    // unique source op (a duration sample), so shared upstream sources
+    // are never counted twice.
+    std::vector<std::unordered_map<std::uint64_t, double>> lane_parts_;
     std::vector<bool> touched_;             // the monotone union since
                                             // cold start
     std::unordered_map<OpRef, double> owed_end_;
     std::unordered_map<OpRef, double> owed_end_rmse_;
     std::unordered_map<OpRef, LaneId> owed_end_lane_;
-    std::unordered_map<OpRef, LaneId> owed_end_source_;
+    std::unordered_map<OpRef, std::unordered_map<std::uint64_t, double>>
+        owed_parts_;
     std::vector<SimTraceRecord> trace_;
     std::uint64_t last_plan_seq_ = 0;
     bool have_plan_ = false;

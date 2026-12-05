@@ -299,26 +299,6 @@ double DurationModel::d(TaskId t, NodeId n) const
     return it->second;
 }
 
-double DurationModel::copy(LaneId chan) const
-{
-    if (!carries_channel(chan))
-    {
-        return 0.0; // unmodeled: expected mean 0, infinite rmse
-    }
-    double const rate = channel_bytes_per_us[static_cast<std::size_t>(chan)];
-    if (!(rate > 0.0) || !std::isfinite(rate))
-    {
-        throw std::runtime_error("duration-model-invalid: channel rate");
-    }
-    double const duration =
-        static_cast<double>(chunk_class_bytes()) / rate;
-    if (!std::isfinite(duration))
-    {
-        throw std::runtime_error(
-            "simulate duration is not finite");
-    }
-    return duration;
-}
 
 // ---- the lane mapping  ----
 

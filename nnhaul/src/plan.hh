@@ -333,8 +333,6 @@ struct DurationModel
     bool carries_channel(LaneId chan) const;
 
     double d(TaskId t, NodeId n) const; // miss -> mean 0 (rmse infinite)
-    double copy(LaneId chan) const;     // chunk_class_bytes() /
-                                                  // R(A,B)
 };
 
 // ---- the lane mapping  ----

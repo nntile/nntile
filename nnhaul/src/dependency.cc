@@ -378,7 +378,7 @@ void Derivation::owed_into(PlanOp const &op, LaneId l,
     }
 }
 
-PlanDerivation Derivation::run(Plan const &plan, bool lane_segments)
+PlanDerivation Derivation::run(Plan const &plan)
 {
     // Plans derive in run-queue order, each pass after the
     // predecessor's LAST op is enqueued. A plan_seq out of order would
@@ -429,8 +429,6 @@ PlanDerivation Derivation::run(Plan const &plan, bool lane_segments)
     // exactly as they are to a COPY run (they submit nothing, enter no
     // fact, are owed and mint nothing). A laneless position is its own
     // tail (the value is never read — a laneless op enters no fact).
-    // `lane_segments == false` forces the singleton identity:
-    // tail[p] == p, no member's row is touched.
     //
     // REJECTED FORM (the first candidate): folding the members' rows to
     // ONE head wait of the producer TAIL event cut the host walk but
@@ -447,7 +445,7 @@ PlanDerivation Derivation::run(Plan const &plan, bool lane_segments)
         std::size_t cur_tail = 0;
         for (std::size_t p = plan.queue.size(); p-- > 0;)
         {
-            if (!lane_segments || lane_row[p] == kNoLane)
+            if (lane_row[p] == kNoLane)
             {
                 tail[p] = static_cast<std::uint32_t>(p);
                 continue;

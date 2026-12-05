@@ -76,7 +76,7 @@ it). Intervals are `X` (complete) events — exactly one per
 instrumented op. `pid` is always 1; `tid` is lane + 1; `ts` is
 fractional microseconds relative to the first stamp (so the emitted
 minimum is exactly 0); `dur` is fractional microseconds
-written with three decimals, no rounding (`3.257`, not `3`).
+written with three decimals, rounded to that precision (`3.257`).
 
 Two kinds of `M` metadata events open the array: one `process_name`
 (`nnhaul`) and one `thread_name` per lane of the inventory, in lane

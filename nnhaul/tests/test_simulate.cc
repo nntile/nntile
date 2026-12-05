@@ -609,8 +609,7 @@ void test_profile_collects_execution()
         return;
     }
     nnhaul::Profile::global().clear();
-    // An explicit temp path: a bare "1" would mean "enabled, default
-    // path" and rewrite the developer's $HOME/.nnhaul at shutdown.
+    // An explicit temp path so the test never touches $HOME/.nnhaul.
     char const *path = "/tmp/nnhaul-profile-collect.txt";
     std::remove(path);
     setenv("NNHAUL_PROFILE_PATH", path, 1);

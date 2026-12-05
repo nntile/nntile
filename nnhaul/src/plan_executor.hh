@@ -731,9 +731,6 @@ class PlanExecutor
     //! Profiling: COPY fusion is disabled so every transfer owns its
     //! stream position; no per-op barrier is used.
     bool profile_mode_ = false;
-    //! Profiling with no trace: the per-stream cost pump records events
-    //! after each op; with a trace, the trace-stamp path is used instead.
-    bool event_timing_ = false;
     std::function<std::string const *(TaskId)> profile_key_resolver_;
     std::vector<std::string> profile_lane_names_;
     EventRegistry registry_;

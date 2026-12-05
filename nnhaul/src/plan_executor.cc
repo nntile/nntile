@@ -1613,7 +1613,7 @@ std::size_t PlanExecutor::issue(Plan const &plan)
     // removes owed refs provably covered by an earlier member's kept
     // wait (dependency.hh's note) — the runtime wait elision made
     // structural, the enqueued wait set bit-identical.
-    slot.deriv = derivation_.run(plan, true);
+    slot.deriv = derivation_.run(plan);
     // Snapshot the live refs now: a pipelined successor may advance the
     // executor's state before this plan joins.
     slot.deriv.live_refs.clear();

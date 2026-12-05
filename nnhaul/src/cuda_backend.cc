@@ -401,6 +401,15 @@ class CudaProfilePump
     CudaProfilePump(int ordinal, cudaStream_t stream):
         ordinal_(ordinal), stream_(stream)
     {
+        int prev = -1;
+        (void) cudaGetDevice(&prev);
+        cudaError_t dev_err = cudaSetDevice(ordinal_);
+        if (dev_err != cudaSuccess)
+        {
+            throw std::runtime_error(
+                "cuda profile pump (device " + std::to_string(ordinal_) +
+                "): cudaSetDevice failed: " + cudaGetErrorString(dev_err));
+        }
         constexpr std::size_t kCap = 4096;
         slots_.resize(kCap);
         free_.reserve(kCap);
@@ -414,6 +423,7 @@ class CudaProfilePump
                 {
                     (void) cudaEventDestroy(slots_[j].event);
                 }
+                (void) cudaSetDevice(prev);
                 throw std::runtime_error(
                     "cuda profile pump (device " +
                     std::to_string(ordinal_) +
@@ -422,6 +432,7 @@ class CudaProfilePump
             }
             free_.push_back(i);
         }
+        (void) cudaSetDevice(prev);
         // Reverse so acquisition walks memory forward (diagnostics only).
         std::reverse(free_.begin(), free_.end());
         try
@@ -532,7 +543,13 @@ class CudaProfilePump
         s.node = node;
         s.bytes = bytes;
         s.channel = channel;
+        // The caller may be the engine thread or a bridge waiter; make
+        // the lane's device current for the record.
+        int prev = -1;
+        (void) cudaGetDevice(&prev);
+        (void) cudaSetDevice(ordinal_);
         cudaError_t const err = cudaEventRecord(s.event, stream_);
+        (void) cudaSetDevice(prev);
         if (err != cudaSuccess)
         {
             free_.push_back(idx);
@@ -901,7 +918,7 @@ EventHandle CudaLaneOps::stamp_acquire()
         try
         {
             stamp_values_.resize(base + kBatch, 0);
-            stamp_leased_.resize(base + kBatch, true);
+            stamp_leased_.resize(base + kBatch, false);
         }
         catch (std::bad_alloc const &)
         {

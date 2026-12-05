@@ -241,7 +241,8 @@ class HostWorkerLane final : public ExecLane
     // atomic to the CUDA backend: a DEVICE lane waiting a
     // host mint blocks on it — the cudaLaunchHostFunc gate (a blocked
     // driver thread per gate; deferred enqueue is the other named
-    // cost) — backend mechanism, never an engine query.
+    // cost) — backend mechanism, never an engine query. The returned
+    // pointer is valid until the next extend_provision().
     std::atomic<std::uint32_t> *flag(EventHandle e);
 
     // The producer side of the seam: a lane's notify hook (the

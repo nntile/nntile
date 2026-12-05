@@ -142,7 +142,7 @@ bool profile_enabled();
 //! $HOME/.nnhaul by default; NNHAUL_PROFILE_PATH=<path> overrides it.
 //! Empty when HOME is unset and no explicit path is given.
 std::string profile_path();
-//! True when NNHAUL_PROFILE_PATH names an explicit file (not 0/1/default).
+//! True when NNHAUL_PROFILE_PATH names an explicit file (not 0/default).
 bool profile_path_is_explicit();
 //! Load NNHAUL_PROFILE_PATH once, before the first PlanSimulator use, unless
 //! the user already edited/loaded/cleared the Profile.

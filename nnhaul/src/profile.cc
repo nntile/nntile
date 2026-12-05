@@ -49,23 +49,36 @@ void check_key(std::string const &key)
 void observe(double &sum, double &hypot, std::int64_t &n,
     double &mean, double &rmse, double value)
 {
-    sum += value;
-    hypot = std::hypot(hypot, value);
-    ++n;
-    mean = sum / static_cast<double>(n);
-    long double const h = static_cast<long double>(hypot);
-    long double const m = static_cast<long double>(mean);
+    if (!std::isfinite(value))
+    {
+        throw Error("profile: sample is not finite");
+    }
+    if (n == std::numeric_limits<std::int64_t>::max())
+    {
+        throw Error("profile: evaluation count overflow");
+    }
+    double const s = sum + value;
+    double const h = std::hypot(hypot, value);
+    double const n2 = static_cast<double>(n + 1);
+    double const m = s / n2;
+    if (!std::isfinite(s) || !std::isfinite(h) ||
+        !std::isfinite(m))
+    {
+        throw Error("profile: statistic overflow");
+    }
+    long double const hv = static_cast<long double>(h);
+    long double const mv = static_cast<long double>(m);
     long double const variance =
-        h * h / static_cast<long double>(n) - m * m;
-    if (!std::isfinite(static_cast<double>(variance)))
-    {
-        rmse = std::numeric_limits<double>::infinity();
-    }
-    else
-    {
-        rmse = std::sqrt(static_cast<double>(
-            variance > 0.0L ? variance : 0.0L));
-    }
+        hv * hv / static_cast<long double>(n2) - mv * mv;
+    double const r = std::isfinite(static_cast<double>(variance))
+        ? std::sqrt(static_cast<double>(
+            variance > 0.0L ? variance : 0.0L))
+        : std::numeric_limits<double>::infinity();
+    sum = s;
+    hypot = h;
+    ++n;
+    mean = m;
+    rmse = r;
 }
 } // namespace
 

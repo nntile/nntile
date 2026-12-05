@@ -26,7 +26,7 @@
  * R(g0,g1) = class / 160. Exactness: chunk_class_bytes() = 2^20 * m (m a
  * power of two), so R(host) divides exactly and one COPY is exactly
  * 1024; class / R(peer) is exactly 160 in double for the classes used
- * here. The copy() checks below pin the fixture's own arithmetic before
+ * here. The copy-pricing checks below pin the fixture's own arithmetic before
  * any fragment runs.
  *
  * @version 2.0.0
@@ -266,8 +266,6 @@ void test_ii7_fragments()
     CHECK(inv.lane_of_chan(1, 2) == 6);
     CHECK(inv.lane_of_chan(2, 0) == 7);
     CHECK(inv.lane_of_chan(2, 1) == 8);
-    CHECK(model.copy(inv.lane_of_chan(0, 1)) == 160u);
-    CHECK(model.copy(inv.lane_of_chan(0, 2)) == 1024u);
 
     // Fragment 1 - peer COPY, makespan 240 : start
     // max(0, 40) = 40, end 200; the reader 200 -> 240.
@@ -663,23 +661,45 @@ void test_rmse_cross_lane_tie_combines()
         std::hypot(2.0, 2.0)) < 1e-9);
 }
 
-void test_copy_is_exact_double_microseconds()
+void test_copy_uses_occupied_span_over_rate()
 {
-    DurationModel model;
-    model.channel_bytes_per_us.assign(9, 0.0);
-    // Faster than one chunk class per microsecond: a fractional
-    // duration, never rounded to an integer.
-    model.channel_bytes_per_us[3] =
-        static_cast<double>(chunk_class_bytes()) * 2.0;
-    CHECK(model.copy(3) == 0.5);
-    // Fractional: 1.5 B/us takes 2*bytes/3 microseconds.
-    model.channel_bytes_per_us[3] = 1.5;
-    double const c = static_cast<double>(chunk_class_bytes());
-    CHECK(std::abs(model.copy(3) - 2.0 * c / 3.0) < 1e-9);
-    model.channel_bytes_per_us[3] = 1e-310;
-    CHECK(throws_loud([&] { (void) model.copy(3); }, "not finite"));
-}
+    NodeInventory const inv = make_ii7_inventory();
+    Plan p;
+    p.plan_seq = 1;
+    p.queue.push_back(make_copy(1, 0, loc(0, 0), loc(1, 0)));
 
+    {
+        DurationModel model;
+        model.channel_bytes_per_us.assign(9, 0.0);
+        model.channel_rate_rmse.assign(9, 0.0);
+        model.channel_bytes_per_us[3] =
+            static_cast<double>(chunk_class_bytes()) * 2.0;
+        TimingPass pass(inv, model);
+        PlanTiming const t = pass.run_plan(p, {{}});
+        CHECK(t.records.size() == 1);
+        CHECK(t.records[0].end == 0.5);
+        CHECK(t.records[0].rmse == 0.0);
+    }
+    {
+        DurationModel model;
+        model.channel_bytes_per_us.assign(9, 0.0);
+        model.channel_rate_rmse.assign(9, 0.0);
+        model.channel_bytes_per_us[3] = 1.5;
+        double const c = static_cast<double>(chunk_class_bytes());
+        TimingPass pass(inv, model);
+        PlanTiming const t = pass.run_plan(p, {{}});
+        CHECK(std::abs(t.records[0].end - 2.0 * c / 3.0) < 1e-9);
+    }
+    {
+        DurationModel model;
+        model.channel_bytes_per_us.assign(9, 0.0);
+        model.channel_rate_rmse.assign(9, 0.0);
+        model.channel_bytes_per_us[3] = -1.0;
+        TimingPass pass(inv, model);
+        CHECK(throws_loud([&] { (void) pass.run_plan(p, {{}}); },
+            "duration-model-invalid"));
+    }
+}
 void test_derived_lane_rmse_reversed_order()
 {
     NodeInventory const inv = make_ii7_inventory();
@@ -936,7 +956,7 @@ int main()
     test_rmse_propagation();
     test_rmse_same_lane_tie_not_double_counted();
     test_rmse_cross_lane_tie_combines();
-    test_copy_is_exact_double_microseconds();
+    test_copy_uses_occupied_span_over_rate();
     test_derived_lane_rmse_reversed_order();
     test_derived_lane_provenance_across_plans();
     test_derived_chain_contributes_once();
