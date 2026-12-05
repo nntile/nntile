@@ -70,10 +70,13 @@ void observe(double &sum, double &hypot, std::int64_t &n,
     long double const mv = static_cast<long double>(m);
     long double const variance =
         hv * hv / static_cast<long double>(n2) - mv * mv;
-    double const r = std::isfinite(static_cast<double>(variance))
-        ? std::sqrt(static_cast<double>(
-            variance > 0.0L ? variance : 0.0L))
-        : std::numeric_limits<double>::infinity();
+    long double const root =
+        std::sqrt(variance > 0.0L ? variance : 0.0L);
+    if (!std::isfinite(static_cast<double>(root)))
+    {
+        throw Error("profile: variance overflow");
+    }
+    double const r = static_cast<double>(root);
     sum = s;
     hypot = h;
     ++n;
@@ -182,8 +185,9 @@ void Profile::add_task_sample(std::string const &key, double microsec)
         throw Error("profile: task duration must be finite and non-negative");
     }
     std::lock_guard<std::mutex> lock(mu_);
-    TaskCost &c = tasks_[key];
+    TaskCost c = tasks_[key];
     observe(c.sum_, c.hypot_, c.n_evals_, c.mean_, c.rmse_, microsec);
+    tasks_[key] = c;
     ++generation_;
 }
 
@@ -195,10 +199,15 @@ void Profile::add_channel_sample(std::string const &lane_name,
     {
         return;
     }
+    double const rate = static_cast<double>(bytes) / microsec;
+    if (!std::isfinite(rate))
+    {
+        throw Error("profile: channel rate overflow");
+    }
     std::lock_guard<std::mutex> lock(mu_);
-    ChannelCost &c = channels_[lane_name];
-    observe(c.sum_, c.hypot_, c.n_evals_, c.mean_, c.rmse_,
-        static_cast<double>(bytes) / microsec);
+    ChannelCost c = channels_[lane_name];
+    observe(c.sum_, c.hypot_, c.n_evals_, c.mean_, c.rmse_, rate);
+    channels_[lane_name] = c;
     ++generation_;
 }
 
@@ -428,11 +437,14 @@ void Profile::load_text(std::string const &text)
         }
         double const mean = parse_double(fields[2], "mean", false);
         double const rmse = parse_double(fields[3], "rmse", false);
-        double const sum = mean * static_cast<double>(n);
-        double const ms = mean * mean + rmse * rmse;
-        double const hypot = std::isfinite(ms)
-            ? std::sqrt(ms * static_cast<double>(n))
-            : std::numeric_limits<double>::infinity();
+        long double const ld_mean = static_cast<long double>(mean);
+        long double const ld_rmse = static_cast<long double>(rmse);
+        long double const ld_n = static_cast<long double>(n);
+        long double const ms = ld_mean * ld_mean + ld_rmse * ld_rmse;
+        long double const ld_sum = ld_mean * ld_n;
+        long double const ld_hypot = std::sqrt(ms * ld_n);
+        double const sum = static_cast<double>(ld_sum);
+        double const hypot = static_cast<double>(ld_hypot);
         if (!std::isfinite(sum) || !std::isfinite(hypot))
         {
             throw Error("profile: line " + std::to_string(lineno) +

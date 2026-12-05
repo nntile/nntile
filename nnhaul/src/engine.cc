@@ -3433,8 +3433,8 @@ namespace
 {
 //! Price a simulated boundary COPY plan (acquire's D2H/H2D transfers)
 //! through the SAME Derivation/TimingPass the engine uses. Only
-//! lane-carrying COPYs are emitted; the host gather/publish kernel is
-//! not priced (documented fidelity boundary).
+//! lane-carrying COPYs are emitted; host publish/gather acts are priced
+//! at mean 0 with zero variance.
 void sim_run_copy_plan(RuntimeState &R, std::vector<PlanOp> ops)
 {
     if (ops.empty())
@@ -3525,6 +3525,7 @@ void sim_run_copy_plan(RuntimeState &R, std::vector<PlanOp> ops)
     R.sim_plans.push_back(PlanSim{plan.plan_seq,
         timing.local_makespan, timing.local_makespan_rmse,
         timing.records.size()});
+    g_simulated_plans_total.fetch_add(1, std::memory_order_relaxed);
     engine_note_plan_ops(R, plan, plan.queue);
 }
 } // namespace

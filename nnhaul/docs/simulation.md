@@ -33,7 +33,10 @@ allocation/eviction ladder is virtual. Two surfaces share one simulator:
 
 `nnhaul::SimulationResult` (`nnhaul/simulate.hh`):
 
-- `run_makespan` — the maximum lane clock over the run.
+- `run_makespan` — the maximum lane clock over the run; its rmse is
+  the quadrature sum of the modeled per-op duration uncertainties over
+  the run (each op contributes once; the plan-local rmse is the same
+  sum over that plan's own ops).
 - `plans` — per plan: `plan_seq`, local makespan, trace record count.
 - `trace` — per timed op: plan, queue position, kind (`copy`/`tile_op`),
   lane, start/end.

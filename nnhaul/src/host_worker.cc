@@ -1163,7 +1163,19 @@ void DeferralBridge::serve_(LaneId lane, LaneState *st)
             {
                 st->faulted = true;
                 st->fault_tag = step.tag;
-                st->fault_text = std::move(fault_text);
+                st->fault_text = fault_text;
+                // Publish to the bridge: a cross-lane RecordWait parked
+                // on this lane's mint must wake, like drain_lane's fault.
+                {
+                    std::lock_guard<std::mutex> bridge_lock(mu_);
+                    if (!any_faulted_)
+                    {
+                        any_faulted_ = true;
+                        fault_tag_ = step.tag;
+                        fault_text_ = fault_text;
+                    }
+                    cv_recorded_.notify_all();
+                }
             }
             if (!surfaced)
             {

@@ -149,55 +149,6 @@ double modeled_duration_rmse(PlanOp const &op, LaneId lane,
         (model.channel_rate_rmse[lane] / rate);
 }
 
-RmseParts add_part(RmseParts const &base, std::uint64_t source,
-    double rmse)
-{
-    if (rmse == 0.0)
-    {
-        return base;
-    }
-    auto node = std::make_shared<RmsePart>();
-    node->source = source;
-    node->rmse = rmse;
-    node->next = base.head;
-    return RmseParts{node, std::hypot(base.rmse, rmse)};
-}
-
-RmseParts union_parts(std::vector<RmseParts const *> const &in)
-{
-    if (in.empty())
-    {
-        return RmseParts{};
-    }
-    bool same = true;
-    for (std::size_t i = 1; i < in.size(); ++i)
-    {
-        if (in[i]->head != in[0]->head)
-        {
-            same = false;
-            break;
-        }
-    }
-    if (same)
-    {
-        return *in[0];
-    }
-    std::unordered_map<std::uint64_t, double> merged;
-    for (RmseParts const *p : in)
-    {
-        for (auto n = p->head; n != nullptr; n = n->next)
-        {
-            merged[n->source] = n->rmse;
-        }
-    }
-    RmseParts out;
-    for (auto const &kv : merged)
-    {
-        out = add_part(out, kv.first, kv.second);
-    }
-    return out;
-}
-
 } // namespace
 
 // ---- the timing pass  ----
@@ -209,7 +160,6 @@ TimingPass::TimingPass(NodeInventory const &inv, DurationModel const &model,
     // Cold start: every lane clock zero, run-absolute; the touched
     // union empty. The lane set is inventory truth, static for the run.
     lane_clock_.assign(inv.lane_count(), 0);
-    lane_parts_.resize(inv.lane_count());
     touched_.assign(inv.lane_count(), false);
 }
 
@@ -237,7 +187,7 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
     PlanTiming out;
     bool plan_infinite_rmse = false;
     bool have_local_max = false;
-    RmseParts local_max_parts;
+    double plan_variance = 0.0;
     for (std::size_t p = 0; p < plan.queue.size(); ++p)
     {
         PlanOp const &op = plan.queue[p];
@@ -263,8 +213,6 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         double const d_rmse =
             modeled_duration_rmse(op, l, *model_, d);
 
-        // The start value is the maximum of the own lane clock and the
-        // folded owed ends (same-lane facts are already in the clock).
         double start = lane_clock_[l];
         if (p < owed_sets.size())
         {
@@ -293,37 +241,6 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
             }
         }
 
-        // Union every independent contribution represented at that
-        // start: the own lane's when it ties the maximum, and each owed
-        // end's when it ties.
-        std::vector<RmseParts const *> terms;
-        if (almost_equal(lane_clock_[l], start))
-        {
-            terms.push_back(&lane_parts_[l]);
-        }
-        if (p < owed_sets.size())
-        {
-            for (OpRef a : owed_sets[p])
-            {
-                auto const lit = owed_end_lane_.find(a);
-                if (lit != owed_end_lane_.end() && lit->second == l)
-                {
-                    continue;
-                }
-                if (almost_equal(owed_end_.at(a), start))
-                {
-                    terms.push_back(&owed_parts_.at(a));
-                }
-            }
-        }
-        RmseParts parts = union_parts(terms);
-        OpRef const ref = make_op_ref(plan.plan_seq, p);
-        parts = add_part(parts, ref, d_rmse);
-        if (!std::isfinite(parts.rmse))
-        {
-            plan_infinite_rmse = true;
-        }
-
         double const end = start + d;
         if (!std::isfinite(end))
         {
@@ -332,10 +249,9 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
                 where(plan.plan_seq, p));
         }
         lane_clock_[l] = end;
-        lane_parts_[l] = parts;
+        OpRef const ref = make_op_ref(plan.plan_seq, p);
         owed_end_[ref] = end;
         owed_end_lane_[ref] = l;
-        owed_parts_[ref] = parts;
         touched_[l] = true;
 
         SimTraceRecord const rec{p, op.kind, l, start, end, d_rmse};
@@ -346,26 +262,38 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
              !almost_equal(end, out.local_makespan)))
         {
             out.local_makespan = end;
-            local_max_parts = parts;
-            out.local_makespan_rmse = parts.rmse;
             have_local_max = true;
         }
-        else if (almost_equal(end, out.local_makespan))
+        if (!std::isfinite(d_rmse))
         {
-            std::vector<RmseParts const *> tied = {&local_max_parts,
-                &parts};
-            local_max_parts = union_parts(tied);
-            out.local_makespan_rmse = local_max_parts.rmse;
+            plan_infinite_rmse = true;
+        }
+        else
+        {
+            plan_variance += d_rmse * d_rmse;
+            if (!std::isfinite(plan_variance))
+            {
+                plan_infinite_rmse = true;
+            }
         }
     }
 
     if (plan_infinite_rmse)
     {
-        // Infinite variance anywhere in the plan makes its makespan
-        // variance infinite, even if that op is not at the mean maximum.
         out.local_makespan_rmse =
             std::numeric_limits<double>::infinity();
         infinite_rmse_ = true;
+        run_variance_ = std::numeric_limits<double>::infinity();
+    }
+    else
+    {
+        out.local_makespan_rmse = std::sqrt(plan_variance);
+        run_variance_ += plan_variance;
+        if (!std::isfinite(run_variance_))
+        {
+            infinite_rmse_ = true;
+            run_variance_ = std::numeric_limits<double>::infinity();
+        }
     }
 
     last_plan_seq_ = plan.plan_seq;
@@ -388,7 +316,6 @@ void TimingPass::retire(std::vector<OpRef> const &live_refs)
     {
         owed_end_.clear();
         owed_end_lane_.clear();
-        owed_parts_.clear();
         return;
     }
     std::unordered_set<OpRef> live(live_refs.begin(), live_refs.end());
@@ -397,7 +324,6 @@ void TimingPass::retire(std::vector<OpRef> const &live_refs)
         if (live.find(it->first) == live.end())
         {
             owed_end_lane_.erase(it->first);
-            owed_parts_.erase(it->first);
             it = owed_end_.erase(it);
         }
         else
@@ -425,34 +351,9 @@ double TimingPass::run_makespan() const
 
 double TimingPass::run_makespan_rmse() const
 {
-    if (infinite_rmse_)
-    {
-        return std::numeric_limits<double>::infinity();
-    }
-    double best = 0.0;
-    bool have = false;
-    std::vector<std::size_t> at_max;
-    for (std::size_t l = 0; l < lane_clock_.size(); ++l)
-    {
-        if (!have ||
-            (lane_clock_[l] > best &&
-             !almost_equal(lane_clock_[l], best)))
-        {
-            best = lane_clock_[l];
-            at_max.assign(1, l);
-            have = true;
-        }
-        else if (almost_equal(lane_clock_[l], best))
-        {
-            at_max.push_back(l);
-        }
-    }
-    std::vector<RmseParts const *> terms;
-    for (std::size_t const l : at_max)
-    {
-        terms.push_back(&lane_parts_[l]);
-    }
-    return union_parts(terms).rmse;
+    return infinite_rmse_
+        ? std::numeric_limits<double>::infinity()
+        : std::sqrt(run_variance_);
 }
 
 std::vector<SimTraceRecord> const &TimingPass::trace() const

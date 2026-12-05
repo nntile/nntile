@@ -11,7 +11,7 @@
  * packing, make_link/make_unlink/make_copy/make_tile_op — each setting
  * exactly its kind's fields — operator== for PlanOp and EntryBinding,
  * tile_chunk_count, the tile and executability tables
- *, DurationModel's carries/d/copy (a miss is expected mean 0 with
+ *, DurationModel's carries/d (a miss is expected mean 0 with
  * infinite rmse), and lane_of_op
  * . No planning, no execution, no device access.
  *

@@ -749,7 +749,9 @@ void test_derived_lane_provenance_across_plans()
     p2.queue.push_back(make_tile_op(
         kKernel, 0, {operand(1, 0, Access::Read, 1, 0)}));
     PlanTiming const t2 = pass.run_plan(p2, {{}});
-    CHECK(std::abs(t2.local_makespan_rmse - 16.0) < 1e-9);
+    // The plan's own rmse is the quadrature sum of its own ops; the
+    // inherited copy uncertainty is retained by the run accumulator.
+    CHECK(t2.local_makespan_rmse == 0.0);
     CHECK(std::abs(pass.run_makespan_rmse() - 16.0) < 1e-9);
 }
 

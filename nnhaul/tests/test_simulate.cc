@@ -956,6 +956,41 @@ void test_profile_editing_and_strict_load()
     }
     CHECK(threw);
 
+    // A rejected sample must not leave a zero-count entry behind, and a
+    // large finite sample must round-trip through the text form.
+    prof.clear();
+    threw = false;
+    try
+    {
+        prof.add_task_sample("overflow@node=0",
+            std::numeric_limits<double>::infinity());
+    }
+    catch (std::exception const &)
+    {
+        threw = true;
+    }
+    CHECK(threw);
+    CHECK(prof.task_count() == 0);
+    threw = false;
+    try
+    {
+        prof.add_channel_sample("chan(0,1)",
+            std::numeric_limits<std::uint64_t>::max(), 1e-300);
+    }
+    catch (std::exception const &)
+    {
+        threw = true;
+    }
+    CHECK(threw);
+    CHECK(prof.channel_count() == 0);
+    prof.clear();
+    prof.add_task_sample("big@node=0", 1e200);
+    std::string const big = prof.text();
+    prof.clear();
+    prof.load_text(big);
+    CHECK(prof.task("big@node=0").has_value());
+    CHECK(prof.task("big@node=0")->mean() == 1e200);
+
     // Free-function surface and a key enumerated with its node suffix
     // passed verbatim to PlanSimulator.
     nnhaul::clear_profile();

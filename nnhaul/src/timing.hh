@@ -126,25 +126,6 @@ std::string render_swimlanes(
 // The text render of an interval in microseconds.
 std::string format_microsec(double v);
 
-// ---- uncertainty provenance ----
-
-// One independent uncertainty contribution: the unique source op and
-// its duration rmse, linked to the sources already folded in. A
-// sequential chain extends in O(1); only a genuine multi-source tie
-// materialises a union.
-struct RmsePart
-{
-    std::uint64_t source = 0;
-    double rmse = 0.0;
-    std::shared_ptr<RmsePart const> next;
-};
-
-struct RmseParts
-{
-    std::shared_ptr<RmsePart const> head;
-    double rmse = 0.0;
-};
-
 // ---- the timing pass  ----
 
 // Run-scoped, like the lane clocks and the registries: constructed at
@@ -200,19 +181,17 @@ class TimingPass
     TileTable const *tiles_ = nullptr; // when set, COPYs move the
                                        // occupied span, not the class
     std::vector<double> lane_clock_; // run-absolute µs; zero at cold start
-    // Independent uncertainty contributions per lane, with shared
-    // upstream chains so a sequential extension is O(1).
-    std::vector<RmseParts> lane_parts_;
     std::vector<bool> touched_;             // the monotone union since
                                             // cold start
     std::unordered_map<OpRef, double> owed_end_;
     std::unordered_map<OpRef, LaneId> owed_end_lane_;
-    std::unordered_map<OpRef, RmseParts> owed_parts_;
     std::vector<SimTraceRecord> trace_;
     std::uint64_t last_plan_seq_ = 0;
     bool have_plan_ = false;
     //! Sticky: some simulated op had non-finite variance.
     bool infinite_rmse_ = false;
+    //! Sum of squared per-op modeled rmse over the whole run.
+    double run_variance_ = 0.0;
 };
 
 // The one-shot entry: the run's plans in issue order, each plan's
