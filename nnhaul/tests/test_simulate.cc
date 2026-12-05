@@ -25,6 +25,7 @@
 #include <iterator>
 #include <limits>
 #include <string>
+#include <unistd.h>
 
 namespace
 {
@@ -34,13 +35,18 @@ void noop_body(void **, void *) noexcept
 }
 
 // Profiling is always on; every test that does not name its own profile
-// still must stay away from $HOME/.nnhaul.
-char const *const kTestProfilePath =
-    "/tmp/nnhaul-test-simulate-scratch.profile";
+// still must stay away from $HOME/.nnhaul. The PID keeps concurrent test
+// processes from sharing the scratch file.
+std::string const &test_profile_path()
+{
+    static std::string const path =
+        "/tmp/nnhaul-test-simulate-" + std::to_string(::getpid()) + ".profile";
+    return path;
+}
 
 void reset_profile_path()
 {
-    setenv("NNHAUL_PROFILE_PATH", kTestProfilePath, 1);
+    setenv("NNHAUL_PROFILE_PATH", test_profile_path().c_str(), 1);
 }
 
 
@@ -1172,7 +1178,7 @@ void test_plan_simulator_exact_key_wins()
 int main()
 {
     // Tests use a scratch profile, never the developer's $HOME/.nnhaul.
-    std::remove(kTestProfilePath);
+    std::remove(test_profile_path().c_str());
     reset_profile_path();
     test_whole_run_host_tasks();
     test_env_init_simulation();
@@ -1202,6 +1208,6 @@ int main()
     test_readwrite_refreshes();
     test_pending_acquire_flushes();
     test_shutdown_with_live_handles();
-    std::remove(kTestProfilePath);
+    std::remove(test_profile_path().c_str());
     return g_checks_failed != 0 ? 1 : 0;
 }
