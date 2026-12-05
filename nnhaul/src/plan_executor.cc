@@ -253,7 +253,6 @@ PlanExecutor::PlanExecutor(NodeInventory const &inv,
     copy_runs_.assign(inv.lane_count(), CopyRun{});
     // The break census's arm, read once (the hot loop counts
     // only when armed; the census is diagnosis, never control flow).
-    copy_run_diag_on_ = env_flag_enabled("NNHAUL_COPY_RUNS");
     // The executor-path diagnosis arm, read once (diagnosis
     // only, never control flow). The falsifier arm (a witness-only
     // COPY wait-walk skip, NNHAUL_COPY_FALSIFIER) was removed after the
@@ -787,13 +786,10 @@ void PlanExecutor::flush_copy_run_(LaneId lane)
         return;
     }
     run.open = false;
-    // The transfer's ONE driver call, then its deferred mint record —
-    // both through the bridge, so a trailing lane keeps the single
-    // issue order. The mint-capture rule holds: the record's call
-    // trails the bytes on the same stream, and every consumer of the
-    // mint was issued behind the run in queue order (waits name
-    // strictly earlier ops) — issue_wait's flush hook guarantees the
-    // record's call precedes any resolving wait's call anyway.
+    // The transfer's ONE driver call, through the bridge, so a
+    // trailing lane keeps the single issue order. The COPY's mint is
+    // submitted directly afterwards, so the record's call trails the
+    // bytes on the same stream.
     TransferChannel *const chan = lanes_[lane].chan;
     void const *const src = run.src;
     void *const dst = run.dst;
@@ -814,8 +810,6 @@ void PlanExecutor::flush_copy_run_(LaneId lane)
         copy_diag_.flprep += t_flprep0 - t_fl0;
         ++copy_diag_.flush_n;
     }
-    copy_run_ops_ += run.ops;
-    run.ops = 0;
     run.nbytes = 0;
 }
 
@@ -888,9 +882,9 @@ void PlanExecutor::issue_wait(
     // never-recorded event does not gate, and the registry-miss abort
     // is the guard, never the driver.
     OpRef const tag = make_op_ref(plan.plan_seq, position);
-    // The COPY-consumer split (diagnosis only): the resolution
-    // walk (registry + the flush-hook scan) apart from the wait
-    // enqueue (the submit incl. the inline cudaStreamWaitEvent).
+    // The COPY-consumer split (diagnosis only): the registry
+    // resolution walk apart from the wait enqueue (the submit incl. the
+    // inline cudaStreamWaitEvent).
     // The same centers apply to TILE_OP consumers, where the
     // cross-lane copy edges land here.
     bool const copy_diag_copy = copy_diag_on_ && position < plan.queue.size()
@@ -1193,95 +1187,17 @@ void PlanExecutor::issue_work(
             tile_chunk_span(tiles_->nbytes(op.u.copy.tile), op.u.copy.index);
         // Each COPY owns one run and is flushed at its dispatch below;
         // no two COPYs are fused, so every transfer keeps its own
-        // stream position and completion event. Nothing submits here:
-        // the run's bytes and deferred mint record go through the
-        // flush (at the dispatch, a wait resolving the mint, or the
-        // plan's issue end), preserving issue order. The placement
-        // census compares this span with the lane's previous COPY and
-        // records which endpoint gapped and by how many class blocks
-        // (diagnosis only, NNHAUL_COPY_RUNS) — never control flow.
+        // stream position and completion event. Opening the run here
+        // and flushing at the dispatch preserves issue order: the
+        // bytes precede the COPY's profile event and its direct mint
+        // record.
         CopyRun &run = copy_runs_[lane];
-        unsigned const diag_dir =
-            inv_->is_host(op.u.copy.dst.node)
-                ? (inv_->is_host(op.u.copy.src.node) ? 2u : 0u)
-                : (inv_->is_host(op.u.copy.src.node) ? 1u : 2u);
-        if (copy_run_diag_on_)
-        {
-            ++copy_run_diag_.ops[diag_dir];
-        }
-        {
-            if (copy_run_diag_on_ && run.open)
-            {
-                char const *const src_end =
-                    static_cast<char const *>(run.src) + run.nbytes;
-                char *const dst_end =
-                    static_cast<char *>(run.dst) + run.nbytes;
-                bool const sx = src_end == src;
-                bool const dx = dst_end == dst;
-                if (sx && !dx)
-                {
-                    ++copy_run_diag_.broke_dst[diag_dir];
-                }
-                else if (dx && !sx)
-                {
-                    ++copy_run_diag_.broke_src[diag_dir];
-                }
-                else
-                {
-                    ++copy_run_diag_.broke_both[diag_dir];
-                }
-                auto const bump = [](char const *want, char const *end,
-                                     std::map<long long, std::uint64_t> &hist,
-                                     std::uint64_t &unaligned) {
-                    std::ptrdiff_t const delta = want - end;
-                    if (delta % static_cast<std::ptrdiff_t>(
-                                   chunk_class_bytes())
-                        == 0)
-                    {
-                        ++hist[delta / static_cast<std::ptrdiff_t>(
-                                          chunk_class_bytes())];
-                        return true; // a class-aligned placement gap
-                    }
-                    ++unaligned; // a tail span's end: expected,
-                                 // never a placement gap
-                    return false;
-                };
-                if (!sx)
-                {
-                    bool const al = bump(
-                        static_cast<char const *>(src), src_end,
-                        copy_run_diag_.src_gaps,
-                        copy_run_diag_.src_unaligned);
-                    if (al)
-                    {
-                        ++copy_run_diag_.src_al[diag_dir];
-                    }
-                }
-                if (!dx)
-                {
-                    bool const al = bump(
-                        reinterpret_cast<char const *>(dst),
-                        reinterpret_cast<char const *>(dst_end),
-                        copy_run_diag_.dst_gaps,
-                        copy_run_diag_.dst_unaligned);
-                    if (al)
-                    {
-                        ++copy_run_diag_.dst_al[diag_dir];
-                    }
-                }
-            }
-            else if (copy_run_diag_on_)
-            {
-                ++copy_run_diag_.reopened[diag_dir];
-            }
-            flush_copy_run_(lane);
-            run.open = true;
-            run.tag = make_op_ref(plan.plan_seq, position);
-            run.src = src;
-            run.dst = dst;
-            run.nbytes = nbytes;
-            run.ops = 1;
-        }
+        flush_copy_run_(lane);
+        run.open = true;
+        run.tag = make_op_ref(plan.plan_seq, position);
+        run.src = src;
+        run.dst = dst;
+        run.nbytes = nbytes;
         break;
     }
     case PlanOpKind::TileOp:
@@ -1334,9 +1250,9 @@ void PlanExecutor::issue_work(
 // completion boundaries, so same-lane COPY ops are never merged: each
 // one submits its own cudaMemcpyAsync, with its own stream position and
 // completion event. The run object is only the per-COPY issuance unit
-// (bytes and the deferred mint record); plan content, op order, the
-// issue log, per-op stamps, trace events and every byte accounting are
-// unchanged. No device copy kernel exists in this tree.
+// (its span); plan content, op order, the issue log, per-op stamps,
+// trace events and every byte accounting are unchanged. No device copy
+// kernel exists in this tree.
 
 // ---- the pass, act one: ISSUE (execute(plan P) through the
 //      issue loop — everything but the queue close) ----
@@ -2054,82 +1970,6 @@ std::size_t PlanExecutor::issue(Plan const &plan)
         r2_stream_waits_ = 0;
         copy_diag_ = CopyDiag{};
     }
-    if (copy_run_diag_on_ && copy_run_ops_ != 0)
-    {
-        std::fprintf(stderr,
-            "[nnhaul-copy-runs] seq=%llu run_ops=%llu\n",
-            static_cast<unsigned long long>(plan.plan_seq),
-            static_cast<unsigned long long>(copy_run_ops_));
-        // The placement census line: per direction (d2h/h2d/d2d),
-        // ops/src-broke/dst-broke/both-broke/reopened, then the
-        // gapped endpoints' signed class-block distances (top four by
-        // count; "u" = unaligned tail ends, expected). Names the side
-        // a placement fix must make contiguous.
-        static char const *kDirName[3] = {"d2h", "h2d", "d2d"};
-        std::fprintf(stderr, "[nnhaul-copy-brk] seq=%llu",
-            static_cast<unsigned long long>(plan.plan_seq));
-        for (unsigned d = 0; d < 3; ++d)
-        {
-            if (copy_run_diag_.ops[d] == 0)
-            {
-                continue;
-            }
-            std::fprintf(stderr,
-                " %s ops=%llu s=%llu d=%llu b=%llu sa=%llu "
-                "da=%llu re=%llu",
-                kDirName[d],
-                static_cast<unsigned long long>(copy_run_diag_.ops[d]),
-                static_cast<unsigned long long>(
-                    copy_run_diag_.broke_src[d]),
-                static_cast<unsigned long long>(
-                    copy_run_diag_.broke_dst[d]),
-                static_cast<unsigned long long>(
-                    copy_run_diag_.broke_both[d]),
-                static_cast<unsigned long long>(
-                    copy_run_diag_.src_al[d]),
-                static_cast<unsigned long long>(
-                    copy_run_diag_.dst_al[d]),
-                static_cast<unsigned long long>(
-                    copy_run_diag_.reopened[d]));
-        }
-        auto const render_gaps =
-            [](char const *side,
-               std::map<long long, std::uint64_t> const &hist,
-               std::uint64_t unaligned) {
-                std::fprintf(stderr, " %sgaps", side);
-                std::vector<std::pair<std::uint64_t, long long>> top;
-                for (std::pair<long long const, std::uint64_t> const &e :
-                    hist)
-                {
-                    top.emplace_back(e.second, e.first);
-                }
-                std::sort(top.begin(), top.end(),
-                    [](std::pair<std::uint64_t, long long> const &a,
-                        std::pair<std::uint64_t, long long> const &b) {
-                        return a.first > b.first;
-                    });
-                std::size_t const n =
-                    top.size() < 4 ? top.size() : 4;
-                for (std::size_t i = 0; i < n; ++i)
-                {
-                    std::fprintf(stderr, " %lld:%llu", top[i].second,
-                        static_cast<unsigned long long>(top[i].first));
-                }
-                if (unaligned != 0)
-                {
-                    std::fprintf(stderr, " u:%llu",
-                        static_cast<unsigned long long>(unaligned));
-                }
-            };
-        render_gaps("src", copy_run_diag_.src_gaps,
-            copy_run_diag_.src_unaligned);
-        render_gaps("dst", copy_run_diag_.dst_gaps,
-            copy_run_diag_.dst_unaligned);
-        std::fprintf(stderr, "\n");
-        copy_run_ops_ = 0;
-        copy_run_diag_ = CopyRunDiag{};
-    }
-
     // THE ISSUE ORDER'S TAIL STAMPS: one more
     // clock read per touched lane, at the issue's end — the LAST
     // tile's end on that lane (the tile the plan's last op owns of

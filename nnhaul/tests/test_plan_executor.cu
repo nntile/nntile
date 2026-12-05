@@ -177,9 +177,8 @@ constexpr std::size_t kProvision = 64;
 // one class), registered per scenario into the fixture's own table.
 constexpr TileId kTailTile = 40;
 constexpr TileId kFullTile = 41;
-// The COPY-run seam's two-chunk tile: both chunks full-class, so two
-// consecutive same-lane COPYs of its chunks are address-contiguous on
-// BOTH endpoints — the run-merge shape.
+// The per-COPY run scenario's two-chunk tile: both chunks full-class,
+// so its two same-lane COPYs each exercise one run per plan op.
 constexpr TileId kTwoTile = 42;
 
 // The registered canary tasks. The GPU side fills a whole chunk with

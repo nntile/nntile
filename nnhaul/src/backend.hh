@@ -217,15 +217,14 @@ class TransferChannel : public ExecLane
     virtual void copy(
         void const *src, void *dst, std::size_t nbytes) = 0;
 
-    // The realization of one planned COPY's occupied span: one request
-    // moving the span's bytes, which may cover several contiguous chunks
-    // (interior chunks whole-class, the last a tail remainder). The
-    // executor issues one run per COPY — profiling needs a completion
-    // boundary per transfer, so separate plan ops are never merged —
-    // and the backend moves exactly the submitted span. A span of zero
-    // is a submission fault, loud.
-    // The DEFAULT realizes the span as class-sized slices through
-    // copy(); the CUDA channels override it with one driver call.
+    // The realization of one planned COPY's physical chunk span
+    // (tile_chunk_span: 1..chunk_class_bytes). The executor issues one
+    // run per COPY — profiling needs a completion boundary per
+    // transfer, so separate plan ops are never merged — and the backend
+    // moves exactly the submitted span. A span of zero is a submission
+    // fault, loud. The DEFAULT realizes it as class-sized slices
+    // through copy(); the CUDA channels override it with one driver
+    // call.
     virtual void copy_run(
         void const *src, void *dst, std::size_t nbytes)
     {

@@ -1338,11 +1338,8 @@ void CudaHostChannel::copy(
 void CudaHostChannel::copy_run(
     void const *src, void *dst, std::size_t nbytes)
 {
-    // One planned COPY's occupied span: an interior chunk is
-    // whole-class and only the last chunk can be a tail remainder, so
-    // the count legitimately exceeds chunk_class_bytes() (copy()'s
-    // per-chunk guard does not bind here; the addresses are contiguous
-    // within the chunk's allocation). Zero bytes is a fault, loud.
+    // One planned COPY's chunk span (1..chunk_class_bytes), contiguous
+    // within the chunk's allocation. Zero bytes is a fault, loud.
     if (nbytes == 0)
     {
         throw std::runtime_error(
@@ -1415,9 +1412,9 @@ void CudaPeerChannel::copy(
 void CudaPeerChannel::copy_run(
     void const *src, void *dst, std::size_t nbytes)
 {
-    // One planned COPY's occupied span (interior chunks whole-class,
-    // at most the last a tail remainder) in ONE cudaMemcpyPeerAsync on
-    // the destination device's stream. Zero bytes is a fault, loud.
+    // One planned COPY's chunk span (1..chunk_class_bytes) in ONE
+    // cudaMemcpyPeerAsync on the destination device's stream. Zero
+    // bytes is a fault, loud.
     if (nbytes == 0)
     {
         throw std::runtime_error(

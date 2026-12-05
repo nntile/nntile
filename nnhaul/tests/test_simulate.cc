@@ -24,6 +24,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <string>
 #include <unistd.h>
 
@@ -42,6 +43,20 @@ std::string const &test_profile_path()
     static std::string const path =
         "/tmp/nnhaul-test-simulate-" + std::to_string(::getpid()) + ".profile";
     return path;
+}
+
+// Named scratch files are per-process too, so concurrent test binaries
+// cannot remove or reload each other's profiles.
+char const *scratch_path(char const *leaf)
+{
+    static std::map<std::string, std::string> paths;
+    auto it = paths.find(leaf);
+    if (it == paths.end())
+    {
+        it = paths.emplace(leaf,
+            "/tmp/nnhaul-" + std::to_string(::getpid()) + "-" + leaf).first;
+    }
+    return it->second.c_str();
 }
 
 void reset_profile_path()
@@ -562,7 +577,7 @@ void test_profile_roundtrip_and_precedence()
     CHECK(prof.task_count() == 1);
     CHECK(prof.channel_count() == 1);
     std::string const text = prof.text();
-    char const *path = "/tmp/nnhaul-profile-test.txt";
+    char const *path = scratch_path("nnhaul-profile-test.txt");
     nnhaul::save_profile(path);
     prof.clear();
     nnhaul::load_profile(path);
@@ -606,7 +621,7 @@ void test_profile_only_drives_simulation()
 {
     nnhaul::Profile::global().clear();
     nnhaul::Profile::global().set_task("codelet=pf-only@node=1", 4);
-    char const *path = "/tmp/nnhaul-profile-only.txt";
+    char const *path = scratch_path("nnhaul-profile-only.txt");
     nnhaul::save_profile(path);
     nnhaul::Profile::global().clear(); // prove the env load supplies it
     nnhaul::Profile::global().mark_env_loaded();
@@ -633,7 +648,7 @@ void test_profile_collects_execution()
     }
     nnhaul::Profile::global().clear();
     // An explicit temp path so the test never touches $HOME/.nnhaul.
-    char const *path = "/tmp/nnhaul-profile-collect.txt";
+    char const *path = scratch_path("nnhaul-profile-collect.txt");
     std::remove(path);
     setenv("NNHAUL_PROFILE_PATH", path, 1);
     nnhaul::init(0, 1, 0, 0);
@@ -668,7 +683,7 @@ void test_profile_collects_device_pump()
     }
     auto &prof = nnhaul::Profile::global();
     prof.clear();
-    char const *path = "/tmp/nnhaul-profile-device.txt";
+    char const *path = scratch_path("nnhaul-profile-device.txt");
     std::remove(path);
     setenv("NNHAUL_PROFILE_PATH", path, 1);
     nnhaul::init(0, 1, 0, 0);
@@ -763,7 +778,7 @@ void test_profile_editing_and_strict_load()
 
     // A fractional rate survives save/load at full precision.
     double const exact_rate = c->mean_rate();
-    char const *path = "/tmp/nnhaul-profile-edit.txt";
+    char const *path = scratch_path("nnhaul-profile-edit.txt");
     nnhaul::save_profile(path);
     prof.clear();
     nnhaul::load_profile(path);
@@ -790,14 +805,14 @@ void test_profile_editing_and_strict_load()
     loaded_task = prof.task("k@node=0");
     CHECK(loaded_task->mean() == 12.0);
     CHECK(std::abs(loaded_task->rmse() - 5.366563145999495) < 1e-12);
-    nnhaul::save_profile("/tmp/nnhaul-profile-rmse.txt");
+    nnhaul::save_profile(scratch_path("nnhaul-profile-rmse.txt"));
     prof.clear();
-    nnhaul::load_profile("/tmp/nnhaul-profile-rmse.txt");
+    nnhaul::load_profile(scratch_path("nnhaul-profile-rmse.txt"));
     auto round = prof.task("k@node=0");
     CHECK(round.has_value());
     CHECK(round->mean() == 12.0);
     CHECK(std::abs(round->rmse() - 5.366563145999495) < 1e-12);
-    std::remove("/tmp/nnhaul-profile-rmse.txt");
+    std::remove(scratch_path("nnhaul-profile-rmse.txt"));
 
     bool threw = false;
     try
@@ -1075,7 +1090,7 @@ void test_direct_setting()
 void test_env_profile_malformed_and_untouched_save()
 {
     auto &prof = nnhaul::Profile::global();
-    char const *bad = "/tmp/nnhaul-profile-bad.txt";
+    char const *bad = scratch_path("nnhaul-profile-bad.txt");
     {
         std::ofstream out(bad);
         out << "# nnhaul profile 1\n"
@@ -1099,7 +1114,7 @@ void test_env_profile_malformed_and_untouched_save()
 
     // A missing env path is an empty profile, and an untouched simulate
     // run must not create the file at shutdown.
-    char const *missing = "/tmp/nnhaul-profile-missing.txt";
+    char const *missing = scratch_path("nnhaul-profile-missing.txt");
     std::remove(missing);
     prof.clear();
     prof.add_task_sample("task=stale@node=0", 5);
@@ -1112,7 +1127,7 @@ void test_env_profile_malformed_and_untouched_save()
     CHECK(!std::ifstream(missing).good());
 
     // An edit during simulation is saved at shutdown.
-    char const *path = "/tmp/nnhaul-profile-edit-save.txt";
+    char const *path = scratch_path("nnhaul-profile-edit-save.txt");
     {
         std::ofstream out(path);
         out << "# nnhaul profile 1\n";
@@ -1134,7 +1149,7 @@ void test_env_profile_malformed_and_untouched_save()
     std::remove(path);
 
     // An edit made before init_simulated is also saved at shutdown.
-    char const *pre = "/tmp/nnhaul-profile-preinit-save.txt";
+    char const *pre = scratch_path("nnhaul-profile-preinit-save.txt");
     {
         std::ofstream out(pre);
         out << "# nnhaul profile 1\n";

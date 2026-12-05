@@ -509,11 +509,9 @@ class CudaHostChannel final : public TransferChannel
     // submission; never silently clipped.
     void copy(void const *src, void *dst, std::size_t nbytes) override;
 
-    // ONE cudaMemcpyAsync for one planned COPY's occupied span: the
-    // byte count can exceed one chunk class (interior chunks are
-    // whole-class, the last may be a tail remainder) and the kind comes
-    // from the pair's direction. Zero bytes, or a submission failure,
-    // is loud at submission.
+    // ONE cudaMemcpyAsync for one planned COPY's chunk span
+    // (1..chunk_class_bytes); the kind comes from the pair's direction.
+    // Zero bytes, or a submission failure, is loud at submission.
     void copy_run(
         void const *src, void *dst, std::size_t nbytes) override;
 
@@ -598,9 +596,10 @@ class CudaPeerChannel final : public TransferChannel
     // loud at submission; never silently clipped.
     void copy(void const *src, void *dst, std::size_t nbytes) override;
 
-    // ONE cudaMemcpyPeerAsync for one planned COPY's occupied span,
-    // over the probed pair, on the destination device's stream. Zero
-    // bytes, or a submission failure, is loud at submission.
+    // ONE cudaMemcpyPeerAsync for one planned COPY's chunk span
+    // (1..chunk_class_bytes), over the probed pair, on the destination
+    // device's stream. Zero bytes, or a submission failure, is loud at
+    // submission.
     void copy_run(
         void const *src, void *dst, std::size_t nbytes) override;
 

@@ -485,17 +485,12 @@ class PlanExecutor
     //
     // Profiling is always on, so consecutive same-lane COPY ops are
     // never fused: each transfer owns its stream position and its
-    // completion event. A COPY still opens one run and is flushed at
-    // the dispatch (the chan lane's copy_run), which keeps the plan's
+    // completion event. A COPY opens one run and is flushed at the
+    // dispatch (the chan lane's copy_run), which keeps the plan's
     // queue, issue log, stamps, trace events and byte accounting in
-    // issue order. The run also carries the member op's own
-    // cudaStreamWaitEvent steps and the tracer's stamps; the member's
-    // mint record is DEFERRED to the flush, in issue order, still after
-    // the bytes. Everything that steps the lane — a notify, a wait
-    // resolving the DEFERRED mint, or the plan's issue end — closes the
-    // run first. The mint-capture rule is preserved exactly: a consumer
-    // resolving the mint flushes the owner's run BEFORE the wait's call,
-    // so the record's call still strictly precedes (issue_wait's hook).
+    // issue order. The COPY's mint record is submitted directly after
+    // the flush, so the bytes precede the record on the lane's stream.
+    // Everything that steps the lane closes any open run first.
     void flush_copy_run_(LaneId lane);
     void flush_all_copy_runs_();
 
@@ -515,13 +510,8 @@ class PlanExecutor
         void const *src = nullptr; // the transfer's span
         void *dst = nullptr;
         std::size_t nbytes = 0; // the occupied span
-        std::size_t ops = 0;    // planned COPY ops realized by the run
     };
     std::vector<CopyRun> copy_runs_; // indexed by LaneId
-
-    // diagnosis counter (NNHAUL_COPY_RUNS prints it per plan): planned
-    // COPY ops realized in runs. Never control flow.
-    std::uint64_t copy_run_ops_ = 0;
 
     // The per-COPY executor-path diagnosis (NNHAUL_COPY_BREAKDOWN,
     // diagnosis only, never control flow): the wait center split into
@@ -537,7 +527,7 @@ class PlanExecutor
         std::uint64_t copy_ops = 0;
         std::uint64_t wait_n = 0;    // COPY-consumer issue_wait calls
         double wait = 0.0;   // their whole walk
-        double wres = 0.0;   // registry resolve + flush-hook scan
+        double wres = 0.0;   // registry resolve
         double wsub = 0.0;   // the wait enqueue (incl. driver)
         std::uint64_t samelane = 0;  // owner == consumer
         std::uint64_t flush_n = 0;   // flush_copy_run_ with bytes
@@ -626,33 +616,6 @@ class PlanExecutor
         std::vector<LaneId> owner;        // valid iff epoch != 0
     };
     std::vector<RecEpochRow> rec_epoch_rows_; // indexed by plan_seq
-
-    // The placement census (NNHAUL_COPY_RUNS, diagnosis only): for
-    // every COPY, the channel's direction — 0 d2h (device src, host
-    // dst), 1 h2d (host src, device dst), 2 d2d — and which endpoint
-    // gapped from the preceding COPY span (src alone / dst alone /
-    // both) plus each gapped endpoint's signed distance in class
-    // blocks (a histogram; unaligned distances — a tail span's end —
-    // counted apart). A fresh open after a closer (run.open == false
-    // at the dispatch) counts as a reopen, not a break: closers are
-    // order facts, not address gaps. Never control flow; counted only
-    // when the diagnosis is armed.
-    struct CopyRunDiag
-    {
-        std::uint64_t ops[3] = {0, 0, 0}; // COPY ops by direction
-        std::uint64_t broke_src[3] = {0, 0, 0};
-        std::uint64_t broke_dst[3] = {0, 0, 0};
-        std::uint64_t broke_both[3] = {0, 0, 0};
-        std::uint64_t src_al[3] = {0, 0, 0}; // src gap class-aligned
-        std::uint64_t dst_al[3] = {0, 0, 0}; // dst gap class-aligned
-        std::uint64_t reopened[3] = {0, 0, 0};
-        std::uint64_t src_unaligned = 0; // a tail-span end (expected)
-        std::uint64_t dst_unaligned = 0;
-        std::map<long long, std::uint64_t> src_gaps; // class multiples
-        std::map<long long, std::uint64_t> dst_gaps;
-    };
-    CopyRunDiag copy_run_diag_;
-    bool copy_run_diag_on_ = false; // NNHAUL_COPY_RUNS, read once
 
     NodeInventory const *inv_;
     HostWorkerLane *host_lane_ = nullptr;
