@@ -88,11 +88,6 @@ jobs:
     name: NNTile 2.0 GPU
     needs: preflight
     if: needs.preflight.outputs.run == 'true'
-    # The cheems group has one GPU. Serialize with the remote-engine GPU
-    # gate (same group) so two main-branch jobs cannot exhaust it.
-    concurrency:
-      group: cheems-gpu
-      cancel-in-progress: false
     runs-on:
       group: cheems
     container:
@@ -153,7 +148,8 @@ jobs:
           set -eu
           # 1 MiB forces every non-trivial tile to be multi-chunk; this is the
           # CI gate. The suite remains runnable at other classes locally.
-          NNHAUL_CHUNK_SIZE_MB=1 sh tools/run_chunked_suite.sh build
+          NNHAUL_CHUNK_SIZE_MB=1 NNHAUL_WORKSPACE_MB=128 \
+            sh tools/run_chunked_suite.sh build
 
       - name: torch_nntile product
         shell: bash
@@ -168,7 +164,8 @@ jobs:
           PYTHONPATH=/tmp/testenv python3 torch_nntile/tools/smoke_test_wheel.py
           set +e
           (cd torch_nntile && NNTILE_ENABLE_LOCAL_COMPILER=1 PYTHONPATH=/tmp/testenv \
-            NNHAUL_CHUNK_SIZE_MB=1 python3 -m pytest -q -rs -p no:cacheprovider tests \
+            NNHAUL_CHUNK_SIZE_MB=1 NNHAUL_WORKSPACE_MB=128 \
+            python3 -m pytest -q -rs -p no:cacheprovider tests \
             --ignore=tests/test_remote_driver.py \
             --ignore=tests/test_remote_client_errors.py \
             --ignore=tests/test_executiond_cli.py \
