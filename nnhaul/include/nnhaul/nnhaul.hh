@@ -473,7 +473,7 @@ WorkerId host_worker();
  * a loud nnhaul::Error. */
 void set_default_cuda_worker(WorkerId id);
 /*! Sets the default node for CPU-body resolution. MUST name the HOST
- * node (host_worker()) in v1, else a loud nnhaul::Error. */
+ * node (host_worker()) by default, else a loud nnhaul::Error. */
 void set_default_cpu_worker(WorkerId id);
 
 /*! The duration model's loading surface (the model is supplied by the user): sets D(T, N) — the

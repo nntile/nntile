@@ -462,11 +462,6 @@ void HostWorkerLane::barrier()
 
 // ---- the seam  ----
 
-std::atomic<std::uint32_t> *HostWorkerLane::flag(EventHandle e)
-{
-    require_event_(e, "flag");
-    return &flags_[e];
-}
 
 void HostWorkerLane::set_flag(EventHandle e)
 {

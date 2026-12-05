@@ -476,6 +476,7 @@ struct RuntimeState
     DurationModel sim_model;
     std::unique_ptr<TimingPass> sim_pass;
     double simulate_makespan = 0.0;
+    double simulate_makespan_rmse = 0.0;
     // Execute-mode diagnostics stop after a model/clock fault instead of
     // consuming a partially advanced timing pass.
     bool sim_stopped = false;

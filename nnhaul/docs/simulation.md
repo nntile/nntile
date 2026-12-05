@@ -234,6 +234,7 @@ The lane-clock products follow the engine's timing pass; see
   mean 0 with infinite rmse. Profile the channels (or provide channel
   entries) when comparing candidate plans.
 - The Profile is the sole simulator cost source. `set_duration` and
-  `set_channel_rate` write wildcard/channel Profile entries; they are
-  not a second lookup tier, so `clear_profile()`/`load_profile()` fully
-  determine what the simulator sees.
+  `set_channel_rate` write wildcard/channel Profile entries; an exact
+  measured key takes precedence over the wildcard, and both live in the
+  same Profile, so `clear_profile()`/`load_profile()` fully determine
+  what the simulator sees.

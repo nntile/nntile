@@ -467,6 +467,10 @@ void test_whole_run_host_tasks()
         CHECK(res.trace[1].end == 200);
         CHECK(!res.swimlanes_full.empty());
         CHECK(!res.lanes_full.empty());
+        CHECK(std::isfinite(res.run_makespan_rmse));
+        CHECK(res.last_batch == 1);
+        CHECK(res.last_plan_seq == 0);
+        CHECK(res.lanes_touched.size() < res.lanes_full.size());
 
         // The second batch must start on the same host lane clock.
         nnhaul::Handle h2(1024);

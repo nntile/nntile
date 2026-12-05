@@ -237,13 +237,6 @@ class HostWorkerLane final : public ExecLane
     // fault stuck, THIS is the detection point: the census throws.
     void barrier() override;
 
-    // The seam's host side, both directions. flag(e) hands the raw
-    // atomic to the CUDA backend: a DEVICE lane waiting a
-    // host mint blocks on it — the cudaLaunchHostFunc gate (a blocked
-    // driver thread per gate; deferred enqueue is the other named
-    // cost) — backend mechanism, never an engine query. The returned
-    // pointer is valid until the next extend_provision().
-    std::atomic<std::uint32_t> *flag(EventHandle e);
 
     // The producer side of the seam: a lane's notify hook (the
     // fire-ring-class callback realizing a DEVICE mint on the host)
@@ -434,9 +427,6 @@ class HostWorkerLane final : public ExecLane
 // the cross-channel corner is teardown-released, recorded here.
 // `tag` is the engine's step identity — the executor encodes the
 // served op's OpRef, so the census names the exact op.
-// wait_host_flag (above) stays landed as the not-chosen v1 gate —
-// in practice a driver wedge under pipelined submission on this
-// stack.
 class DeferralBridge final
 {
   public:

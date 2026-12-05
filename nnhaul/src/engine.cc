@@ -3452,6 +3452,19 @@ void sim_run_copy_plan(RuntimeState &R, std::vector<PlanOp> ops)
     R.sim_model.task_node_rmse.clear();
     R.sim_model.channel_bytes_per_us.assign(R.inv->lane_count(), 0);
     R.sim_model.channel_rate_rmse.assign(R.inv->lane_count(), 0.0);
+    for (PlanOp const &op : plan.queue)
+    {
+        if (op.kind == PlanOpKind::TileOp)
+        {
+            // Boundary publish/gather host acts are protocol no-ops
+            // priced at mean 0 with zero variance.
+            std::uint64_t const key =
+                (static_cast<std::uint64_t>(op.u.tile_op.task) << 8) |
+                op.u.tile_op.node;
+            R.sim_model.task_node[key] = 0;
+            R.sim_model.task_node_rmse[key] = 0.0;
+        }
+    }
     for (LaneId lane = 0; lane < R.inv->lane_count(); ++lane)
     {
         double rate = 0.0;
@@ -3503,6 +3516,7 @@ void sim_run_copy_plan(RuntimeState &R, std::vector<PlanOp> ops)
     }
     R.sim_pass->retire(live);
     R.simulate_makespan = R.sim_pass->run_makespan();
+    R.simulate_makespan_rmse = R.sim_pass->run_makespan_rmse();
     R.next_plan_seq = plan.plan_seq + 1;
     R.model_read_only = true;
     R.sim_last_plan_seq = plan.plan_seq;
@@ -4904,6 +4918,7 @@ void engine_simulate_plan(RuntimeState &R, Plan const &plan,
     }
     R.sim_pass->retire(live);
     R.simulate_makespan = R.sim_pass->run_makespan();
+    R.simulate_makespan_rmse = R.sim_pass->run_makespan_rmse();
     R.simulated_plans.insert(plan.plan_seq);
     g_simulated_plans_total.fetch_add(1, std::memory_order_relaxed);
 

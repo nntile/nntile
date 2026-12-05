@@ -1076,6 +1076,7 @@ ManagerStats manager_stats()
         }
     }
     m.simulate_makespan = R->simulate_makespan;
+    m.simulate_makespan_rmse = R->simulate_makespan_rmse;
     m.deferred_sims = R->deferred_sims;
     if (R->simulated_mode)
     {

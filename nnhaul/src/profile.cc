@@ -184,7 +184,6 @@ void Profile::add_task_sample(std::string const &key, double microsec)
     std::lock_guard<std::mutex> lock(mu_);
     TaskCost &c = tasks_[key];
     observe(c.sum_, c.hypot_, c.n_evals_, c.mean_, c.rmse_, microsec);
-    user_edited_ = true;
     ++generation_;
 }
 
@@ -200,7 +199,6 @@ void Profile::add_channel_sample(std::string const &lane_name,
     ChannelCost &c = channels_[lane_name];
     observe(c.sum_, c.hypot_, c.n_evals_, c.mean_, c.rmse_,
         static_cast<double>(bytes) / microsec);
-    user_edited_ = true;
     ++generation_;
 }
 

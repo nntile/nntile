@@ -47,6 +47,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -125,6 +126,25 @@ std::string render_swimlanes(
 // The text render of an interval in microseconds.
 std::string format_microsec(double v);
 
+// ---- uncertainty provenance ----
+
+// One independent uncertainty contribution: the unique source op and
+// its duration rmse, linked to the sources already folded in. A
+// sequential chain extends in O(1); only a genuine multi-source tie
+// materialises a union.
+struct RmsePart
+{
+    std::uint64_t source = 0;
+    double rmse = 0.0;
+    std::shared_ptr<RmsePart const> next;
+};
+
+struct RmseParts
+{
+    std::shared_ptr<RmsePart const> head;
+    double rmse = 0.0;
+};
+
 // ---- the timing pass  ----
 
 // Run-scoped, like the lane clocks and the registries: constructed at
@@ -180,18 +200,14 @@ class TimingPass
     TileTable const *tiles_ = nullptr; // when set, COPYs move the
                                        // occupied span, not the class
     std::vector<double> lane_clock_; // run-absolute µs; zero at cold start
-    std::vector<double> lane_clock_rmse_;
-    // Independent uncertainty contributions per lane, keyed by the
-    // unique source op (a duration sample), so shared upstream sources
-    // are never counted twice.
-    std::vector<std::unordered_map<std::uint64_t, double>> lane_parts_;
+    // Independent uncertainty contributions per lane, with shared
+    // upstream chains so a sequential extension is O(1).
+    std::vector<RmseParts> lane_parts_;
     std::vector<bool> touched_;             // the monotone union since
                                             // cold start
     std::unordered_map<OpRef, double> owed_end_;
-    std::unordered_map<OpRef, double> owed_end_rmse_;
     std::unordered_map<OpRef, LaneId> owed_end_lane_;
-    std::unordered_map<OpRef, std::unordered_map<std::uint64_t, double>>
-        owed_parts_;
+    std::unordered_map<OpRef, RmseParts> owed_parts_;
     std::vector<SimTraceRecord> trace_;
     std::uint64_t last_plan_seq_ = 0;
     bool have_plan_ = false;
@@ -209,6 +225,7 @@ class TimingPass
 RunTiming simulate_run(std::vector<Plan> const &plans,
     NodeInventory const &inv, DurationModel const &model,
     std::vector<std::vector<std::vector<OpRef>>> const &owed_sets,
-    std::function<std::vector<OpRef>(std::size_t)> live_refs = {});
+    std::function<std::vector<OpRef>(std::size_t)> live_refs = {},
+    TileTable const *tiles = nullptr);
 
 } // namespace nnhaul

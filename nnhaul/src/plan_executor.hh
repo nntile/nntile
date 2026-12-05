@@ -58,8 +58,8 @@
  * never overtake the deferred notify that sets its flag, and the
  * mint-capture guarantee (every record call precedes its wait call)
  * holds per lane by construction. The NOT-chosen mechanism, the gate
- * host function of cuda_backend.hh's wait_host_flag (a cudaLaunchHostFunc
- * BLOCKING on the worker's flag), is empirically a driver wedge on this
+ * host-function gate blocking on the worker's flag, is empirically a
+ * driver wedge on this
  * stack (reproducible: with the gate in flight, later cudaLaunchKernel
  * calls on the engine thread stall inside libcuda while the flag's own
  * setter chain — a notify host function — cannot execute): a blocking

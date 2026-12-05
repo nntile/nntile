@@ -50,6 +50,34 @@ namespace nnhaul
 namespace
 {
 
+// Bind a device for the scope and restore the caller's device on every
+// exit, including exceptions (RAII covers vector growth/OOM).
+class CudaDeviceGuard
+{
+  public:
+    explicit CudaDeviceGuard(int ordinal)
+    {
+        if (cudaGetDevice(&previous_) == cudaSuccess &&
+            cudaSetDevice(ordinal) == cudaSuccess)
+        {
+            active_ = true;
+        }
+    }
+    ~CudaDeviceGuard()
+    {
+        if (active_)
+        {
+            (void) cudaSetDevice(previous_);
+        }
+    }
+    CudaDeviceGuard(CudaDeviceGuard const &) = delete;
+    CudaDeviceGuard &operator=(CudaDeviceGuard const &) = delete;
+
+  private:
+    int previous_ = -1;
+    bool active_ = false;
+};
+
 // The smallest power of two >= v (pow2ceil(0) == pow2ceil(1) == 1).
 // Exact for v <= 2^63; the provision arithmetic's inputs are plan op
 // counts, far below any wrap.
@@ -140,31 +168,6 @@ std::size_t limit_cuda_mem_bytes()
     return static_cast<std::size_t>(mib) << 20;
 }
 
-// The wait_host_flag gate's payload: the host worker's mint flag,
-// boxed because cudaLaunchHostFunc carries one void*. The box is
-// freed by the host function itself once it fires (or by the
-// submission-refusing caller on a failed enqueue) — the one
-// post-construction allocation, the host FIFO's own harness-fact
-// discipline.
-struct HostFlagGate
-{
-    std::atomic<std::uint32_t> *flag;
-};
-
-// The gate body: blocks its driver host-func thread on the flag —
-// the cost of this mechanism — touching no
-// CUDA API and reading no event state (the flag seam is the
-// documented backend mechanism, host_worker.hh).
-void host_flag_gate(void *arg)
-{
-    auto *gate = static_cast<HostFlagGate *>(arg);
-    while (gate->flag->load(std::memory_order_acquire) == 0u)
-    {
-        std::this_thread::yield(); // blocked, not burning
-    }
-    delete gate;
-}
-
 } // namespace
 
 // ---- CudaEventPool  ----
@@ -229,18 +232,7 @@ void CudaEventPool::extend(std::size_t new_provision)
     // half-committed, no null event ever leasable).
     // Events belong to the pool's device context, not to whatever
     // device happened to be current when the plan grew the provision.
-    int previous_device = -1;
-    if(cudaGetDevice(&previous_device) != cudaSuccess)
-    {
-        throw std::runtime_error(
-            "cuda event pool: extend cannot read the current device");
-    }
-    if(cudaSetDevice(ordinal_) != cudaSuccess)
-    {
-        throw std::runtime_error(
-            "cuda event pool: extend cannot bind device " +
-            std::to_string(ordinal_));
-    }
+    CudaDeviceGuard const guard(ordinal_);
     std::vector<cudaEvent_t> fresh(new_provision - provision_);
     for (std::size_t i = 0; i < fresh.size(); ++i)
     {
@@ -255,20 +247,12 @@ void CudaEventPool::extend(std::size_t new_provision)
                     cudaEventDestroy(e);
                 }
             }
-            if(previous_device >= 0)
-            {
-                (void) cudaSetDevice(previous_device);
-            }
             throw std::runtime_error(
                 "cuda event pool: extend's cudaEventCreateWithFlags(#" +
                 std::to_string(provision_ + i) + ") on device " +
                 std::to_string(ordinal_) + " failed: " +
                 cudaGetErrorString(err));
         }
-    }
-    if(previous_device >= 0)
-    {
-        (void) cudaSetDevice(previous_device);
     }
     std::lock_guard<std::mutex> lock(events_mu_);
     // The leased bitmap RESIZES, never resets: leases from plans still
@@ -401,15 +385,7 @@ class CudaProfilePump
     CudaProfilePump(int ordinal, cudaStream_t stream):
         ordinal_(ordinal), stream_(stream)
     {
-        int prev = -1;
-        (void) cudaGetDevice(&prev);
-        cudaError_t dev_err = cudaSetDevice(ordinal_);
-        if (dev_err != cudaSuccess)
-        {
-            throw std::runtime_error(
-                "cuda profile pump (device " + std::to_string(ordinal_) +
-                "): cudaSetDevice failed: " + cudaGetErrorString(dev_err));
-        }
+        CudaDeviceGuard const guard(ordinal_);
         constexpr std::size_t kCap = 4096;
         slots_.resize(kCap);
         free_.reserve(kCap);
@@ -423,7 +399,6 @@ class CudaProfilePump
                 {
                     (void) cudaEventDestroy(slots_[j].event);
                 }
-                (void) cudaSetDevice(prev);
                 throw std::runtime_error(
                     "cuda profile pump (device " +
                     std::to_string(ordinal_) +
@@ -432,7 +407,6 @@ class CudaProfilePump
             }
             free_.push_back(i);
         }
-        (void) cudaSetDevice(prev);
         // Reverse so acquisition walks memory forward (diagnostics only).
         std::reverse(free_.begin(), free_.end());
         try
@@ -545,11 +519,8 @@ class CudaProfilePump
         s.channel = channel;
         // The caller may be the engine thread or a bridge waiter; make
         // the lane's device current for the record.
-        int prev = -1;
-        (void) cudaGetDevice(&prev);
-        (void) cudaSetDevice(ordinal_);
+        CudaDeviceGuard const guard(ordinal_);
         cudaError_t const err = cudaEventRecord(s.event, stream_);
-        (void) cudaSetDevice(prev);
         if (err != cudaSuccess)
         {
             free_.push_back(idx);
@@ -882,21 +853,6 @@ void CudaEventPool::join(EventHandle e)
     }
 }
 
-void CudaLaneOps::wait_host_flag(
-    HostWorkerLane &host, EventHandle host_e)
-{
-    std::atomic<std::uint32_t> *flag = host.flag(host_e); // loud on range
-    auto *gate = new HostFlagGate{flag};
-    cudaError_t err = cudaLaunchHostFunc(stream_, host_flag_gate, gate);
-    if (err != cudaSuccess)
-    {
-        delete gate;
-        throw std::runtime_error(
-            "cuda backend: the host-mint gate's cudaLaunchHostFunc on "
-            "device " + std::to_string(ordinal_) + " failed: " +
-            cudaGetErrorString(err) + " — refused at submission");
-    }
-}
 
 // ---- the stamp mechanism, the device-lane realization ----
 
@@ -1204,6 +1160,7 @@ bool CudaExecLane::allocate_segment(std::size_t seg_chunks)
         return false;
     }
     std::size_t const bytes = seg_chunks * chunk_class_bytes();
+    CudaDeviceGuard const guard(ordinal());
     void *seg = nullptr;
     if (cudaMalloc(&seg, bytes) != cudaSuccess || seg == nullptr)
     {

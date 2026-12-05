@@ -25,7 +25,7 @@
  * NOTHING here names logical chunks, tiles, plans, or scheduling —
  * lanes, bytes, and registrations only; every plan concept is the
  * engine plane's. Nothing is allocated after construction but the one
- * self-freeing gate box per wait_host_flag() enqueue and the stamp
+ * stamp
  * provision's growth to its working set (recycled at the harvests, never
  * shrunk) — the same harness-fact discipline as the host lane's
  * unbounded FIFO.
@@ -38,7 +38,6 @@
 #pragma once
 
 #include "backend.hh"
-#include "host_worker.hh" // wait_host_flag's seam
 
 #include <nnhaul/defs.h>
 
@@ -282,7 +281,6 @@ class CudaLaneOps
     // this stack (the DeferralBridge's comment carries the finding) —
     // kept as an option. HAZARD: if the host lane faults so the mint
     // never fires, this lane's barrier waits forever.
-    void wait_host_flag(HostWorkerLane &host, EventHandle host_e);
 
 
     cudaStream_t stream() const { return stream_; }
@@ -451,10 +449,6 @@ class CudaExecLane final : public ExecLane
 
     // The device-waits-host-mint gate (CudaLaneOps's
     // mechanism, this lane's stream).
-    void wait_host_flag(HostWorkerLane &host, EventHandle host_e)
-    {
-        ops_.wait_host_flag(host, host_e);
-    }
 
 
     // The SOFT-CEILING precedence for this device's arena growth, in

@@ -149,6 +149,55 @@ double modeled_duration_rmse(PlanOp const &op, LaneId lane,
         (model.channel_rate_rmse[lane] / rate);
 }
 
+RmseParts add_part(RmseParts const &base, std::uint64_t source,
+    double rmse)
+{
+    if (rmse == 0.0)
+    {
+        return base;
+    }
+    auto node = std::make_shared<RmsePart>();
+    node->source = source;
+    node->rmse = rmse;
+    node->next = base.head;
+    return RmseParts{node, std::hypot(base.rmse, rmse)};
+}
+
+RmseParts union_parts(std::vector<RmseParts const *> const &in)
+{
+    if (in.empty())
+    {
+        return RmseParts{};
+    }
+    bool same = true;
+    for (std::size_t i = 1; i < in.size(); ++i)
+    {
+        if (in[i]->head != in[0]->head)
+        {
+            same = false;
+            break;
+        }
+    }
+    if (same)
+    {
+        return *in[0];
+    }
+    std::unordered_map<std::uint64_t, double> merged;
+    for (RmseParts const *p : in)
+    {
+        for (auto n = p->head; n != nullptr; n = n->next)
+        {
+            merged[n->source] = n->rmse;
+        }
+    }
+    RmseParts out;
+    for (auto const &kv : merged)
+    {
+        out = add_part(out, kv.first, kv.second);
+    }
+    return out;
+}
+
 } // namespace
 
 // ---- the timing pass  ----
@@ -160,7 +209,6 @@ TimingPass::TimingPass(NodeInventory const &inv, DurationModel const &model,
     // Cold start: every lane clock zero, run-absolute; the touched
     // union empty. The lane set is inventory truth, static for the run.
     lane_clock_.assign(inv.lane_count(), 0);
-    lane_clock_rmse_.assign(inv.lane_count(), 0.0);
     lane_parts_.resize(inv.lane_count());
     touched_.assign(inv.lane_count(), false);
 }
@@ -189,23 +237,7 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
     PlanTiming out;
     bool plan_infinite_rmse = false;
     bool have_local_max = false;
-    // Independent uncertainty contributions at the current local max,
-    // keyed by the unique source op. Shared upstream sources merge once.
-    std::unordered_map<std::uint64_t, double> local_max_parts;
-    auto parts_rmse = [](auto const &parts) {
-        double v = 0.0;
-        for (auto const &kv : parts)
-        {
-            v = std::hypot(v, kv.second);
-        }
-        return v;
-    };
-    auto merge_parts = [](auto &dst, auto const &src) {
-        for (auto const &kv : src)
-        {
-            dst[kv.first] = kv.second;
-        }
-    };
+    RmseParts local_max_parts;
     for (std::size_t p = 0; p < plan.queue.size(); ++p)
     {
         PlanOp const &op = plan.queue[p];
@@ -264,10 +296,10 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         // Union every independent contribution represented at that
         // start: the own lane's when it ties the maximum, and each owed
         // end's when it ties.
-        std::unordered_map<std::uint64_t, double> parts;
+        std::vector<RmseParts const *> terms;
         if (almost_equal(lane_clock_[l], start))
         {
-            merge_parts(parts, lane_parts_[l]);
+            terms.push_back(&lane_parts_[l]);
         }
         if (p < owed_sets.size())
         {
@@ -280,18 +312,14 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
                 }
                 if (almost_equal(owed_end_.at(a), start))
                 {
-                    merge_parts(parts, owed_parts_.at(a));
+                    terms.push_back(&owed_parts_.at(a));
                 }
             }
         }
-
+        RmseParts parts = union_parts(terms);
         OpRef const ref = make_op_ref(plan.plan_seq, p);
-        if (d_rmse != 0.0)
-        {
-            parts[ref] = d_rmse;
-        }
-        double end_rmse = parts_rmse(parts);
-        if (!std::isfinite(d_rmse) || !std::isfinite(end_rmse))
+        parts = add_part(parts, ref, d_rmse);
+        if (!std::isfinite(parts.rmse))
         {
             plan_infinite_rmse = true;
         }
@@ -304,10 +332,8 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
                 where(plan.plan_seq, p));
         }
         lane_clock_[l] = end;
-        lane_clock_rmse_[l] = end_rmse;
         lane_parts_[l] = parts;
         owed_end_[ref] = end;
-        owed_end_rmse_[ref] = end_rmse;
         owed_end_lane_[ref] = l;
         owed_parts_[ref] = parts;
         touched_[l] = true;
@@ -321,13 +347,15 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         {
             out.local_makespan = end;
             local_max_parts = parts;
-            out.local_makespan_rmse = end_rmse;
+            out.local_makespan_rmse = parts.rmse;
             have_local_max = true;
         }
         else if (almost_equal(end, out.local_makespan))
         {
-            merge_parts(local_max_parts, parts);
-            out.local_makespan_rmse = parts_rmse(local_max_parts);
+            std::vector<RmseParts const *> tied = {&local_max_parts,
+                &parts};
+            local_max_parts = union_parts(tied);
+            out.local_makespan_rmse = local_max_parts.rmse;
         }
     }
 
@@ -359,7 +387,6 @@ void TimingPass::retire(std::vector<OpRef> const &live_refs)
     if (live_refs.empty())
     {
         owed_end_.clear();
-        owed_end_rmse_.clear();
         owed_end_lane_.clear();
         owed_parts_.clear();
         return;
@@ -369,7 +396,6 @@ void TimingPass::retire(std::vector<OpRef> const &live_refs)
     {
         if (live.find(it->first) == live.end())
         {
-            owed_end_rmse_.erase(it->first);
             owed_end_lane_.erase(it->first);
             owed_parts_.erase(it->first);
             it = owed_end_.erase(it);
@@ -421,20 +447,12 @@ double TimingPass::run_makespan_rmse() const
             at_max.push_back(l);
         }
     }
-    std::unordered_map<std::uint64_t, double> parts;
+    std::vector<RmseParts const *> terms;
     for (std::size_t const l : at_max)
     {
-        for (auto const &kv : lane_parts_[l])
-        {
-            parts[kv.first] = kv.second;
-        }
+        terms.push_back(&lane_parts_[l]);
     }
-    double rmse = 0.0;
-    for (auto const &kv : parts)
-    {
-        rmse = std::hypot(rmse, kv.second);
-    }
-    return rmse;
+    return union_parts(terms).rmse;
 }
 
 std::vector<SimTraceRecord> const &TimingPass::trace() const
@@ -530,7 +548,8 @@ std::string render_swimlanes(
 RunTiming simulate_run(std::vector<Plan> const &plans,
     NodeInventory const &inv, DurationModel const &model,
     std::vector<std::vector<std::vector<OpRef>>> const &owed_sets,
-    std::function<std::vector<OpRef>(std::size_t)> live_refs)
+    std::function<std::vector<OpRef>(std::size_t)> live_refs,
+    TileTable const *tiles)
 {
     if (owed_sets.size() > plans.size())
     {
@@ -540,7 +559,7 @@ RunTiming simulate_run(std::vector<Plan> const &plans,
             " plans - at most one per plan");
     }
 
-    TimingPass pass(inv, model);
+    TimingPass pass(inv, model, tiles);
     RunTiming out;
     for (std::size_t i = 0; i < plans.size(); ++i)
     {

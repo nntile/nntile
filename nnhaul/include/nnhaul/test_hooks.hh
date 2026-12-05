@@ -91,6 +91,7 @@ struct ManagerStats
      * any plan): local makespans measure plans, this measures the
      * run. */
     double simulate_makespan = 0.0;
+    double simulate_makespan_rmse = 0.0;
     /*! Deferred boundary plans the execute-mode diagnostic simulated. */
     std::uint64_t deferred_sims = 0;
     /*! True in simulate-only mode. The kind counters above then count
