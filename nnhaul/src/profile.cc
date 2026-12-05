@@ -275,7 +275,7 @@ std::string Profile::text() const
     std::ostringstream out;
     out.imbue(std::locale::classic());
     out << std::setprecision(17);
-    out << "# nnhaul profile 3\n";
+    out << "# nnhaul profile 1\n";
     out << "# task\t<key>\t<mean_microsec>\t<rmse_microsec>\t<n>"
         << "\t<sum>\t<hypot>\n";
     for (std::string const &k : tk)
@@ -319,7 +319,6 @@ void Profile::load_text(std::string const &text)
     std::istringstream in(text);
     std::string line;
     std::size_t lineno = 0;
-    bool version_ok = false;
     auto parse_u64 = [&](std::string const &s, char const *what,
                          std::uint64_t &out) {
         if (!s.empty() && (s[0] == '-' || s[0] == '+'))
@@ -349,7 +348,7 @@ void Profile::load_text(std::string const &text)
         }
         return v;
     };
-    int version = 0;
+    bool header_seen = false;
     while (std::getline(in, line))
     {
         ++lineno;
@@ -364,24 +363,22 @@ void Profile::load_text(std::string const &text)
         {
             line.pop_back(); // CRLF, so a Windows edit still loads
         }
-        if (line == "# nnhaul profile 1" || line == "# nnhaul profile 2" ||
-            line == "# nnhaul profile 3")
+        if (line == "# nnhaul profile 1")
         {
-            int const v = line.back() - '0';
-            if (version != 0 && version != v)
-            {
-                throw Error("profile: line " + std::to_string(lineno) +
-                            " mixes profile versions");
-            }
-            version = v;
-            version_ok = true;
+            header_seen = true;
             continue;
+        }
+        if (line.rfind("# nnhaul profile ", 0) == 0)
+        {
+            throw Error("profile: line " + std::to_string(lineno) +
+                        " has an unsupported version; expected "
+                        "'# nnhaul profile 1'");
         }
         if (line.empty() || line[0] == '#')
         {
             continue;
         }
-        if (version == 0)
+        if (!header_seen)
         {
             throw Error("profile: line " + std::to_string(lineno) +
                         " appears before the version header");
@@ -399,131 +396,36 @@ void Profile::load_text(std::string const &text)
             }
             at = tab + 1;
         }
-        // Version 2 rows are the full statistic form. The legacy 4-column
-        // task and 4/6-column channel rows belong to version 1 only, so a
-        // truncated version-2 row cannot be silently reinterpreted.
-        bool const stat_form = version >= 2;
-        if (fields.size() < 2 || fields[1].empty() ||
-            (stat_form ? fields.size() != 7
-                       : (fields.size() != 4 && fields.size() != 6)))
+        if (fields.size() != 7 || fields[1].empty())
         {
             throw Error("profile: line " + std::to_string(lineno) +
-                        (stat_form
-                         ? " is not '<kind>\t<key>\t<mean>\t<rmse>\t<n>"
-                           "\t<sum>\t<hypot>'"
-                         : " is not a legacy 4- or 6-column row"));
+                        " is not '<kind>\t<key>\t<mean>\t<rmse>\t<n>"
+                        "\t<sum>\t<hypot>'");
         }
         std::uint64_t n = 0;
-        double mean = 0.0;
-        double rmse = 0.0;
-        double sum = 0.0;
-        double hypot = 0.0;
-        if (stat_form)
-        {
-            parse_u64(fields[4], "n", n);
-            if (n == 0)
-            {
-                throw Error("profile: line " + std::to_string(lineno) +
-                            " has a zero evaluation count");
-            }
-            if (n > static_cast<std::uint64_t>(
-                    std::numeric_limits<std::int64_t>::max()))
-            {
-                throw Error("profile: line " + std::to_string(lineno) +
-                            " has a too-large evaluation count");
-            }
-            mean = parse_double(fields[2], "mean", false);
-            rmse = parse_double(fields[3], "rmse", false);
-            if (version < 3)
-            {
-                // Versions 1-2 stored task durations in nanoseconds and
-                // channel rates in bytes per nanosecond; this format
-                // stores microseconds and bytes per microsecond.
-                if (fields[0] == "channel")
-                {
-                    mean *= 1000.0;
-                    rmse *= 1000.0;
-                }
-                else
-                {
-                    mean /= 1000.0;
-                    rmse /= 1000.0;
-                }
-            }
-            sum = mean * static_cast<double>(n);
-            double const ms = mean * mean + rmse * rmse;
-            hypot = std::isfinite(ms)
-                ? std::sqrt(ms * static_cast<double>(n))
-                : std::numeric_limits<double>::infinity();
-            if (!std::isfinite(sum) || !std::isfinite(hypot))
-            {
-                throw Error("profile: line " + std::to_string(lineno) +
-                            " has overflowing statistics");
-            }
-        }
-        else if (fields.size() == 6)
-        {
-            if (fields[0] != "channel")
-            {
-                throw Error("profile: line " + std::to_string(lineno) +
-                            " has extra fields on a task line");
-            }
-            parse_u64(fields[3], "samples", n);
-            if (n == 0 ||
-                n > static_cast<std::uint64_t>(
-                    std::numeric_limits<std::int64_t>::max()))
-            {
-                throw Error("profile: line " + std::to_string(lineno) +
-                            " has an invalid sample count");
-            }
-            mean = parse_double(fields[2], "channel rate", true);
-            if (version < 3)
-            {
-                // Versions 1-2 stored bytes per nanosecond.
-                mean *= 1000.0;
-            }
-            (void)parse_double(fields[4], "total bytes", true);
-            (void)parse_double(fields[5], "total microseconds", true);
-            rmse = 0.0;
-            sum = mean * static_cast<double>(n);
-            hypot = mean * std::sqrt(static_cast<double>(n));
-        }
-        else
-        {
-            parse_u64(fields[3], "samples", n);
-            if (n == 0 ||
-                n > static_cast<std::uint64_t>(
-                    std::numeric_limits<std::int64_t>::max()))
-            {
-                throw Error("profile: line " + std::to_string(lineno) +
-                            " has an invalid sample count");
-            }
-            mean = parse_double(fields[2], "value", false);
-            if (fields[0] == "channel")
-            {
-                mean = parse_double(fields[2], "channel rate", true);
-            }
-            if (version < 3)
-            {
-                // Version 1 stored task durations in nanoseconds and
-                // channel rates in bytes per nanosecond.
-                if (fields[0] == "channel")
-                {
-                    mean *= 1000.0;
-                }
-                else
-                {
-                    mean /= 1000.0;
-                }
-            }
-            rmse = 0.0;
-            sum = mean * static_cast<double>(n);
-            hypot = mean * std::sqrt(static_cast<double>(n));
-        }
-        if (!stat_form && (!std::isfinite(sum) || !std::isfinite(hypot)))
+        parse_u64(fields[4], "n", n);
+        if (n == 0)
         {
             throw Error("profile: line " + std::to_string(lineno) +
-                        " has overflowing legacy statistics");
+                        " has a zero evaluation count");
+        }
+        if (n > static_cast<std::uint64_t>(
+                std::numeric_limits<std::int64_t>::max()))
+        {
+            throw Error("profile: line " + std::to_string(lineno) +
+                        " has a too-large evaluation count");
+        }
+        double const mean = parse_double(fields[2], "mean", false);
+        double const rmse = parse_double(fields[3], "rmse", false);
+        double const sum = mean * static_cast<double>(n);
+        double const ms = mean * mean + rmse * rmse;
+        double const hypot = std::isfinite(ms)
+            ? std::sqrt(ms * static_cast<double>(n))
+            : std::numeric_limits<double>::infinity();
+        if (!std::isfinite(sum) || !std::isfinite(hypot))
+        {
+            throw Error("profile: line " + std::to_string(lineno) +
+                        " has overflowing statistics");
         }
         if (fields[0] == "task")
         {
@@ -569,10 +471,9 @@ void Profile::load_text(std::string const &text)
                         " names unknown kind '" + fields[0] + "'");
         }
     }
-    if (!version_ok)
+    if (!header_seen)
     {
-        throw Error("profile: missing '# nnhaul profile 1', "
-                    "'# nnhaul profile 2', or '# nnhaul profile 3' header");
+        throw Error("profile: missing '# nnhaul profile 1' header");
     }
     std::lock_guard<std::mutex> lock(mu_);
     tasks_.swap(tasks);

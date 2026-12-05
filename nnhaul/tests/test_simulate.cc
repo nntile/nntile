@@ -743,7 +743,7 @@ void test_profile_editing_and_strict_load()
     std::remove(path);
 
     prof.clear();
-    prof.load_text("# nnhaul profile 3\n"
+    prof.load_text("# nnhaul profile 1\n"
                    "channel\tchan(0,1)\t256\t0\t2\t512\t362.03867196751237\n");
     auto legacy = prof.channel("chan(0,1)");
     CHECK(legacy.has_value());
@@ -751,7 +751,7 @@ void test_profile_editing_and_strict_load()
     CHECK(legacy->rmse_rate() == 0.0);
 
     prof.clear();
-    prof.load_text("# nnhaul profile 3\n"
+    prof.load_text("# nnhaul profile 1\n"
                    "task\tk@node=0\t10\t4\t4\t40\t21.540659228538015\n");
     auto legacy_task = prof.task("k@node=0");
     CHECK(legacy_task.has_value());
@@ -769,33 +769,6 @@ void test_profile_editing_and_strict_load()
     CHECK(std::abs(round->rmse() - 5.366563145999495) < 1e-12);
     std::remove("/tmp/nnhaul-profile-rmse.txt");
 
-    // Versions 1-2 stored nanoseconds; loading converts to
-    // microseconds.
-    prof.clear();
-    prof.load_text("# nnhaul profile 1\n"
-                   "channel\tchan(0,1)\t256\t2\t1024\t4\n"
-                   "task\tk@node=0\t10\t4\n");
-    auto old_chan = prof.channel("chan(0,1)");
-    auto old_task = prof.task("k@node=0");
-    CHECK(old_chan.has_value());
-    CHECK(old_task.has_value());
-    CHECK(old_chan->mean_rate() == 256000.0);
-    CHECK(old_task->mean() == 0.01);
-
-    // Version 2 uses the same seven-column stat form as version 3, but
-    // its channel rates are bytes per nanosecond: scaling must differ
-    // by kind.
-    prof.clear();
-    prof.load_text("# nnhaul profile 2\n"
-                   "channel\tchan(0,1)\t256\t0\t2\t512\t362.03867196751237\n"
-                   "task\tk@node=0\t10\t0\t1\t10\t10\n");
-    auto v2_chan = prof.channel("chan(0,1)");
-    auto v2_task = prof.task("k@node=0");
-    CHECK(v2_chan.has_value());
-    CHECK(v2_task.has_value());
-    CHECK(v2_chan->mean_rate() == 256000.0);
-    CHECK(v2_task->mean() == 0.01);
-
     bool threw = false;
     try
     {
@@ -811,8 +784,8 @@ void test_profile_editing_and_strict_load()
     try
     {
         prof.load_text("# nnhaul profile 1\n"
-                       "task\tk@node=0\t1\t1\n"
-                       "task\tk@node=0\t2\t1\n");
+                       "task\tk@node=0\t1\t0\t1\t1\t1\n"
+                       "task\tk@node=0\t2\t0\t1\t2\t2\n");
     }
     catch (std::exception const &)
     {
@@ -834,7 +807,7 @@ void test_profile_editing_and_strict_load()
     try
     {
         prof.load_text("# nnhaul profile 1\n"
-                       "channel\tchan(0,1)\t0\t1\n");
+                       "channel\tchan(0,1)\t0\t0\t1\t0\t0\n");
     }
     catch (std::exception const &)
     {
@@ -842,12 +815,11 @@ void test_profile_editing_and_strict_load()
     }
     CHECK(threw);
 
-    // A version-2 row must be complete; truncation is not reinterpreted
-    // as a legacy row.
+    // A row must be complete; truncation is not reinterpreted.
     threw = false;
     try
     {
-        prof.load_text("# nnhaul profile 2\n"
+        prof.load_text("# nnhaul profile 1\n"
                        "task\tk@node=0\t10\t4\n");
     }
     catch (std::exception const &)
@@ -858,7 +830,7 @@ void test_profile_editing_and_strict_load()
     threw = false;
     try
     {
-        prof.load_text("# nnhaul profile 2\n"
+        prof.load_text("# nnhaul profile 1\n"
                        "channel\tchan(0,1)\t256\t4\t3\t768\n");
     }
     catch (std::exception const &)
@@ -869,7 +841,7 @@ void test_profile_editing_and_strict_load()
     threw = false;
     try
     {
-        prof.load_text("# nnhaul profile 2\n"
+        prof.load_text("# nnhaul profile 1\n"
                        "task\tk@node=0\t10\tinf\t2\t20\tinf\n");
     }
     catch (std::exception const &)
@@ -882,7 +854,7 @@ void test_profile_editing_and_strict_load()
     threw = false;
     try
     {
-        prof.load_text("# nnhaul profile 3\ngarbage\n");
+        prof.load_text("# nnhaul profile 1\ngarbage\n");
     }
     catch (std::exception const &)
     {
@@ -891,7 +863,7 @@ void test_profile_editing_and_strict_load()
     CHECK(threw);
     // CRLF and a UTF-8 BOM are accepted for human-edited files.
     prof.clear();
-    prof.load_text("\xEF\xBB\xBF# nnhaul profile 3\r\n"
+    prof.load_text("\xEF\xBB\xBF# nnhaul profile 1\r\n"
                    "task\tk@node=0\t1\t0\t1\t1\t1\r\n");
     auto crlf = prof.task("k@node=0");
     CHECK(crlf.has_value());
@@ -900,7 +872,7 @@ void test_profile_editing_and_strict_load()
     threw = false;
     try
     {
-        prof.load_text("# nnhaul profile 3\n"
+        prof.load_text("# nnhaul profile 1\n"
                        "task\tk@node=0\t-1\t0\t1\t-1\t1\n");
     }
     catch (std::exception const &)
