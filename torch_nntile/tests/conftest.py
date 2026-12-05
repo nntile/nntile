@@ -75,17 +75,19 @@ import pytest  # noqa: E402
 import torch  # noqa: E402
 
 # The full suite shares one GPU with its own child processes (profile
-# pumps, remote clients). Leave a fixed reserve so a child can still
-# create a CUDA context; the product default is uncapped. A caller that
-# wants a specific budget sets NNHAUL_LIMIT_CUDA_MEM before pytest.
+# pumps, remote clients) and, in CI, with the Remote-engine GPU job. Cap
+# this session at min(4 GiB, half the free VRAM): the product default is
+# uncapped, but a bounded session leaves room for a child CUDA context
+# and a peer process. A caller that wants a specific budget sets
+# NNHAUL_LIMIT_CUDA_MEM before pytest.
 if "NNHAUL_LIMIT_CUDA_MEM" not in os.environ:
     try:
         _free_bytes, _ = torch.cuda.mem_get_info()
     except Exception:
         pass
     else:
-        _reserve = 2 << 30
-        _usable = max(_free_bytes - _reserve, 256 << 20)
+        _usable = min(_free_bytes // 2, 4 << 30)
+        _usable = max(_usable, 256 << 20)
         os.environ["NNHAUL_LIMIT_CUDA_MEM"] = str(_usable >> 20)
 
 import torch_nntile  # noqa: E402
