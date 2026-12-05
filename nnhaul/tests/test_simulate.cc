@@ -355,12 +355,14 @@ void test_release_after_simulated_fault()
 
 void test_shutdown_flushes_unsignaled_pending()
 {
+    std::uint64_t const before = nnhaul::simulated_plans_total();
     nnhaul::init_simulated(1, {}, 0, 0);
     nnhaul::Handle h(1024);
     nnhaul::Codelet w("flush-w", &noop_body, nullptr, nullptr);
     nnhaul::insert(w, {{&h, nnhaul::Access::Write}}, nullptr, 0);
     // No signal_graph_end: shutdown must simulate the pending batch.
     nnhaul::shutdown();
+    CHECK(nnhaul::simulated_plans_total() > before);
 }
 
 void test_pinned_host_binding_not_evicted()
@@ -500,6 +502,9 @@ void test_whole_run_host_tasks()
 
 void test_env_init_simulation()
 {
+    char const *old = std::getenv("NNHAUL_SIMULATE");
+    std::string const saved = old == nullptr ? "" : old;
+    bool const had = old != nullptr;
     setenv("NNHAUL_SIMULATE", "1", 1);
     nnhaul::init(0, 1, 0, 0);
     CHECK(nnhaul::is_simulated());
@@ -514,7 +519,14 @@ void test_env_init_simulation()
         CHECK(res.run_makespan == 7);
     }
     nnhaul::shutdown();
-    unsetenv("NNHAUL_SIMULATE");
+    if (had)
+    {
+        setenv("NNHAUL_SIMULATE", saved.c_str(), 1);
+    }
+    else
+    {
+        unsetenv("NNHAUL_SIMULATE");
+    }
 }
 
 
@@ -544,7 +556,8 @@ void test_profile_roundtrip_and_precedence()
     prof.clear();
     prof.set_task("codelet=prof@node=1", 7);
     prof.set_channel("chan(0,1)", 512);
-    (void)text;
+    CHECK(text.find("# nnhaul profile 1") != std::string::npos);
+    CHECK(text.find("codelet=prof@node=1") != std::string::npos);
 
     // The Profile is the only cost source.
     nnhaul::init_simulated(1, {}, 0, 0);
@@ -697,6 +710,13 @@ void test_profile_disabled_records_nothing()
 
 void test_profile_default_path()
 {
+    char const *old_home = std::getenv("HOME");
+    std::string const saved_home = old_home == nullptr ? "" : old_home;
+    bool const had_home = old_home != nullptr;
+    char const *old_path = std::getenv("NNHAUL_PROFILE_PATH");
+    std::string const saved_path = old_path == nullptr ? "" : old_path;
+    bool const had_path = old_path != nullptr;
+
     unsetenv("NNHAUL_PROFILE_PATH");
     setenv("HOME", "/tmp/nnhaul-home", 1);
     CHECK(nnhaul::profile_enabled());
@@ -706,6 +726,23 @@ void test_profile_default_path()
     CHECK(nnhaul::profile_path() == "/tmp/custom.prof");
     setenv("NNHAUL_PROFILE_PATH", "0", 1);
     CHECK(!nnhaul::profile_enabled());
+
+    if (had_home)
+    {
+        setenv("HOME", saved_home.c_str(), 1);
+    }
+    else
+    {
+        unsetenv("HOME");
+    }
+    if (had_path)
+    {
+        setenv("NNHAUL_PROFILE_PATH", saved_path.c_str(), 1);
+    }
+    else
+    {
+        unsetenv("NNHAUL_PROFILE_PATH");
+    }
 }
 
 

@@ -138,9 +138,6 @@ PlanExecutor::PlanExecutor(NodeInventory const &inv,
 {
     // The gate-diagnosis flag (NNHAUL_GATE_TRACE): the gate histogram.
     gate_trace_ = std::getenv("NNHAUL_GATE_TRACE") != nullptr;
-    // The per-stream pumps are active exactly when profiling is on;
-    // tracing is orthogonal (it uses the lane stamps).
-    event_timing_ = profile_mode_;
     host_mint_pool_ = host_mint_pool;
     host_mint_record_ = std::move(host_mint_record);
     if (host_mint_pool_ == nullptr || !host_mint_record_)
@@ -1226,7 +1223,7 @@ void PlanExecutor::issue_wait(
             }
         }
     }
-    if (event_timing_ && consumer != host_exec_lane_)
+    if (profile_mode_ && consumer != host_exec_lane_)
     {
         // The wait itself is not a cost, but its end is the boundary the
         // following task's duration starts from.
@@ -1954,7 +1951,7 @@ std::size_t PlanExecutor::issue(Plan const &plan)
             }
 
             // The dispatch.
-            if (event_timing_ && lane != host_exec_lane_ &&
+            if (profile_mode_ && lane != host_exec_lane_ &&
                 plan_first_op[static_cast<std::size_t>(lane)] != 0)
             {
                 // A plan-start boundary: the next task's delta begins at
@@ -1965,7 +1962,7 @@ std::size_t PlanExecutor::issue(Plan const &plan)
                 plan_first_op[static_cast<std::size_t>(lane)] = 0;
             }
             std::string const *task_profile_key = nullptr;
-            if (event_timing_ && op.kind == PlanOpKind::TileOp &&
+            if (profile_mode_ && op.kind == PlanOpKind::TileOp &&
                 profile_key_resolver_)
             {
                 task_profile_key =
@@ -1982,7 +1979,7 @@ std::size_t PlanExecutor::issue(Plan const &plan)
                 }
             }
 
-            if (event_timing_ && lane != host_exec_lane_)
+            if (profile_mode_ && lane != host_exec_lane_)
             {
                 if (op.kind == PlanOpKind::TileOp)
                 {

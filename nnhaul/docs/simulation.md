@@ -166,7 +166,8 @@ print(torch_nntile.simulation_result()["run_makespan"])
 placeholders; no code is computed). A read acquire prices the D2H COPYs it
 would issue (including a refresh when the host replica is outdated); a
 read's gather IS those priced D2H copies. The write publish step (a no-op
-host TILE_OP) is not priced. When the host pool must evict, victim-rescue
+host TILE_OP) is priced at zero and appears as a zero-duration trace
+record. When the host pool must evict, victim-rescue
 COPIES to a device chunk are priced. `simulation_result()` readouts are
 therefore structural estimates, not values. `stats().simulated` is true.
 `NNHAUL_SIM_PEERS` selects the virtual peer matrix for the **env/init()**

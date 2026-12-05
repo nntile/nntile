@@ -57,6 +57,12 @@ thread_local Tls tls;
 
 std::unique_ptr<RuntimeState> rt;
 std::atomic<std::uint64_t> g_runtime_generation{0};
+std::atomic<std::uint64_t> g_simulated_plans_total{0};
+
+std::uint64_t engine_simulated_plans_total()
+{
+    return g_simulated_plans_total.load(std::memory_order_relaxed);
+}
 std::mutex api_mu;
 
 // ---- the dead-pending intrusive list (the O(1) handle list) ----
@@ -945,7 +951,6 @@ void run_plan(RuntimeState &R, Plan &plan,
     {
         try
         {
-            engine_validate_sim_model(R, plan, in);
             for (std::size_t n = 0; n < plan.growth.size(); ++n)
             {
                 if (plan.growth[n] != 0)
@@ -959,7 +964,6 @@ void run_plan(RuntimeState &R, Plan &plan,
         }
         catch (std::exception const &e)
         {
-            R.simulation_faulted = true;
             R.set_error(e.what());
             throw Error(e.what());
         }
@@ -1022,14 +1026,6 @@ void run_plan(RuntimeState &R, Plan &plan,
     catch (std::exception const &)
     {
         // Diagnostic-only.
-    }
-    try
-    {
-        engine_profile_plan(R, plan);
-    }
-    catch (std::exception const &)
-    {
-        // Profiling is diagnostic; never fail the run.
     }
 }
 
@@ -1216,16 +1212,8 @@ TaskId engine_intern_symbol(RuntimeState &R, Codelet &codelet,
     R.runnable.add(id, runnable_nodes_of(codelet, *R.inv));
     R.task_codelet.emplace(id, codelet.id());
     {
-        std::string cname = codelet.name();
-        for (char &ch : cname)
-        {
-            if (ch == ';' || ch == '=' || ch == '@' || ch == ':' ||
-                ch == ',' || ch == '#' || ch == '\t' || ch == '\n')
-            {
-                ch = '_';
-            }
-        }
-        std::string key = "codelet=" + cname + ";shapes=";
+        std::string key = "codelet=" + profile_sanitize(codelet.name()) +
+            ";shapes=";
         static const char ac[3] = {'r', 'w', 'b'};
         for (BufShape const &sh : shapes)
         {
@@ -1918,8 +1906,6 @@ void engine_init(int ncpu, int ncuda, std::size_t cpu_cap_bytes,
     {
         if (profile_enabled())
         {
-            R.profile_collect = true;
-            R.profile_pump_active = true;
             R.profile_path = profile_path();
             if (!R.profile_path.empty())
             {
@@ -2389,11 +2375,13 @@ void engine_shutdown()
     R.host_lane->drain_for_teardown(); // FIFO empty; lane still alive
     R.bridge.reset(); // waiters stop (the lane it kicks still exists)
     // Stop the per-stream profile pumps while the lane-name key storage
-    // (owned by the executor) and every stream are still alive.
+    // (owned by the executor) and every stream are still alive. Flush
+    // first so the final samples are published before the save below.
     for (auto &lane : R.exec_lanes)
     {
         if (lane != nullptr)
         {
+            lane->profile_stream_flush();
             lane->profile_stream_stop();
         }
     }
@@ -2401,6 +2389,7 @@ void engine_shutdown()
     {
         if (chan != nullptr)
         {
+            chan->profile_stream_flush();
             chan->profile_stream_stop();
         }
     }
@@ -3059,7 +3048,6 @@ GraphEnd engine_issue_batch(RuntimeState &R)
     {
         try
         {
-            engine_validate_sim_model(R, plan, in);
             for (std::size_t n = 0; n < plan.growth.size(); ++n)
             {
                 if (plan.growth[n] != 0)
@@ -3073,7 +3061,6 @@ GraphEnd engine_issue_batch(RuntimeState &R)
         }
         catch (std::exception const &e)
         {
-            R.simulation_faulted = true;
             R.set_error(e.what());
             throw Error(e.what());
         }
@@ -3320,14 +3307,6 @@ std::uint64_t engine_join_oldest(RuntimeState &R)
     {
         // Diagnostic-only: a model/clock fault never fails the run.
     }
-    try
-    {
-        engine_profile_plan(R, record.plan);
-    }
-    catch (std::exception const &)
-    {
-        // Profiling is diagnostic; never fail the run.
-    }
 
     // The batch's task views flip to Done; the arena takes the nodes.
     std::size_t ntasks = 0;
@@ -3408,14 +3387,6 @@ void engine_join_all(RuntimeState &R, bool force)
             catch (std::exception const &e)
             {
                 R.set_error(e.what());
-            }
-            try
-            {
-                engine_profile_plan(R, record.plan);
-            }
-            catch (std::exception const &)
-            {
-                // Profiling is diagnostic.
             }
             for (Task *t = record.tasks; t != nullptr;)
             {
@@ -3524,7 +3495,6 @@ void sim_run_copy_plan(RuntimeState &R, std::vector<PlanOp> ops)
     {
         std::string const msg = std::string("simulate boundary census: ") +
             ex.what();
-        R.simulation_faulted = true;
         R.set_error(msg);
         throw Error(msg);
     }
@@ -4716,52 +4686,6 @@ void engine_note_plan_ops(RuntimeState &R, Plan const &plan,
     }
 }
 
-void engine_profile_plan(RuntimeState &R, Plan const &plan)
-{
-    if (R.profile_pump_active || !R.profile_collect ||
-        R.tracer == nullptr || !R.tracer->armed())
-    {
-        return;
-    }
-    auto const &records = R.tracer->measured_records();
-    for (std::size_t ri = R.profile_cursor; ri < records.size(); ++ri)
-    {
-        MeasuredTraceRecord const &rec = records[ri];
-        if (rec.plan_seq != plan.plan_seq ||
-            rec.op_position >= plan.queue.size())
-        {
-            continue;
-        }
-        PlanOp const &op = plan.queue[rec.op_position];
-        double const microsec =
-            rec.end > rec.start ? rec.end - rec.start : 0.0;
-        if (op.kind == PlanOpKind::TileOp)
-        {
-            auto key = R.symbol_profile_key.find(op.u.tile_op.task);
-            if (key != R.symbol_profile_key.end() && microsec != 0.0)
-            {
-                Profile::global().add_task_sample(
-                    key->second + "@node=" +
-                        std::to_string(op.u.tile_op.node), microsec);
-            }
-        }
-        else if (op.kind == PlanOpKind::Copy && microsec != 0.0 &&
-                 rec.bytes != 0)
-        {
-            Profile::global().add_channel_sample(
-                R.inv->lane_name(rec.lane), rec.bytes, microsec);
-        }
-    }
-    R.profile_cursor = records.size();
-    if (R.tracer->measure_only() && R.profile_cursor != 0)
-    {
-        R.tracer->drop_measured_prefix(R.profile_cursor);
-        // A profiling run is unbounded by design: erase the composed
-        // block registries too, or memory grows with every plan.
-        R.tracer->trim_harvested_blocks();
-        R.profile_cursor = 0;
-    }
-}
 
 void engine_note_batch(RuntimeState &R, Plan const &plan,
     PlanExecutor::PlanIssue const &issue)
@@ -4789,6 +4713,19 @@ RuntimeState::~RuntimeState()
     }
 }
 
+std::string profile_sanitize(std::string name)
+{
+    for (char &ch : name)
+    {
+        if (ch == ';' || ch == '=' || ch == '@' || ch == ':' ||
+            ch == ',' || ch == '#' || ch == '\t' || ch == '\n')
+        {
+            ch = '_';
+        }
+    }
+    return name;
+}
+
 namespace
 {
 double profile_microsec(double mean)
@@ -4800,49 +4737,9 @@ double profile_microsec(double mean)
     }
     return mean;
 }
-} // namespace
 
-bool engine_sim_task_cost(RuntimeState &R, TaskId task, NodeId node,
-    double &microsec)
-{    auto pk = R.symbol_profile_key.find(task);
-    if (pk != R.symbol_profile_key.end())
-    {
-        if (auto c = Profile::global().task(
-                pk->second + "@node=" + std::to_string(node)))
-        {
-            microsec = profile_microsec(c->mean());
-            return true;
-        }
-    }
-    auto tc = R.task_codelet.find(task);
-    if (tc != R.task_codelet.end())
-    {
-        auto nm = R.codelet_names.find(tc->second);
-        if (nm != R.codelet_names.end())
-        {
-            std::string cname = nm->second;
-            for (char &ch : cname)
-            {
-                if (ch == ';' || ch == '=' || ch == '@' || ch == ':' ||
-                    ch == ',' || ch == '#' || ch == '\t' || ch == '\n')
-                {
-                    ch = '_';
-                }
-            }
-            if (auto c = Profile::global().task(
-                    "codelet=" + cname + "@node=" +
-                        std::to_string(node)))
-            {
-                microsec = profile_microsec(c->mean());
-                return true;
-            }
-        }
-
-    }
-    return false;
-}
-
-double engine_sim_task_rmse(RuntimeState &R, TaskId task, NodeId node)
+std::optional<TaskCost> sim_task_entry(RuntimeState &R, TaskId task,
+    NodeId node)
 {
     auto pk = R.symbol_profile_key.find(task);
     if (pk != R.symbol_profile_key.end())
@@ -4850,7 +4747,7 @@ double engine_sim_task_rmse(RuntimeState &R, TaskId task, NodeId node)
         if (auto c = Profile::global().task(
                 pk->second + "@node=" + std::to_string(node)))
         {
-            return c->rmse();
+            return c;
         }
     }
     auto tc = R.task_codelet.find(task);
@@ -4859,24 +4756,31 @@ double engine_sim_task_rmse(RuntimeState &R, TaskId task, NodeId node)
         auto nm = R.codelet_names.find(tc->second);
         if (nm != R.codelet_names.end())
         {
-            std::string cname = nm->second;
-            for (char &ch : cname)
-            {
-                if (ch == ';' || ch == '=' || ch == '@' || ch == ':' ||
-                    ch == ',' || ch == '#' || ch == '\t' || ch == '\n')
-                {
-                    ch = '_';
-                }
-            }
-            if (auto c = Profile::global().task(
-                    "codelet=" + cname + "@node=" +
-                        std::to_string(node)))
-            {
-                return c->rmse();
-            }
+            return Profile::global().task(
+                "codelet=" + profile_sanitize(nm->second) + "@node=" +
+                    std::to_string(node));
         }
     }
-    return std::numeric_limits<double>::infinity();
+    return std::nullopt;
+}
+} // namespace
+
+bool engine_sim_task_cost(RuntimeState &R, TaskId task, NodeId node,
+    double &microsec)
+{
+    auto c = sim_task_entry(R, task, node);
+    if (!c)
+    {
+        return false;
+    }
+    microsec = profile_microsec(c->mean());
+    return true;
+}
+
+double engine_sim_task_rmse(RuntimeState &R, TaskId task, NodeId node)
+{
+    auto c = sim_task_entry(R, task, node);
+    return c ? c->rmse() : std::numeric_limits<double>::infinity();
 }
 
 bool engine_sim_channel_rate(RuntimeState &R, LaneId lane,
@@ -4927,6 +4831,9 @@ void engine_simulate_plan(RuntimeState &R, Plan const &plan,
                     R.simulated_plans.find(origin) ==
                         R.simulated_plans.end())
                 {
+                    // The diagnostic cannot price a plan whose owed
+                    // origin never ran; stop rather than leave a hole.
+                    R.sim_stopped = true;
                     return;
                 }
             }
@@ -5012,6 +4919,7 @@ void engine_simulate_plan(RuntimeState &R, Plan const &plan,
     R.sim_pass->retire(live);
     R.simulate_makespan = R.sim_pass->run_makespan();
     R.simulated_plans.insert(plan.plan_seq);
+    g_simulated_plans_total.fetch_add(1, std::memory_order_relaxed);
 
     if (R.simulated_mode)
     {

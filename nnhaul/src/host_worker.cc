@@ -680,10 +680,12 @@ void HostWorkerLane::serve_()
             // non-blocking.
             cv_state_.wait(lock, [this, &it] {
                 return teardown_ ||
+                    faulted_.load(std::memory_order_acquire) ||
                     flags_[it.event].load(std::memory_order_acquire) !=
                         0u;
             });
-            if (flags_[it.event].load(std::memory_order_acquire) == 0u)
+            if (flags_[it.event].load(std::memory_order_acquire) == 0u &&
+                !faulted_.load(std::memory_order_acquire))
             {
                 set_fault_locked_(
                     "host-lane teardown with a gate on event " +
@@ -792,6 +794,9 @@ DeferralBridge::~DeferralBridge()
             kv.second->waiter.join();
         }
     }
+    // The notifier captures this bridge; a later host-lane fault must
+    // not call into a destroyed bridge.
+    host_->set_fault_notifier(std::function<void()>{});
 }
 
 DeferralBridge::LaneState *DeferralBridge::lane_state_(LaneId lane)

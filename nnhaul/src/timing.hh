@@ -122,6 +122,9 @@ struct SimSwimlanes
 std::string render_swimlanes(
     SimSwimlanes const &lanes, NodeInventory const &inv);
 
+// The text render of an interval in microseconds.
+std::string format_microsec(double v);
+
 // ---- the timing pass  ----
 
 // Run-scoped, like the lane clocks and the registries: constructed at
@@ -192,6 +195,8 @@ class TimingPass
     std::vector<SimTraceRecord> trace_;
     std::uint64_t last_plan_seq_ = 0;
     bool have_plan_ = false;
+    //! Sticky: some simulated op had non-finite variance.
+    bool infinite_rmse_ = false;
 };
 
 // The one-shot entry: the run's plans in issue order, each plan's

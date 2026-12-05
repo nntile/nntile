@@ -171,7 +171,6 @@ class ExecLane
     //      these hooks are not part of plan semantics. ----
 
     //! Start/stop the stream's cost pump (idempotent).
-    virtual void profile_stream_start() {}
     virtual void profile_stream_stop() {}
     //! Wait until every recorded sample has been published.
     virtual void profile_stream_flush() {}

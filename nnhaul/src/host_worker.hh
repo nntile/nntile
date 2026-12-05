@@ -357,7 +357,7 @@ class HostWorkerLane final : public ExecLane
     bool stop_ = false;      // set only after the FIFO drained
     bool teardown_ = false;  // the destructor: releases a stuck gate
     bool gate_done_ = true;  // the in-flight barrier's join signal
-    bool faulted_ = false;   // worker-private; read at the join
+    std::atomic<bool> faulted_{false}; // worker-private; atomic reads
     std::function<void()> fault_notifier_; // the bridge's release (mu_)
     std::string fault_;      // the fault's core census text
     std::uint64_t skipped_ = 0; // items skipped after the fault

@@ -192,6 +192,7 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
     }
 
     PlanTiming out;
+    bool plan_infinite_rmse = false;
     bool have_local_max = false;
     // The uncertainty of each lane's contribution at the current local
     // max. A later tie on the same lane replaces (never adds) that
@@ -395,6 +396,10 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
                 where(plan.plan_seq, p));
         }
         double const end_rmse = std::hypot(start_rmse, d_rmse);
+        if (!std::isfinite(d_rmse) || !std::isfinite(end_rmse))
+        {
+            plan_infinite_rmse = true;
+        }
         // The ultimate independent source of this end. An op with its
         // own duration uncertainty is its own source. A zero-duration,
         // zero-rmse op inherits: one source stays that source, several
@@ -472,6 +477,15 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         }
     }
 
+    if (plan_infinite_rmse)
+    {
+        // Infinite variance anywhere in the plan makes its makespan
+        // variance infinite, even if that op is not at the mean maximum.
+        out.local_makespan_rmse =
+            std::numeric_limits<double>::infinity();
+        infinite_rmse_ = true;
+    }
+
     last_plan_seq_ = plan.plan_seq;
     have_plan_ = true;
     // The owed-end retirement after the plan is the CALLER's act (the
@@ -531,6 +545,10 @@ double TimingPass::run_makespan() const
 
 double TimingPass::run_makespan_rmse() const
 {
+    if (infinite_rmse_)
+    {
+        return std::numeric_limits<double>::infinity();
+    }
     double best = 0.0;
     bool have = false;
     std::vector<std::size_t> at_max;

@@ -782,17 +782,9 @@ void set_duration(Codelet const &codelet, WorkerId worker,
         throw Error("nnhaul::set_duration: the duration model is "
                     "read-only once the first plan closed");
     }
-    std::string name = codelet.name();
-    for (char &ch : name)
-    {
-        if (ch == ';' || ch == '=' || ch == '@' || ch == ':' ||
-            ch == ',' || ch == '#' || ch == '\t' || ch == '\n')
-        {
-            ch = '_';
-        }
-    }
     Profile::global().set_task(
-        "codelet=" + name + "@node=" + std::to_string(worker), microsec);
+        "codelet=" + profile_sanitize(codelet.name()) + "@node=" +
+            std::to_string(worker), microsec);
 }
 
 void set_channel_rate(WorkerId a, WorkerId b, double bytes_per_us)
@@ -906,32 +898,6 @@ void wait()
 namespace
 {
 
-//! Validate NNHAUL_CHUNK_SIZE_MB as a catchable init fault. The cached
-//! chunk_class() aborts (it is noexcept and may be reached before init),
-//! so init checks the same knob first and refuses malformed values with
-//! nnhaul::Error.
-void validate_chunk_class_env()
-{
-    char const *knob = std::getenv("NNHAUL_CHUNK_SIZE_MB");
-    if (knob == nullptr || *knob == '\0')
-    {
-        return;
-    }
-    char *end = nullptr;
-    errno = 0;
-    long const parsed = std::strtol(knob, &end, 10);
-    bool const bad = end == knob || *end != '\0' || errno == ERANGE
-        || parsed <= 0
-        || static_cast<unsigned long>(parsed)
-            > std::numeric_limits<std::size_t>::max() >> 20
-        || (static_cast<std::size_t>(parsed)
-            & (static_cast<std::size_t>(parsed) - 1)) != 0;
-    if (bad)
-    {
-        throw Error(std::string("nnhaul: NNHAUL_CHUNK_SIZE_MB=") + knob
-            + " is not a positive power-of-two number of MiB");
-    }
-}
 
 } // namespace
 
@@ -952,7 +918,7 @@ void init(int ncpu,
     }
     // Validate/initialize the runtime chunk class first: one malformed
     // NNHAUL_CHUNK_SIZE_MB is a loud init fault, never a mid-run one.
-    validate_chunk_class_env();
+    validate_chunk_env();
     (void)chunk_class();
     rt = std::make_unique<RuntimeState>();
     try
@@ -1118,6 +1084,11 @@ ManagerStats manager_stats()
         m.plan_reconcile_ok = false; // no issued==planned witness ran
     }
     return m;
+}
+
+std::uint64_t simulated_plans_total()
+{
+    return engine_simulated_plans_total();
 }
 
 bool handle_swept(Handle const &handle)

@@ -259,7 +259,6 @@ class CudaLaneOps
     StampFact stamp_read(EventHandle before, EventHandle after);
 
     // ---- the per-stream cost pump (profiling only) ----
-    void profile_stream_start();
     void profile_stream_stop();
     void profile_stream_flush();
     void profile_stream_task(std::string const *key, NodeId node);
@@ -290,6 +289,7 @@ class CudaLaneOps
     int ordinal() const { return ordinal_; }
 
   private:
+    void ensure_profile_pump_();
     int ordinal_;
     CudaEventPool *events_; // unowning; the engine's member order rules
     cudaStream_t stream_ = nullptr;
@@ -432,7 +432,6 @@ class CudaExecLane final : public ExecLane
     {
         return ops_.stamp_read(before, after);
     }
-    void profile_stream_start() override { ops_.profile_stream_start(); }
     void profile_stream_stop() override { ops_.profile_stream_stop(); }
     void profile_stream_flush() override { ops_.profile_stream_flush(); }
     void profile_stream_task(std::string const *key, NodeId node) override
@@ -565,7 +564,6 @@ class CudaHostChannel final : public TransferChannel
     {
         return ops_.stamp_read(before, after);
     }
-    void profile_stream_start() override { ops_.profile_stream_start(); }
     void profile_stream_stop() override { ops_.profile_stream_stop(); }
     void profile_stream_flush() override { ops_.profile_stream_flush(); }
     void profile_stream_task(std::string const *key, NodeId node) override
@@ -654,7 +652,6 @@ class CudaPeerChannel final : public TransferChannel
     {
         return ops_.stamp_read(before, after);
     }
-    void profile_stream_start() override { ops_.profile_stream_start(); }
     void profile_stream_stop() override { ops_.profile_stream_stop(); }
     void profile_stream_flush() override { ops_.profile_stream_flush(); }
     void profile_stream_task(std::string const *key, NodeId node) override

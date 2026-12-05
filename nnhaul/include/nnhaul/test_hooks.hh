@@ -146,6 +146,9 @@ Stats stats();
 /*! The plan engine's counters (zeros before init). */
 ManagerStats manager_stats();
 
+/*! Monotone count of plans simulated across runtimes (test diagnostic). */
+std::uint64_t simulated_plans_total();
+
 /*! Completed task history plus the still-queued tail. */
 std::vector<TaskView> tasks();
 

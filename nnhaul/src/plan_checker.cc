@@ -1218,11 +1218,7 @@ CheckResult check(CheckInput const &input)
     // correspondence step second; any other op breaks the run
     // collapse.
     Correspondence corr(*input.task_sequence, *input.tiles);
-    bool const prefix = input.fold_limit != static_cast<std::size_t>(-1);
-    std::size_t const fold_n =
-        prefix ? std::min(plan.queue.size(), input.fold_limit)
-               : plan.queue.size();
-    for (std::size_t p = 0; p < fold_n; ++p)
+    for (std::size_t p = 0; p < plan.queue.size(); ++p)
     {
         PlanOp const &op = plan.queue[p];
         std::optional<Finding> f;
@@ -1256,17 +1252,10 @@ CheckResult check(CheckInput const &input)
         }
     }
     // Pass: the verdict and the exit state beside the plan — the plan
-    // itself untouched, byte for byte. A prefix request stops before the
-    // close correspondence/identity rows and returns the fold at the
-    // requested boundary.
+    // itself untouched, byte for byte.
     CheckResult r;
     r.pass = true;
     r.exit = t.snapshot();
-    if (prefix)
-    {
-        r.fold = t.render();
-        return r;
-    }
     if (auto f = corr.close(plan.queue))
     {
         return fail(*f, t, plan, input);

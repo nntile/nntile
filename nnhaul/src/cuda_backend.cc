@@ -706,20 +706,25 @@ CudaLaneOps::CudaLaneOps(int ordinal, CudaEventPool &events)
             std::to_string(ordinal_) + " failed: " +
             cudaGetErrorString(err));
     }
-    if (pump_enabled_)
+}
+
+void CudaLaneOps::ensure_profile_pump_()
+{
+    if (!pump_enabled_ || profile_pump_ != nullptr)
     {
-        try
-        {
-            profile_pump_ =
-                std::make_unique<CudaProfilePump>(ordinal_, stream_);
-        }
-        catch (std::exception const &e)
-        {
-            std::fprintf(stderr,
-                "[nnhaul] cuda backend (device %d): profiling disabled: "
-                "%s\n", ordinal_, e.what());
-            pump_enabled_ = false;
-        }
+        return;
+    }
+    try
+    {
+        profile_pump_ =
+            std::make_unique<CudaProfilePump>(ordinal_, stream_);
+    }
+    catch (std::exception const &e)
+    {
+        std::fprintf(stderr,
+            "[nnhaul] cuda backend (device %d): profiling disabled: "
+            "%s\n", ordinal_, e.what());
+        pump_enabled_ = false;
     }
 }
 
@@ -996,13 +1001,6 @@ StampFact CudaLaneOps::stamp_read(EventHandle before, EventHandle after)
     return fact;
 }
 
-void CudaLaneOps::profile_stream_start()
-{
-    if (profile_pump_ == nullptr && pump_enabled_)
-    {
-        profile_pump_ = std::make_unique<CudaProfilePump>(ordinal_, stream_);
-    }
-}
 
 void CudaLaneOps::profile_stream_stop()
 {
@@ -1019,6 +1017,7 @@ void CudaLaneOps::profile_stream_flush()
 
 void CudaLaneOps::profile_stream_task(std::string const *key, NodeId node)
 {
+    ensure_profile_pump_();
     if (profile_pump_ != nullptr)
     {
         profile_pump_->task(key, node);
@@ -1028,6 +1027,7 @@ void CudaLaneOps::profile_stream_task(std::string const *key, NodeId node)
 void CudaLaneOps::profile_stream_copy(std::string const *key,
     std::uint64_t bytes)
 {
+    ensure_profile_pump_();
     if (profile_pump_ != nullptr)
     {
         profile_pump_->copy(key, bytes);
@@ -1036,6 +1036,7 @@ void CudaLaneOps::profile_stream_copy(std::string const *key,
 
 void CudaLaneOps::profile_stream_boundary()
 {
+    ensure_profile_pump_();
     if (profile_pump_ != nullptr)
     {
         profile_pump_->boundary();

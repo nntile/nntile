@@ -572,8 +572,7 @@ char const *profile_env_value()
 char const *explicit_env_profile_path()
 {
     char const *path = profile_env_value();
-    if (path == nullptr || *path == '\0' || std::string(path) == "0" ||
-        std::string(path) == "1")
+    if (path == nullptr || *path == '\0' || std::string(path) == "0")
     {
         return nullptr;
     }

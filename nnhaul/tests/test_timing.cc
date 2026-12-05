@@ -903,6 +903,23 @@ void test_missing_model_is_zero_mean_infinite_rmse()
         (void) single.run_plan(p, {});
         CHECK(std::isinf(single.run_makespan_rmse()));
     }
+
+    // An unmodeled op below a modeled higher-mean op: its infinite
+    // variance still makes the makespan variance infinite.
+    {
+        Plan p;
+        p.plan_seq = 1;
+        p.queue.push_back(make_tile_op(
+            kGhost, 0, {operand(1, 0, Access::Write, 0, 0)}));
+        p.queue.push_back(make_tile_op(
+            kKernel, 1, {operand(2, 0, Access::Write, 1, 0)}));
+        DurationModel mixed_model = make_ii7_model();
+        TimingPass mixed(inv, mixed_model);
+        PlanTiming const t = mixed.run_plan(p, {{}, {}});
+        CHECK(t.local_makespan == 40.0);
+        CHECK(std::isinf(t.local_makespan_rmse));
+        CHECK(std::isinf(mixed.run_makespan_rmse()));
+    }
 }
 
 } // namespace

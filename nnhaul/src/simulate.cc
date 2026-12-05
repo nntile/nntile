@@ -13,7 +13,6 @@
 #include "engine.hh"
 #include "planner_api.hh"
 #include <nnhaul/profile.hh>
-#include <fstream>
 
 #include <algorithm>
 #include <atomic>
@@ -50,30 +49,6 @@ bool env_truthy(char const *name)
     return std::atoi(e) != 0;
 }
 
-//! The catchable NNHAUL_CHUNK_SIZE_MB validation init() runs (the
-//! cached chunk_class() aborts instead).
-void validate_chunk_env()
-{
-    char const *knob = std::getenv("NNHAUL_CHUNK_SIZE_MB");
-    if (knob == nullptr || *knob == '\0')
-    {
-        return;
-    }
-    char *end = nullptr;
-    errno = 0;
-    long const parsed = std::strtol(knob, &end, 10);
-    bool const bad = end == knob || *end != '\0' || errno == ERANGE ||
-        parsed <= 0 ||
-        static_cast<unsigned long>(parsed) >
-            std::numeric_limits<std::size_t>::max() >> 20 ||
-        (static_cast<std::size_t>(parsed) &
-            (static_cast<std::size_t>(parsed) - 1)) != 0;
-    if (bad)
-    {
-        throw Error(std::string("nnhaul: NNHAUL_CHUNK_SIZE_MB=") + knob +
-                    " is not a positive power-of-two number of MiB");
-    }
-}
 
 
 //! Parse NNHAUL_SIM_PEERS: absent or "all" = every directed device
@@ -131,6 +106,31 @@ std::vector<std::uint8_t> sim_peer_matrix(std::size_t devices)
 
 
 } // namespace
+
+//! The catchable NNHAUL_CHUNK_SIZE_MB validation init() runs (the
+//! cached chunk_class() aborts instead).
+void validate_chunk_env()
+{
+    char const *knob = std::getenv("NNHAUL_CHUNK_SIZE_MB");
+    if (knob == nullptr || *knob == '\0')
+    {
+        return;
+    }
+    char *end = nullptr;
+    errno = 0;
+    long const parsed = std::strtol(knob, &end, 10);
+    bool const bad = end == knob || *end != '\0' || errno == ERANGE ||
+        parsed <= 0 ||
+        static_cast<unsigned long>(parsed) >
+            std::numeric_limits<std::size_t>::max() >> 20 ||
+        (static_cast<std::size_t>(parsed) &
+            (static_cast<std::size_t>(parsed) - 1)) != 0;
+    if (bad)
+    {
+        throw Error(std::string("nnhaul: NNHAUL_CHUNK_SIZE_MB=") + knob +
+                    " is not a positive power-of-two number of MiB");
+    }
+}
 
 std::vector<std::uint8_t> engine_sim_peer_matrix(int ncuda)
 {
@@ -197,7 +197,6 @@ void engine_init_simulated(int ncuda,
     R.next_plan_seq = 0;
     R.batch_counter = 0;
     R.model_read_only = false;
-    R.simulation_faulted = false;
     R.sim_last_batch = 0;
     R.sim_last_plan_seq = 0;
     R.simulated_ops = 0;
@@ -271,25 +270,6 @@ void engine_init_simulated(int ncuda,
             std::count(matrix.begin(), matrix.end(), std::uint8_t{1})));
 }
 
-void engine_validate_sim_model(RuntimeState &R, Plan const &plan,
-    CheckInput const &checked)
-{
-    (void) checked;
-    // An unmodeled task or channel is priced at mean 0 with infinite
-    // rmse; only an unregistered task symbol is a structural fault.
-    for (std::size_t p = 0; p < plan.queue.size(); ++p)
-    {
-        PlanOp const &op = plan.queue[p];
-        if (op.kind == PlanOpKind::TileOp &&
-            R.task_codelet.find(op.u.tile_op.task) ==
-                R.task_codelet.end())
-        {
-            throw Error("simulate: TILE_OP at position " +
-                        std::to_string(p) +
-                        " names an unregistered task symbol");
-        }
-    }
-}
 
 SimulationResult engine_simulation_result(RuntimeState &R)
 {
@@ -378,7 +358,6 @@ struct PlanSimulator::Impl
     std::vector<EntryBinding> exit;
     std::vector<EntryBinding> checked_exit;
     std::unordered_map<TaskId, std::string> task_keys;
-    PlanStats stats;
 
 };
 
@@ -498,7 +477,7 @@ void PlanSimulator::set_exit(std::vector<EntryBinding> const &exit)
 
 void PlanSimulator::set_stats(PlanStats const &stats)
 {
-    impl_->stats = stats;
+    (void) stats; // the compiler's own counters; not a pricing input
 }
 
 void PlanSimulator::reset()
@@ -508,7 +487,6 @@ void PlanSimulator::reset()
     impl_->entry.clear();
     impl_->exit.clear();
     impl_->checked_exit.clear();
-    impl_->stats = PlanStats{};
 }
 
 SimulationResult PlanSimulator::run(std::uint64_t plan_seq) const

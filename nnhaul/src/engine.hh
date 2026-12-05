@@ -496,14 +496,10 @@ struct RuntimeState
     std::uint64_t sim_last_plan_seq = 0;
     std::uint64_t simulated_ops = 0;  // queue ops of simulated plans
     std::vector<PlanSim> sim_plans;   // per-plan makespan + trace counts
-    bool simulation_faulted = false;  // a post-validation simulate census
     // ---- cost profile ----
-    bool profile_collect = false;     // NNHAUL_PROFILE_PATH enabled collection
-    bool profile_pump_active = false; // the per-stream pumps publish directly
     std::string profile_path;         // env path: load at init, save at end
     std::uint64_t profile_generation = 0; // simulate: save only if changed
     std::unordered_map<TaskId, std::string> symbol_profile_key;
-    std::size_t profile_cursor = 0;
     bool shutting_down = false;       // simulate teardown rejects new work
     //! Virtual host buffers handed out by acquire() in simulate mode
     //! (zero-filled placeholders; freed at the last unpin).
@@ -558,6 +554,11 @@ std::vector<HandleImpl *> handle_registry_snapshot();
 // ---- the engine's acts (engine.cc) ----
 
 // The nine init steps, each loud on failure; throws nnhaul::Error.
+//! Replace profile-key separators in a codelet name.
+std::string profile_sanitize(std::string name);
+//! Validate NNHAUL_CHUNK_SIZE_MB as a catchable init fault.
+void validate_chunk_env();
+
 void engine_init(int ncpu, int ncuda, std::size_t cpu_cap_bytes,
     std::size_t cuda_cap_bytes_each);
 
@@ -707,12 +708,6 @@ void engine_simulate_plan(RuntimeState &R, Plan const &plan,
 void engine_simulate_plan_ordered(RuntimeState &R, Plan const &plan,
     PlanDerivation const &deriv, bool required = false);
 
-// The simulate-only model validation: every TILE_OP's (codelet, node)
-// and every COPY's channel rate the plan exercises. A miss is a full
-// census; runs BEFORE any derivation state.
-void engine_validate_sim_model(RuntimeState &R, Plan const &plan,
-    CheckInput const &checked);
-
 // The simulate-only products, built on demand from the timing pass.
 SimulationResult engine_simulation_result(RuntimeState &R);
 
@@ -721,13 +716,12 @@ SimulationResult engine_simulation_result(RuntimeState &R);
 void engine_note_plan_ops(RuntimeState &R, Plan const &plan,
     std::vector<PlanOp> const &ops);
 
-// Feed one executed plan's measured records into the global Profile.
-void engine_profile_plan(RuntimeState &R, Plan const &plan);
-
 // The ONE simulation cost lookup: exact Profile task key, then the
 // codelet wildcard Profile key. A miss is not an error.
 bool engine_sim_task_cost(RuntimeState &R, TaskId task, NodeId node,
     double &microsec);
+//! Monotone count of simulated plans across runtimes (test diagnostic).
+std::uint64_t engine_simulated_plans_total();
 //! Clear the pinned simulate-mode request (shutdown path; no locking).
 void clear_simulation_request();
 bool engine_sim_channel_rate(RuntimeState &R, LaneId lane,
