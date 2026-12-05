@@ -217,21 +217,15 @@ class TransferChannel : public ExecLane
     virtual void copy(
         void const *src, void *dst, std::size_t nbytes) = 0;
 
-    // The RUN realization of consecutive same-lane COPY ops: ONE
-    // request moving the SUM of occupied spans whose addresses are
-    // contiguous on BOTH endpoints (the executor proves the contiguity
-    // address-exactly before merging, so the run moves the same bytes
-    // over the same addresses in the same lane order — bitwise-equal by
-    // construction; the plan's per-chunk COPY ops, their issue log,
-    // their trace events, and their span accounting all stay untouched
-    // — this is the BACKEND's realization of the queue, never a
-    // plan-content change). A span of zero is a submission fault, loud.
-    // The DEFAULT realizes a run as class-sized slices through copy() —
-    // an interior span of a merged run is always whole-class (a tail
-    // span is never followed by a contiguous address), so the slicing
-    // is exact for every realization; the CUDA channels override it
-    // with the one driver call (fewer cudaMemcpyAsync entries
-    // contending on the driver's global locks).
+    // The realization of one planned COPY's occupied span: one request
+    // moving the span's bytes, which may cover several contiguous chunks
+    // (interior chunks whole-class, the last a tail remainder). The
+    // executor issues one run per COPY — profiling needs a completion
+    // boundary per transfer, so separate plan ops are never merged —
+    // and the backend moves exactly the submitted span. A span of zero
+    // is a submission fault, loud.
+    // The DEFAULT realizes the span as class-sized slices through
+    // copy(); the CUDA channels override it with one driver call.
     virtual void copy_run(
         void const *src, void *dst, std::size_t nbytes)
     {

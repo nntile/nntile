@@ -1201,22 +1201,6 @@ void CudaExecLane::enter_non_allocable()
     }
 }
 
-std::size_t CudaExecLane::contig_bytes(ChunkId chunk) const
-{
-    std::size_t base = 0;
-    for (Segment const &seg : segments_)
-    {
-        if (static_cast<std::size_t>(chunk) < base + seg.chunks)
-        {
-            return (base + seg.chunks -
-                       static_cast<std::size_t>(chunk)) *
-                chunk_class_bytes();
-        }
-        base += seg.chunks;
-    }
-    return 0; // not held
-}
-
 void *CudaExecLane::addr(ChunkId chunk) const
 {
     if (static_cast<std::size_t>(chunk) >= chunks_.size())
@@ -1354,13 +1338,11 @@ void CudaHostChannel::copy(
 void CudaHostChannel::copy_run(
     void const *src, void *dst, std::size_t nbytes)
 {
-    // The merged-run realization: the byte count is the
-    // SUM of the run's consecutive occupied spans — an interior span
-    // whole-class, at most the last one a tail remainder — so the
-    // count legitimately exceeds chunk_class_bytes() (copy()'s per-chunk
-    // guard does not bind here; the executor proved the address
-    // contiguity that makes the sum the exact same bytes over the same
-    // addresses in the same lane order). Zero bytes is a fault, loud.
+    // One planned COPY's occupied span: an interior chunk is
+    // whole-class and only the last chunk can be a tail remainder, so
+    // the count legitimately exceeds chunk_class_bytes() (copy()'s
+    // per-chunk guard does not bind here; the addresses are contiguous
+    // within the chunk's allocation). Zero bytes is a fault, loud.
     if (nbytes == 0)
     {
         throw std::runtime_error(
@@ -1368,7 +1350,7 @@ void CudaHostChannel::copy_run(
             std::to_string(ops_.ordinal()) + ", " +
             (dir_ == HostChannelDirection::HostToDevice ? "host->device"
                                                         : "device->host") +
-            "): copy_run of zero bytes refused — a merged COPY run moves "
+            "): copy_run of zero bytes refused — a COPY run moves "
             "at least one occupied span ");
     }
     cudaError_t err = cudaMemcpyAsync(dst, src, nbytes,
@@ -1384,7 +1366,7 @@ void CudaHostChannel::copy_run(
             (dir_ == HostChannelDirection::HostToDevice ? "host->device"
                                                         : "device->host") +
             "): cudaMemcpyAsync of " + std::to_string(nbytes) +
-            " bytes (a merged COPY run) failed: " +
+            " bytes (a COPY run) failed: " +
             cudaGetErrorString(err) + " — refused at submission");
     }
 }
@@ -1433,18 +1415,16 @@ void CudaPeerChannel::copy(
 void CudaPeerChannel::copy_run(
     void const *src, void *dst, std::size_t nbytes)
 {
-    // The merged-run realization over the probed pair:
-    // the run's SUM of consecutive occupied spans (interior spans
-    // whole-class, at most the last a tail remainder) in ONE
-    // cudaMemcpyPeerAsync on the destination device's stream. Zero
-    // bytes is a fault, loud.
+    // One planned COPY's occupied span (interior chunks whole-class,
+    // at most the last a tail remainder) in ONE cudaMemcpyPeerAsync on
+    // the destination device's stream. Zero bytes is a fault, loud.
     if (nbytes == 0)
     {
         throw std::runtime_error(
             "cuda peer channel (device " +
             std::to_string(src_ordinal_) + " -> device " +
             std::to_string(ops_.ordinal()) +
-            "): copy_run of zero bytes refused — a merged COPY run moves "
+            "): copy_run of zero bytes refused — a COPY run moves "
             "at least one occupied span ");
     }
     cudaError_t err = cudaMemcpyPeerAsync(dst, ops_.ordinal(), src,
@@ -1456,7 +1436,7 @@ void CudaPeerChannel::copy_run(
             std::to_string(src_ordinal_) + " -> device " +
             std::to_string(ops_.ordinal()) +
             "): cudaMemcpyPeerAsync of " + std::to_string(nbytes) +
-            " bytes (a merged COPY run) failed: " +
+            " bytes (a COPY run) failed: " +
             cudaGetErrorString(err) + " — refused at submission");
     }
 }

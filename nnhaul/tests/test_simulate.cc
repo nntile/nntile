@@ -46,6 +46,9 @@ std::string const &test_profile_path()
 
 void reset_profile_path()
 {
+    // Start each case from a missing file, so a previous case's saved
+    // samples cannot leak into an env-loaded profile.
+    std::remove(test_profile_path().c_str());
     setenv("NNHAUL_PROFILE_PATH", test_profile_path().c_str(), 1);
 }
 

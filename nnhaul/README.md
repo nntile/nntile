@@ -278,7 +278,7 @@ Every pool follows the **memory manager pool rule**: it starts EMPTY
 (no preallocated memory without an explicit ask) and grows during the
 compilation phase — through the two-phase ladder below, so a chunk's
 address is stable for the run's life and a multi-chunk acquire or
-merged driver copy stays inside one allocation — until a wall: its soft limit (`NNHAUL_LIMIT_CUDA_MEM` /
+driver copy stays inside one allocation — until a wall: its soft limit (`NNHAUL_LIMIT_CUDA_MEM` /
 `NNHAUL_LIMIT_CPU_MEM`, or the `init()` cap arguments) reached, or
 the wall of the NON-ALLOCABLE mode (below). **Growth acts follow the
 two-phase ladder**: every allocation event tries TILE-WISE first (one
@@ -393,8 +393,8 @@ tests): the unit suites over the plan-engine types — host
 pool, binding table (including a 10k-transition churn against a
 reference fold), plan checker (the full fault table), dependency, the
 timing pass (hand-derived lane arithmetic), the tracer, the executor
-over real CUDA lanes (including the copy-run merge scenarios: merged
-and unmerged realizations compared byte-for-byte), the LRU planner —
+over real CUDA lanes (including per-COPY realization scenarios compared
+byte-for-byte), the LRU planner —
 the engine suites (end-to-end smoke, depth-2 pipelining with the loud
 third-batch abort, cross-batch survival/rescue round-trips, queue
 admission, versioning, cap precedence, env-knob robustness, sgemm,

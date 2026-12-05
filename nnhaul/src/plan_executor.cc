@@ -814,26 +814,7 @@ void PlanExecutor::flush_copy_run_(LaneId lane)
         copy_diag_.flprep += t_flprep0 - t_fl0;
         ++copy_diag_.flush_n;
     }
-    double const t_mrec0 = copy_diag_on_ ? now_us_local() : 0;
-    for (std::pair<OpRef, EventHandle> const &m : run.mints)
-    {
-        // the deferred mint's epoch stamp, AT THE FLUSH's submit
-        // call — the record's true stream position (the run closes
-        // before any later record-bearing step on this lane, so the
-        // record lands in issue order).
-        stamp_rec_(m.first, lane);
-        bridge_->submit(lane, m.first,
-            [this, lane, handle = m.second, ref = m.first] {
-                mint_with_twin_(lane, handle, ref);
-            });
-    }
-    if (copy_diag_on_)
-    {
-        copy_diag_.mrec += now_us_local() - t_mrec0;
-        copy_diag_.mrec_n += run.mints.size();
-    }
     copy_run_ops_ += run.ops;
-    run.mints.clear();
     run.ops = 0;
     run.nbytes = 0;
 }
@@ -996,9 +977,9 @@ void PlanExecutor::issue_wait(
     // what the registry-epoch check below concludes after the hash
     // resolve — so a covered epoch (<= the pair's high-water) elides
     // with two array reads and no map traffic. A miss (gap seq,
-    // never-stamped position, an entry absent at stamp time, or a
-    // COPY-run member still deferred) falls through to the full path,
-    // byte-identical to the registry-only path. Not covered -> fall
+    // never-stamped position, or an entry absent at stamp time) falls
+    // through to the full path, byte-identical to the registry-only
+    // path. Not covered -> fall
     // through
     // too: the full path enqueues the wait and raises the high-water
     // (the two epoch views are one tick, so it lands on this same
@@ -1031,46 +1012,10 @@ void PlanExecutor::issue_wait(
         }
     }
     EventRegistry::Entry const &entry = registry_.resolve(ref);
-    // A wait naming a ref whose mint record may sit DEFERRED in
-    // the owner lane's open COPY run: flush that run FIRST, so the
-    // record's call precedes this wait's call — the mint-capture rule
-    //  keeps exactly the unmerged enqueue order. Only
-    // a mint actually deferred in the run needs the flush: any other
-    // ref's record was submitted at its own earlier position, already
-    // ahead of this wait in the single issue order (the flush would
-    // merely break the run — the scan below is the whole cost, a tiny
-    // vector).
-    // (diagnostic double-count, accepted: when this hook fires — at most
-    // once per run, about once per plan — the flush's time is ALSO inside wres
-    // below, since copy_diag_res_done() closes over the whole resolution
-    // walk including this block.)
-    bool copy_diag_hook_fired = false;
-    {
-        CopyRun &run = copy_runs_[entry.owner];
-        if (run.open)
-        {
-            for (std::pair<OpRef, EventHandle> const &m : run.mints)
-            {
-                if (m.first == ref)
-                {
-                    flush_copy_run_(entry.owner);
-                    copy_diag_hook_fired = true;
-                    break;
-                }
-            }
-        }
-    }
     copy_diag_res_done();
-    if (copy_diag_copy)
+    if (copy_diag_copy && entry.owner == consumer)
     {
-        if (entry.owner == consumer)
-        {
-            ++copy_diag_.samelane; // the same-lane elision's leak census
-        }
-        if (copy_diag_hook_fired)
-        {
-            ++copy_diag_.flushhook;
-        }
+        ++copy_diag_.samelane; // the same-lane elision's leak census
     }
     // THE TRANSITIVE STREAM-WAIT ELISION: if this
     // consumer lane already enqueued — or parked, in FIFO position —
@@ -1138,11 +1083,10 @@ void PlanExecutor::issue_wait(
         }
         if (bridge_->mint_recorded(ref))
         {
-            // the consumer's own stream wait is run-absorbable:
-            // the merged bytes of any open COPY run on THIS lane ride
-            // behind it (a superset of the unmerged gating — a wait
-            // names a strictly earlier op, so the added edge only
-            // delays, never cycles).
+            // the consumer's own stream wait is run-absorbable: the
+            // bytes of any open COPY run on THIS lane ride behind it
+            // (a wait names a strictly earlier op, so the added edge
+            // only delays, never cycles).
             double const copy_diag_tsub = copy_diag_copy ? now_us_local() : 0;
             ++r2_stream_waits_; // census: a stream-wait enqueue
             submit_(consumer, tag, std::move(enqueue_wait), false);
@@ -1177,11 +1121,10 @@ void PlanExecutor::issue_wait(
         };
         if (bridge_->mint_recorded(ref))
         {
-            // the consumer's own stream wait is run-absorbable:
-            // the merged bytes of any open COPY run on THIS lane ride
-            // behind it (a superset of the unmerged gating — a wait
-            // names a strictly earlier op, so the added edge only
-            // delays, never cycles).
+            // the consumer's own stream wait is run-absorbable: the
+            // bytes of any open COPY run on THIS lane ride behind it
+            // (a wait names a strictly earlier op, so the added edge
+            // only delays, never cycles).
             double const copy_diag_tsub = copy_diag_copy ? now_us_local() : 0;
             ++r2_stream_waits_; // census: a stream-wait enqueue
             submit_(consumer, tag, std::move(enqueue_wait), false);
@@ -1336,11 +1279,8 @@ void PlanExecutor::issue_work(
             run.tag = make_op_ref(plan.plan_seq, position);
             run.src = src;
             run.dst = dst;
-            run.src_chunk = op.u.copy.src.chunk;
-            run.dst_chunk = op.u.copy.dst.chunk;
             run.nbytes = nbytes;
             run.ops = 1;
-            run.mints.clear();
         }
         break;
     }
@@ -1881,9 +1821,9 @@ std::size_t PlanExecutor::issue(Plan const &plan)
                 // the stamp is a host clock read — zero CUDA API,
                 // no stream step — so it passes an open COPY run of
                 // the lane without closing it (the measured tile
-                // boundaries are facts; the merged bytes' enqueue
-                // instant is a fact that may differ from the unmerged
-                // run's, exactly the stamp rule's allowance).
+                // boundaries are facts; the bytes' enqueue instant is
+                // a fact that may differ, exactly the stamp rule's
+                // allowance).
                 submit_(lane, ref, [this, lane, sb] {
                     lanes_[lane].lane->stamp(sb);
                 }, false);
@@ -1970,37 +1910,17 @@ std::size_t PlanExecutor::issue(Plan const &plan)
             if (deriv.mints[p])
             {
                 EventHandle const handle = slot.mint_handles[p];
-                // A COPY-run member's mint DEFERS into its run:
-                // the record rides the flush — after the merged bytes,
-                // in issue order — the same stream position relative
-                // to the member's own work the unmerged record held
-                // (consumers resolve it through issue_wait's flush
-                // hook, the capture rule intact). A mint carrying a
-                // host-flag notify never defers (the notify's enqueue
-                // position is the flag's contract), and neither does
-                // any non-COPY lane step: the submit below closes the
-                // run first, bytes before record before notify.
-                if (op.kind == PlanOpKind::Copy
-                    && copy_runs_[lane].open
-                    && slot.host_flags.find(ref)
-                        == slot.host_flags.end())
+                // The record is submitted directly at this issue
+                // position; the COPY's run was already flushed at its
+                // dispatch, so bytes precede the record.
+                stamp_rec_(ref, lane);
+                submit_(lane, ref, [this, lane, handle, ref] {
+                    mint_with_twin_(lane, handle, ref);
+                });
+                if (slot.host_flags.find(ref)
+                    != slot.host_flags.end())
                 {
-                    copy_runs_[lane].mints.emplace_back(ref, handle);
-                }
-                else
-                {
-                    // the epoch stamp at the submit_ call (the
-                    // deferred arm above stamps at the run's flush,
-                    // in member order).
-                    stamp_rec_(ref, lane);
-                    submit_(lane, ref, [this, lane, handle, ref] {
-                        mint_with_twin_(lane, handle, ref);
-                    });
-                    if (slot.host_flags.find(ref)
-                        != slot.host_flags.end())
-                    {
-                        enqueue_host_flag_notify(lane, ref);
-                    }
+                    enqueue_host_flag_notify(lane, ref);
                 }
             }
         }
@@ -2072,14 +1992,13 @@ std::size_t PlanExecutor::issue(Plan const &plan)
         // (diagnosis only): the four cost centers the cell delta must
         // live in — (i) the wait walk (resolution apart from the
         // enqueue that carries the inline cudaStreamWaitEvent), (ii)
-        // the flush's merged memcpy submit, (iii) the deferred member
-        // mint records, (iv) the stamps — plus the census counts (the
-        // same-lane leak and the flush-hook hits).
+        // the flush's memcpy submit, (iii) the stamps — plus the
+        // census counts (the same-lane leak).
         std::fprintf(stderr,
             "[nnhaul-k5] seq=%llu copies=%llu wait_n=%llu wait_us=%.2f "
-            "wres_us=%.2f wsub_us=%.2f samelane=%llu hook=%llu "
-            "flush_n=%llu flprep_us=%.2f flcopy_us=%.2f mrec_n=%llu "
-            "mrec_us=%.2f stamp_n=%llu stamp_us=%.2f rows_us=%.2f "
+            "wres_us=%.2f wsub_us=%.2f samelane=%llu "
+            "flush_n=%llu flprep_us=%.2f flcopy_us=%.2f "
+            "stamp_n=%llu stamp_us=%.2f rows_us=%.2f "
             "twait_n=%llu twait_us=%.2f twres_us=%.2f\n",
             static_cast<unsigned long long>(plan.plan_seq),
             static_cast<unsigned long long>(copy_diag_.copy_ops),
@@ -2088,12 +2007,9 @@ std::size_t PlanExecutor::issue(Plan const &plan)
             copy_diag_.wres,
             copy_diag_.wsub,
             static_cast<unsigned long long>(copy_diag_.samelane),
-            static_cast<unsigned long long>(copy_diag_.flushhook),
             static_cast<unsigned long long>(copy_diag_.flush_n),
             copy_diag_.flprep,
             copy_diag_.flcopy,
-            static_cast<unsigned long long>(copy_diag_.mrec_n),
-            copy_diag_.mrec,
             static_cast<unsigned long long>(copy_diag_.stamp_n),
             copy_diag_.stamp,
             copy_diag_.rows,

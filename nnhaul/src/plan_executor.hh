@@ -514,15 +514,8 @@ class PlanExecutor
         OpRef tag = 0; // the leader's ref (the flush step's census tag)
         void const *src = nullptr; // the transfer's span
         void *dst = nullptr;
-        // The transfer's chunks at both endpoints (diagnosis: the next
-        // COPY's placement gap is measured from this span).
-        ChunkId src_chunk = 0;
-        ChunkId dst_chunk = 0;
         std::size_t nbytes = 0; // the occupied span
         std::size_t ops = 0;    // planned COPY ops realized by the run
-        std::vector<std::pair<OpRef, EventHandle>> mints; // deferred
-                                                          // records, in
-                                                          // issue order
     };
     std::vector<CopyRun> copy_runs_; // indexed by LaneId
 
@@ -533,9 +526,9 @@ class PlanExecutor
     // The per-COPY executor-path diagnosis (NNHAUL_COPY_BREAKDOWN,
     // diagnosis only, never control flow): the wait center split into
     // its resolution walk and its submit (the enqueue incl. the inline
-    // cudaStreamWaitEvent), the flush's memcpy submit apart from the
-    // deferred member-mint records, the COPY stamps, and the rows —
-    // the (i)-(iv) split of the issue-loop COPY cost. Same-lane counts
+    // cudaStreamWaitEvent), the flush's memcpy submit, the COPY stamps,
+    // and the rows — the (i)-(iv) split of the issue-loop COPY cost.
+    // Same-lane counts
     // the issue_wait calls whose mint owner IS the consumer's own lane
     // (the same-lane elision should already make this zero — the census
     // proves it per plan).
@@ -547,12 +540,9 @@ class PlanExecutor
         double wres = 0.0;   // registry resolve + flush-hook scan
         double wsub = 0.0;   // the wait enqueue (incl. driver)
         std::uint64_t samelane = 0;  // owner == consumer
-        std::uint64_t flushhook = 0; // waits that flushed an open run
         std::uint64_t flush_n = 0;   // flush_copy_run_ with bytes
         double flprep = 0.0; // the run bookkeeping + lambda
         double flcopy = 0.0; // the copy_run submit (memcpy)
-        std::uint64_t mrec_n = 0;    // deferred member records at flush
-        double mrec = 0.0;   // their submit loop
         std::uint64_t stamp_n = 0;   // COPY stamps placed
         double stamp = 0.0;
         double rows = 0.0;   // light_rows over COPY ops
@@ -575,21 +565,9 @@ class PlanExecutor
     //
     // Soundness: every mint-record submit_ call stamps its registry
     // entry with a globally increasing engine-thread epoch
-    // (next_rec_epoch_; late records at derive, direct loop mints, and
-    // a COPY run's deferred members at their flush — every site that
-    // submits a record step). The epoch order does NOT strictly certify
-    // RECORD order — the inversion is the direct-mint-extending-open-
-    // run case: a host-flag COPY absorbed into an open run mints DIRECT
-    // (its stamp precedes its submit_), and that submit_ FLUSHES the
-    // run, stamping the earlier members AFTER it — so the smaller-epoch
-    // direct record submits after the larger-epoch member records. The
-    // certificate that holds is over BYTES: in the inversion the direct
-    // mint's op is a run member in bytes — its span rides the run's ONE
-    // memcpy, which precedes EVERY record the flush submits (members
-    // and direct alike) on the same in-order stream; in every other
-    // shape the stamps precede the submits in matching order and record
-    // order follows epoch order outright. Either way, on one owner lane
-    // epoch(r) < epoch(r') certifies r's BYTES are stream-ordered
+    // (next_rec_epoch_). Records are submitted directly at their issue
+    // position — the COPY's bytes are flushed first — so on one owner
+    // lane epoch(r) < epoch(r') certifies r's BYTES are stream-ordered
     // before record(r'). A consumer lane's per-(consumer,owner)
     // high-water of WAITED epochs then makes a new wait for epoch
     // e <= hw a provable no-op: the consumer's stream already holds
@@ -603,8 +581,7 @@ class PlanExecutor
     // unstamped entry (epoch 0 — a record not yet submitted) is never
     // elided against, and by the mint-capture rule every waited ref's
     // record submit_ call strictly precedes its wait's call, so the
-    // stamp is always present at the check (the COPY-run flush hook
-    // runs first and stamps run-deferred members). Fault caveat: if the
+    // stamp is always present at the check. Fault caveat: if the
     // high-water wait PARKS on a record that a lane fault prevents, the
     // fault aborts the run anyway.
     // The high-water is PER PLAN, reset at issue start. Host-lane
@@ -619,9 +596,9 @@ class PlanExecutor
     std::uint64_t k9_fast_elided_ = 0;
 
     // The segment census (diagnosis only, rides the k5/k9 knob):
-    // mint-record submits (every stamp_rec_ call: late records, loop
-    // mints, and a COPY run's deferred members at their flush — the
-    // cudaEventRecord-class call count) and the stream-wait-class
+    // mint-record submits (every stamp_rec_ call: late records and loop
+    // mints — the cudaEventRecord-class call count) and the
+    // stream-wait-class
     // enqueues issue_wait performs (the device paths; a parked
     // recorded-wait enqueues the same wait at its mark, the host
     // consumer's flag gate is a host cv wait, not counted).
@@ -637,11 +614,10 @@ class PlanExecutor
     // ref hits a STAMPED cell (epoch != 0) can be elided or high-water-
     // updated WITHOUT the registry hash resolve: a stamped cell
     // certifies the record submit_ call happened exactly as the
-    // registry entry does. A MISS (gap seq, never-stamped position, or
-    // a not-yet-flushed COPY-run member) falls to the full path —
-    // resolve (the registry-miss guard), the COPY-run flush hook, then
-    // the registry-epoch check — so the abort semantics and the
-    // deferral handling are byte-identical to the registry-only path.
+    // registry entry does. A MISS (gap seq or never-stamped position)
+    // falls to the full path — resolve (the registry-miss guard), then
+    // the registry-epoch check — so the abort semantics are identical
+    // to the registry-only path.
     // Rows live run-lifetime (late records stamp earlier seqs' cells),
     // the same scope as the registry itself.
     struct RecEpochRow

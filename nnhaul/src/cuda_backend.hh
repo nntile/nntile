@@ -346,11 +346,6 @@ class CudaExecLane final : public ExecLane
     // ENSURE wrapper for the init-time preallocation ask.
     std::size_t grow(std::size_t n);
 
-    // The contiguous span from chunk `chunk` to its
-    // SEGMENT's end, in bytes — merged copies must stay inside one
-    // allocation.
-    std::size_t contig_bytes(ChunkId chunk) const;
-
     bool hard_capped() const { return hard_capped_; }
     std::size_t limit_chunks() const { return limit_; }
 
@@ -514,11 +509,11 @@ class CudaHostChannel final : public TransferChannel
     // submission; never silently clipped.
     void copy(void const *src, void *dst, std::size_t nbytes) override;
 
-    // ONE cudaMemcpyAsync for a merged run of contiguous
-    // occupied spans (the executor's COPY-run realization): the byte
-    // count is the run's SUM — over one class, never a per-chunk count
-    // — and the same kind by the pair's direction. Zero bytes, or a
-    // submission failure, is loud at submission.
+    // ONE cudaMemcpyAsync for one planned COPY's occupied span: the
+    // byte count can exceed one chunk class (interior chunks are
+    // whole-class, the last may be a tail remainder) and the kind comes
+    // from the pair's direction. Zero bytes, or a submission failure,
+    // is loud at submission.
     void copy_run(
         void const *src, void *dst, std::size_t nbytes) override;
 
@@ -603,10 +598,9 @@ class CudaPeerChannel final : public TransferChannel
     // loud at submission; never silently clipped.
     void copy(void const *src, void *dst, std::size_t nbytes) override;
 
-    // ONE cudaMemcpyPeerAsync for a merged run of
-    // contiguous occupied spans: the run's byte SUM, over the probed
-    // pair, on the destination device's stream. Zero bytes, or a
-    // submission failure, is loud at submission.
+    // ONE cudaMemcpyPeerAsync for one planned COPY's occupied span,
+    // over the probed pair, on the destination device's stream. Zero
+    // bytes, or a submission failure, is loud at submission.
     void copy_run(
         void const *src, void *dst, std::size_t nbytes) override;
 
