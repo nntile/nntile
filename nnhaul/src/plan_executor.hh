@@ -126,7 +126,6 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
-#include <map> // the copy-run break census's gap histograms
 #include <stdexcept>
 #include <string>
 #include <unordered_map>

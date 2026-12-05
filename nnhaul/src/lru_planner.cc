@@ -1545,9 +1545,9 @@ struct Walk
         // The fresh landing takes the candidate's LOWEST free
         // chunk (pop_free_run(m, 1)), never the free list's blind
         // LIFO back: consecutive rescues of one eviction burst then
-        // land ASCENDING-CONSECUTIVE — the eviction COPY's dst extends
-        // across full-class spans (the run merge), and the block
-        // becomes the logical chunk's STABLE host home (Pass A reuses
+        // land ASCENDING-CONSECUTIVE — the eviction COPYs' destinations
+        // extend across full-class blocks — and the block becomes the
+        // logical chunk's STABLE host home (Pass A reuses
         // it every later cycle), so the refetch side's src extends in
         // the same order too. The back pop handed out reverse-push-
         // order blocks — large d2h dst and h2d src gaps.

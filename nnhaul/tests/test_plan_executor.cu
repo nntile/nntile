@@ -225,8 +225,8 @@ class RecordingChannel final : public TransferChannel
         real_.copy(src, dst, nbytes); // the real span-exact transfer
     }
 
-    // The run-merge seam's witness: one entry per MERGED driver
-    // call. `default_slice` routes the run through the BASE class's
+    // The per-COPY run witness: one entry per driver call.
+    // `default_slice` routes the run through the BASE class's
     // realization — class-sized copy() slices — instead of the CUDA
     // channel's one-call form, so the default path's equivalence is
     // asserted on the very same recording (the slices land in
@@ -543,7 +543,7 @@ Operand opnd(TileId t, Access a, NodeId n, ChunkId c)
 }
 
 // opnd pins index 0 (every pre-existing scenario's tiles are
-// single-chunk); the run-merge scenario's two-chunk tile needs the
+// single-chunk); the per-COPY run scenario's two-chunk tile needs the
 // chunk's own index.
 Operand opnd_ix(TileId t, ChunkIndex ix, Access a, NodeId n, ChunkId c)
 {
