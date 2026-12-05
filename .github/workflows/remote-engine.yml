@@ -137,6 +137,7 @@ jobs:
           set -eu
           export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/build/nntile:$GITHUB_WORKSPACE/build/nnhaul:$GITHUB_WORKSPACE/build/torch_nntile"
           NNHAUL_CHUNK_SIZE_MB=1 \
+          NNHAUL_WORKSPACE_MB=128 \
           NNHAUL_LIMIT_CUDA_MEM=2048 \
           NNHAUL_LIMIT_CPU_MEM=256 \
           ctest --test-dir build -j1 --no-tests=error --output-on-failure \
@@ -159,6 +160,7 @@ jobs:
           export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/build/nntile:$GITHUB_WORKSPACE/build/nnhaul:$GITHUB_WORKSPACE/build/torch_nntile"
           export NNTILE_ENABLE_LOCAL_COMPILER=1
           export NNHAUL_CHUNK_SIZE_MB=1
+          export NNHAUL_WORKSPACE_MB=128
           export NNHAUL_LIMIT_CUDA_MEM=1024
           export NNHAUL_LIMIT_CPU_MEM=256
           cd /tmp
