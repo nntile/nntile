@@ -103,16 +103,20 @@ Durations/rates come from the process-global `nnhaul::Profile`
   channel with no Profile entry has expected mean 0 and infinite rmse;
   this is not an error. The Profile is the only cost source.
 
-Measured overhead (RTX 2080 Ti, `RelWithDebInfo`, GPT-2 small FP32,
-`T=1024`, B=1, 32 steps, uncapped, pipelined `join_predecessor` loop):
+Overhead measured on an earlier revision (RTX 2080 Ti,
+`RelWithDebInfo`, GPT-2 small FP32, `T=1024`, B=1, 32 steps, uncapped,
+pipelined `join_predecessor` loop):
 
 | chunk class | profiler OFF | profiler ON | delta |
 |---|---:|---:|---:|
 | 4 MiB | 4.25 s | 4.26 s | +0.01 s / <1% |
 
-The difference is within run-to-run noise (second pair: 4.267 s OFF,
-4.245 s ON). A 1 MiB class is slower on both sides (about 4.55 s
-unprofiled) and is not the recommended configuration.
+The difference was within run-to-run noise (second pair: 4.267 s OFF,
+4.245 s ON). The current revision additionally binds the lane's device
+around each sample event record (`cudaGetDevice`/`cudaSetDevice`) and
+has not been re-benchmarked; the numbers above are historical. A 1 MiB
+class is slower on both sides (about 4.55 s unprofiled) and is not the
+recommended configuration.
 
 The event itself carries no timestamp. Completion observation and the
 host steady clock provide an approximate per-op duration; accuracy is
