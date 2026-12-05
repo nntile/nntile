@@ -566,12 +566,7 @@ std::mutex g_env_mutex;
 
 char const *profile_env_value()
 {
-    char const *path = std::getenv("NNHAUL_PROFILE_PATH");
-    if (path != nullptr)
-    {
-        return path;
-    }
-    return std::getenv("NNHAUL_PROFILE"); // deprecated alias
+    return std::getenv("NNHAUL_PROFILE_PATH");
 }
 
 char const *explicit_env_profile_path()

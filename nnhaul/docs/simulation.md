@@ -51,8 +51,7 @@ Durations/rates come from the process-global `nnhaul::Profile`
 
 - **Filled during execution:** profiling is on by default and persists to
   `$HOME/.nnhaul`; `NNHAUL_PROFILE_PATH=<path>` overrides the file and
-  `NNHAUL_PROFILE_PATH=0` disables collection. The old `NNHAUL_PROFILE`
-  name is accepted as a deprecated alias. The configured file is loaded
+  `NNHAUL_PROFILE_PATH=0` disables collection. The configured file is loaded
   at init, updated during execution, and saved at shutdown; a
   simulate-only run saves only if the profile was edited. The file is
   human-readable tab-separated text.

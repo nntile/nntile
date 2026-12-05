@@ -704,13 +704,8 @@ void test_profile_default_path()
     setenv("NNHAUL_PROFILE_PATH", "/tmp/custom.prof", 1);
     CHECK(nnhaul::profile_enabled());
     CHECK(nnhaul::profile_path() == "/tmp/custom.prof");
-    unsetenv("NNHAUL_PROFILE_PATH");
-    setenv("NNHAUL_PROFILE", "/tmp/legacy.prof", 1);
-    CHECK(nnhaul::profile_path() == "/tmp/legacy.prof");
-    unsetenv("NNHAUL_PROFILE");
     setenv("NNHAUL_PROFILE_PATH", "0", 1);
     CHECK(!nnhaul::profile_enabled());
-    unsetenv("NNHAUL_PROFILE");
 }
 
 
@@ -745,21 +740,21 @@ void test_profile_editing_and_strict_load()
     prof.clear();
     prof.load_text("# nnhaul profile 1\n"
                    "channel\tchan(0,1)\t256\t0\t2\t512\t362.03867196751237\n");
-    auto legacy = prof.channel("chan(0,1)");
-    CHECK(legacy.has_value());
-    CHECK(legacy->mean_rate() == 256.0);
-    CHECK(legacy->rmse_rate() == 0.0);
+    auto loaded = prof.channel("chan(0,1)");
+    CHECK(loaded.has_value());
+    CHECK(loaded->mean_rate() == 256.0);
+    CHECK(loaded->rmse_rate() == 0.0);
 
     prof.clear();
     prof.load_text("# nnhaul profile 1\n"
                    "task\tk@node=0\t10\t4\t4\t40\t21.540659228538015\n");
-    auto legacy_task = prof.task("k@node=0");
-    CHECK(legacy_task.has_value());
-    CHECK(legacy_task->mean() == 10.0);
+    auto loaded_task = prof.task("k@node=0");
+    CHECK(loaded_task.has_value());
+    CHECK(loaded_task->mean() == 10.0);
     prof.add_task_sample("k@node=0", 20);
-    legacy_task = prof.task("k@node=0");
-    CHECK(legacy_task->mean() == 12.0);
-    CHECK(std::abs(legacy_task->rmse() - 5.366563145999495) < 1e-12);
+    loaded_task = prof.task("k@node=0");
+    CHECK(loaded_task->mean() == 12.0);
+    CHECK(std::abs(loaded_task->rmse() - 5.366563145999495) < 1e-12);
     nnhaul::save_profile("/tmp/nnhaul-profile-rmse.txt");
     prof.clear();
     nnhaul::load_profile("/tmp/nnhaul-profile-rmse.txt");
@@ -886,6 +881,34 @@ void test_profile_editing_and_strict_load()
     {
         prof.set_channel("chan(0,1)",
             std::numeric_limits<double>::infinity());
+    }
+    catch (std::exception const &)
+    {
+        threw = true;
+    }
+    CHECK(threw);
+
+    // Only format version 1 exists; any other version header is loud.
+    for (char const *hdr : {"# nnhaul profile 2", "# nnhaul profile 3"})
+    {
+        threw = false;
+        try
+        {
+            prof.load_text(std::string(hdr) +
+                "\ntask\tk@node=0\t1\t0\t1\t1\t1\n");
+        }
+        catch (std::exception const &)
+        {
+            threw = true;
+        }
+        CHECK(threw);
+    }
+    threw = false;
+    try
+    {
+        prof.load_text("# nnhaul profile 1\n"
+                       "# nnhaul profile 2\n"
+                       "task\tk@node=0\t1\t0\t1\t1\t1\n");
     }
     catch (std::exception const &)
     {

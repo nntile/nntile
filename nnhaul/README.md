@@ -339,7 +339,6 @@ init or at first use (never a silent substitution).
   peer matrix for that path (see `docs/simulation.md`).
 - `NNHAUL_PROFILE_PATH` — profiling is on by default and persists to
   `$HOME/.nnhaul`; a path overrides that file, `0` disables collection.
-  The old `NNHAUL_PROFILE` name is a deprecated alias.
   The file is loaded at init and saved at shutdown (a simulate-only run
   saves only if the user edited it). The profile is the simulator's only
   cost source; an unmodeled op has mean 0 and infinite rmse.
