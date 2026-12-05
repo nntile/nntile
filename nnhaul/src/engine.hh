@@ -112,20 +112,15 @@ std::size_t prealloc_mib(char const *knob_name);
 // 4-GiB ceiling instead of wrapping the MiB shift).
 std::size_t cublas_workspace_bytes();
 
-// THE CAP/WORKSPACE COMPOSITION: the cap (NNHAUL_LIMIT_CUDA_MEM
-// or the init argument clamped to 90% free) IS the arena, whole blocks
-// only — and the fixed workspaces (gather/scatter,
-// cuBLAS, copy descriptors) sit BESIDE the pool, uncounted by the cap
-// . The intent is therefore explicit: the cap does
-// NOT cover the engine's whole device footprint, and the engine does
-// NOT subtract the workspaces from the arena — subtracting would
-// change the established composition. The consequence is
-// real and is the DEPLOYMENT's to steer: an unled default cap on a
-// small card (one giant arena) plus the large workspaces can leave no
-// room for the CODELETS' own device scratch (cudaMallocAsync pools live
-// outside both), and the lever is NNHAUL_LIMIT_CUDA_MEM. Documented here
-// as the knob table's honest
-// composition note; no engine-side change.
+// THE CAP/WORKSPACE COMPOSITION: an explicit cap
+// (NNHAUL_LIMIT_CUDA_MEM or the init argument) IS the arena, whole
+// blocks only — and the fixed workspaces (gather/scatter, cuBLAS, copy
+// descriptors) sit BESIDE the pool, uncounted by the cap. With no cap
+// the arena grows on demand to the first failed cudaMalloc, and the
+// workspaces come out of the same device budget. The cap does NOT cover
+// the engine's whole device footprint; the lever for a durable budget
+// is NNHAUL_LIMIT_CUDA_MEM. Documented here as the knob table's honest
+// composition note.
 
 // NNHAUL_ALLOC_TRACE — the COUNTERS ECHO knob (the old harness's
 // observability lineage; this engine neither retires nor

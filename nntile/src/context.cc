@@ -87,50 +87,13 @@ Context::Context(
             "transport is single-device. Run one process per GPU (ncuda=1).");
     }
     bool const simulate = ::nnhaul::simulation_requested();
-    if (cuda_cap_bytes_each == 0
-        && std::getenv("NNHAUL_LIMIT_CUDA_MEM") == nullptr
-        && !simulate)
-    {
-        cudaError_t const dev_err = cudaSetDevice(0);
-        if (dev_err != cudaSuccess)
-        {
-            throw std::runtime_error(
-                "NNTile: cudaSetDevice(0) failed; select the GPU with "
-                "CUDA_VISIBLE_DEVICES");
-        }
-        std::size_t free_bytes = 0;
-        std::size_t total_bytes = 0;
-        cudaError_t const err =
-            cudaMemGetInfo(&free_bytes, &total_bytes);
-        if (err != cudaSuccess || free_bytes == 0)
-        {
-            throw std::runtime_error("cudaMemGetInfo failed");
-        }
-        // The chunks live in the arena; the fixed per-device
-        // workspaces (the GEMM gather/scatter workspace, the cuBLAS
-        // workspace, the copy-descriptor scratch) live BESIDE it and
-        // are claimed after it. The default chunk budget is therefore
-        // 90% of the free VRAM MINUS the workspace size, so the arena
-        // can never starve those cudaMallocs (before this, the 90%
-        // arena left an uncapped init failing on its own workspace or
-        // on nntile's 8-MiB chunk-pointer table).
-        std::size_t workspace_bytes = std::size_t{1024} << 20;
-        if (char const *ws = std::getenv("NNHAUL_WORKSPACE_MB"))
-        {
-            long const mib = std::strtol(ws, nullptr, 10);
-            if (mib > 0)
-            {
-                workspace_bytes = static_cast<std::size_t>(mib) << 20;
-            }
-        }
-        std::size_t const ninety = free_bytes - free_bytes / 10;
-        cuda_cap_bytes_each =
-            ninety > workspace_bytes ? ninety - workspace_bytes : 0;
-        if (cuda_cap_bytes_each == 0)
-        {
-            throw std::runtime_error("NNHaul CUDA cap is zero");
-        }
-    }
+    // Leave cuda_cap_bytes_each == 0 when the caller named none: nnhaul
+    // reads 0 as "unlimited", so the device arena grows only on demand
+    // and stops at the first failed cudaMalloc. There is deliberately no
+    // automatic fraction-of-free-VRAM cap: such a cap let one process
+    // grow into nearly the whole GPU and starve every other process's
+    // CUDA context. A caller that needs a durable budget sets
+    // NNHAUL_LIMIT_CUDA_MEM (or passes cuda_cap_bytes_each) explicitly.
     // Leave cpu_cap_bytes == 0 when the caller named none: nnhaul reads
     // 0 as "unlimited", i.e. the host pool grows only on demand and has
     // no soft wall to seek. Do NOT substitute a fraction of physical RAM

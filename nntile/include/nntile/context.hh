@@ -51,7 +51,7 @@ public:
     * @param[in] verbose: whether verbose output is enabled
     * @param[in] cpu_cap_bytes: host memory ceiling (0 = no explicit cap)
     * @param[in] cuda_cap_bytes_each: per-device memory ceiling
-    *      (0 = derive from free VRAM)
+    *      (0 = no explicit cap; the arena grows on demand)
     */
     Context(
         int ncuda=-1,

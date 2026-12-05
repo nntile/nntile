@@ -224,8 +224,9 @@ per `run()`; use a fresh simulator (or `reset()` and re-seed) per candidate.
 - Values are not simulated.
 
 Whole-program simulation has **unlimited device pools** unless you set
-`NNHAUL_LIMIT_CUDA_MEM` (execute mode substitutes a ~90%-of-free-VRAM cap
-when nntile configures the device). Set the limit to mirror a real run.
+`NNHAUL_LIMIT_CUDA_MEM`, which is also the execute-mode default: no
+automatic fraction-of-free-VRAM cap exists. Set the limit to mirror a
+real run with a budget.
 The execute-mode `ManagerStats::simulate_makespan` diagnostic is
 partial: a model/clock fault stops it; an unmodeled act contributes
 mean 0 and infinite rmse and does not stop it. Whole-run simulate
