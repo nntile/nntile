@@ -62,8 +62,11 @@ struct Stats
     std::vector<NodePoolStats> node; //!< One entry per node, host last.
     /*! Busy wall time per lane, dense by lane id over the run's lane
      * set (execution and transfer lanes alike). */
-    std::vector<std::uint64_t> lane_busy_ns;
+    std::vector<double> lane_busy;
     std::uint64_t cross_node_copies = 0; //!< CopyRecords logged so far.
+    /*! True in simulate-only mode: the pool facts are the virtual
+     * inventory and free_blocks is the predicted exit's residency. */
+    bool simulated = false;
 };
 
 /*! The plan engine's counter snapshot (zeros before init): the four
@@ -84,10 +87,18 @@ struct ManagerStats
     std::uint64_t plan_ops_planned = 0;
     std::uint64_t plan_ops_issued = 0; //!< Ops the executor issued.
     bool plan_reconcile_ok = true; //!< planned == issued, every batch.
-    /*! The last lane-clock simulation's RUN makespan in ns (0 before
+    /*! The last lane-clock simulation's RUN makespan in microseconds (0 before
      * any plan): local makespans measure plans, this measures the
      * run. */
-    std::uint64_t simulate_makespan_ns = 0;
+    double simulate_makespan = 0.0;
+    double simulate_makespan_rmse = 0.0;
+    /*! Deferred boundary plans the execute-mode diagnostic simulated. */
+    std::uint64_t deferred_sims = 0;
+    /*! True in simulate-only mode. The kind counters above then count
+     * the plan's ops (simulated), not issued ones. */
+    bool simulated = false;
+    /*! Queue ops of every simulated plan (LINK/UNLINK included). */
+    std::uint64_t plan_ops_simulated = 0;
 };
 
 /*! Lifecycle phase of a submitted task. */
@@ -135,6 +146,9 @@ Stats stats();
 
 /*! The plan engine's counters (zeros before init). */
 ManagerStats manager_stats();
+
+/*! Monotone count of plans simulated across runtimes (test diagnostic). */
+std::uint64_t simulated_plans_total();
 
 /*! Completed task history plus the still-queued tail. */
 std::vector<TaskView> tasks();

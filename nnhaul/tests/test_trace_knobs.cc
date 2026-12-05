@@ -111,6 +111,17 @@ std::uint64_t u64_after_key(std::string const &doc, char const *key)
     return std::strtoull(doc.c_str() + at + marker.size(), nullptr, 10);
 }
 
+double double_after_key(std::string const &doc, char const *key)
+{
+    std::string const marker = std::string("\"") + key + "\": ";
+    std::size_t const at = doc.find(marker);
+    if (at == std::string::npos)
+    {
+        return 0.0;
+    }
+    return std::strtod(doc.c_str() + at + marker.size(), nullptr);
+}
+
 void noop_cuda(void **buffers, void *cl_args) noexcept
 {
     (void) buffers;
@@ -299,9 +310,9 @@ int main()
         CHECK(contains(mid2, "\"lane_name\": \"chan(0,1)\""));
         // Real stamps anchor the span: the batches span nonzero wall
         // time, and the second dump's span does not shrink.
-        CHECK(u64_after_key(mid1, "wall_clock_span_us") > 0);
-        CHECK(u64_after_key(mid2, "wall_clock_span_us") >=
-              u64_after_key(mid1, "wall_clock_span_us"));
+        CHECK(double_after_key(mid1, "wall_clock_span_us") > 0.0);
+        CHECK(double_after_key(mid2, "wall_clock_span_us") >=
+              double_after_key(mid1, "wall_clock_span_us"));
         // The plan metadata block: batches counted, ops issued,
         // planned == issued (the witness a critic verifies from the
         // file alone).

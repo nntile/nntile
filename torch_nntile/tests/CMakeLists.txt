@@ -70,6 +70,9 @@ set(_torch_nntile_test_env
     "OPENBLAS_NUM_THREADS=1"
     "OMP_NUM_THREADS=1"
     "NNTILE_ENABLE_LOCAL_COMPILER=1"
+    "NNHAUL_PROFILE_PATH=${CMAKE_CURRENT_BINARY_DIR}/torch_nntile_tests.profile"
+    "NNHAUL_SIMULATE=0"
+    "NNHAUL_SIM_PEERS=all"
 )
 if(_torch_nntile_ld_path)
     string(APPEND _torch_nntile_test_env

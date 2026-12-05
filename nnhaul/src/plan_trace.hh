@@ -84,8 +84,8 @@ struct MeasuredTraceRecord
     std::size_t op_position = 0;
     PlanOpKind kind = PlanOpKind::TileOp;
     LaneId lane = kNoLane;
-    std::uint64_t start_ns = 0; // the op's issue read (tile start)
-    std::uint64_t end_ns = 0;   // the next read on the lane (tile end)
+    double start = 0.0; // the op's issue read (tile start), microseconds
+    double end = 0.0;   // the next read on the lane (tile end)
     std::uint64_t bytes = 0;    // a COPY's occupied span, derived at
                                 // registration from the tile table;
                                 // 0 for the other kinds
@@ -152,10 +152,10 @@ struct TraceJoinRow
     bool lane_equal = false;
     // The facts, both sides, never compared (a duration and a modeled
     // end are different kinds of fact):
-    std::uint64_t measured_start_ns = 0;
-    std::uint64_t measured_end_ns = 0;
-    std::uint64_t simulated_start_ns = 0;
-    std::uint64_t simulated_end_ns = 0;
+    double measured_start = 0.0;
+    double measured_end = 0.0;
+    double simulated_start = 0.0;
+    double simulated_end = 0.0;
 };
 
 // The join product: every (plan_seq, position) of either side, in

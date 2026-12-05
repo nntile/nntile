@@ -29,6 +29,6 @@ Planner *load_from_env();
 //! checker either way.
 PlannedBatch run(Planner *plugin, PlanRequest const &request,
     NodeInventory const &inventory, TileTable const &tiles,
-    std::vector<std::uint64_t> const &channel_rates);
+    std::vector<double> const &channel_rates);
 
 } // namespace nnhaul::planner

@@ -1251,6 +1251,11 @@ CheckResult check(CheckInput const &input)
             corr.note_other();
         }
     }
+    // Pass: the verdict and the exit state beside the plan — the plan
+    // itself untouched, byte for byte.
+    CheckResult r;
+    r.pass = true;
+    r.exit = t.snapshot();
     if (auto f = corr.close(plan.queue))
     {
         return fail(*f, t, plan, input);
@@ -1264,12 +1269,6 @@ CheckResult check(CheckInput const &input)
                          identity.front().second),
             t, plan, input);
     }
-
-    // Pass: the verdict and the exit state beside the plan — the plan
-    // itself untouched, byte for byte.
-    CheckResult r;
-    r.pass = true;
-    r.exit = t.snapshot();
     return r;
 }
 

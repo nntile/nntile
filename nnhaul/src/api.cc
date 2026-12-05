@@ -22,6 +22,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "engine.hh"
+#include <nnhaul/profile.hh>
 
 #include <algorithm>
 #include <atomic>
@@ -762,7 +763,7 @@ void set_default_cpu_worker(WorkerId id)
 // ---- the duration model's loading surface  ----
 
 void set_duration(Codelet const &codelet, WorkerId worker,
-    std::uint64_t ns)
+    double microsec)
 {
     RuntimeState *R = rt.get();
     if (R == nullptr)
@@ -781,12 +782,12 @@ void set_duration(Codelet const &codelet, WorkerId worker,
         throw Error("nnhaul::set_duration: the duration model is "
                     "read-only once the first plan closed");
     }
-    R->duration_by_codelet[(static_cast<std::uint64_t>(codelet.id())
-                                << 8) |
-        static_cast<NodeId>(worker)] = ns;
+    Profile::global().set_task(
+        "codelet=" + profile_sanitize(codelet.name()) + "@node=" +
+            std::to_string(worker), microsec);
 }
 
-void set_channel_rate(WorkerId a, WorkerId b, std::uint64_t bytes_per_ns)
+void set_channel_rate(WorkerId a, WorkerId b, double bytes_per_us)
 {
     RuntimeState *R = rt.get();
     if (R == nullptr)
@@ -800,7 +801,7 @@ void set_channel_rate(WorkerId a, WorkerId b, std::uint64_t bytes_per_ns)
         throw Error("nnhaul::set_channel_rate: unknown worker id " +
                     std::to_string(a) + " or " + std::to_string(b));
     }
-    if (bytes_per_ns == 0)
+    if (bytes_per_us == 0.0)
     {
         throw Error("nnhaul::set_channel_rate: a zero rate is not a "
                     "channel entry");
@@ -819,11 +820,9 @@ void set_channel_rate(WorkerId a, WorkerId b, std::uint64_t bytes_per_ns)
                     ", " + std::to_string(b) +
                     "): the inventory carries no such ordered channel");
     }
-    if (R->channel_rates.size() < R->inv->lane_count())
-    {
-        R->channel_rates.assign(R->inv->lane_count(), 0);
-    }
-    R->channel_rates[R->inv->lane_of_chan(na, nb)] = bytes_per_ns;
+    Profile::global().set_channel(R->inv->lane_name(
+        R->inv->lane_of_chan(na, nb)),
+        static_cast<double>(bytes_per_us));
 }
 
 // ---- the pipeline's public acts ----
@@ -888,6 +887,10 @@ void wait()
     // join) the pending chain, join again — every submitted task and
     // invalidate marker completed, all lanes joined.
     engine_sync_close(*R);
+    if (R->executor != nullptr)
+    {
+        R->executor->profile_stream_flush();
+    }
 }
 
 // ---- init / shutdown ----
@@ -895,32 +898,6 @@ void wait()
 namespace
 {
 
-//! Validate NNHAUL_CHUNK_SIZE_MB as a catchable init fault. The cached
-//! chunk_class() aborts (it is noexcept and may be reached before init),
-//! so init checks the same knob first and refuses malformed values with
-//! nnhaul::Error.
-void validate_chunk_class_env()
-{
-    char const *knob = std::getenv("NNHAUL_CHUNK_SIZE_MB");
-    if (knob == nullptr || *knob == '\0')
-    {
-        return;
-    }
-    char *end = nullptr;
-    errno = 0;
-    long const parsed = std::strtol(knob, &end, 10);
-    bool const bad = end == knob || *end != '\0' || errno == ERANGE
-        || parsed <= 0
-        || static_cast<unsigned long>(parsed)
-            > std::numeric_limits<std::size_t>::max() >> 20
-        || (static_cast<std::size_t>(parsed)
-            & (static_cast<std::size_t>(parsed) - 1)) != 0;
-    if (bad)
-    {
-        throw Error(std::string("nnhaul: NNHAUL_CHUNK_SIZE_MB=") + knob
-            + " is not a positive power-of-two number of MiB");
-    }
-}
 
 } // namespace
 
@@ -941,7 +918,7 @@ void init(int ncpu,
     }
     // Validate/initialize the runtime chunk class first: one malformed
     // NNHAUL_CHUNK_SIZE_MB is a loud init fault, never a mid-run one.
-    validate_chunk_class_env();
+    validate_chunk_env();
     (void)chunk_class();
     rt = std::make_unique<RuntimeState>();
     try
@@ -964,6 +941,13 @@ void shutdown()
     }
     engine_shutdown();
     rt.reset();
+    // The pinned request selects THIS runtime. Leave no sticky mode for
+    // a later init in the same process; NNHAUL_SIMULATE still applies
+    // to the next init if the environment sets it.
+    clear_simulation_request();
+    // The explicit-edit latch is runtime-scoped: a later init may honor
+    // NNHAUL_PROFILE_PATH again. Edits made after this point set it anew.
+    Profile::global().release_user_edit();
 }
 
 // ---- test hooks  ----
@@ -979,6 +963,45 @@ Stats stats()
     std::lock_guard<std::mutex> lock(R->mu);
     NodeInventory const &inv = *R->inv;
     s.memory_nodes = static_cast<int>(inv.node_count());
+    if (R->simulated_mode)
+    {
+        s.simulated = true;
+        std::size_t const host_limit = inv.pool_limit(inv.host_id());
+        s.cpu_cap_bytes =
+            (host_limit != 0 ? host_limit
+                : inv.pool_cardinality(inv.host_id())) *
+            chunk_class_bytes();
+        // The predicted exit's bindings per node (the virtual residency
+        // fact; no applied table exists).
+        std::vector<std::size_t> bound(inv.node_count(), 0);
+        for (EntryBinding const &b : R->seed)
+        {
+            if (static_cast<std::size_t>(b.node) < bound.size())
+            {
+                bound[b.node] += 1;
+            }
+        }
+        s.node.reserve(inv.node_count());
+        for (std::size_t n = 0; n < inv.node_count(); ++n)
+        {
+            NodeId const node = static_cast<NodeId>(n);
+            NodePoolStats p;
+            p.host = inv.is_host(node);
+            p.pool_blocks = inv.pool_cardinality(node);
+            p.pool_bytes = p.pool_blocks * chunk_class_bytes();
+            p.free_blocks = p.pool_blocks > bound[n]
+                ? p.pool_blocks - bound[n]
+                : 0;
+            p.free_bytes = p.free_blocks * chunk_class_bytes();
+            p.alloc_count = 0;
+            p.free_count = 0;
+            p.workspace_bytes = 0;
+            s.node.push_back(p);
+        }
+        s.lane_busy.assign(inv.lane_count(), 0);
+        s.cross_node_copies = R->copy_log_.size();
+        return s;
+    }
     s.cpu_cap_bytes = (R->host_pool->limit_blocks() != 0
             ? R->host_pool->limit_blocks()
             : R->host_pool->block_count()) *
@@ -1011,16 +1034,16 @@ Stats stats()
     // The per-lane busy counters: the tracer's own facts when it
     // is armed (an untraced run places no stamps, so its lanes read
     // zero — the counters are the trace's own product).
-    s.lane_busy_ns.assign(inv.lane_count(), 0);
+    s.lane_busy.assign(inv.lane_count(), 0);
     if (R->tracer != nullptr && R->tracer->armed())
     {
         for (MeasuredTraceRecord const &r :
             R->tracer->measured_records())
         {
             if (r.lane != kNoLane &&
-                static_cast<std::size_t>(r.lane) < s.lane_busy_ns.size())
+                static_cast<std::size_t>(r.lane) < s.lane_busy.size())
             {
-                s.lane_busy_ns[r.lane] += r.end_ns - r.start_ns;
+                s.lane_busy[r.lane] += r.end - r.start;
             }
         }
     }
@@ -1056,8 +1079,21 @@ ManagerStats manager_stats()
                 m.plan_reconcile_ok && issue.reconcile_ok;
         }
     }
-    m.simulate_makespan_ns = R->simulate_makespan_ns;
+    m.simulate_makespan = R->simulate_makespan;
+    m.simulate_makespan_rmse = R->simulate_makespan_rmse;
+    m.deferred_sims = R->deferred_sims;
+    if (R->simulated_mode)
+    {
+        m.simulated = true;
+        m.plan_ops_simulated = R->simulated_ops;
+        m.plan_reconcile_ok = false; // no issued==planned witness ran
+    }
     return m;
+}
+
+std::uint64_t simulated_plans_total()
+{
+    return engine_simulated_plans_total();
 }
 
 bool handle_swept(Handle const &handle)

@@ -177,9 +177,8 @@ constexpr std::size_t kProvision = 64;
 // one class), registered per scenario into the fixture's own table.
 constexpr TileId kTailTile = 40;
 constexpr TileId kFullTile = 41;
-// The COPY-run seam's two-chunk tile: both chunks full-class, so two
-// consecutive same-lane COPYs of its chunks are address-contiguous on
-// BOTH endpoints — the run-merge shape.
+// The per-COPY run scenario's two-chunk tile: both chunks full-class,
+// so its two same-lane COPYs each exercise one run per plan op.
 constexpr TileId kTwoTile = 42;
 
 // The registered canary tasks. The GPU side fills a whole chunk with
@@ -226,8 +225,8 @@ class RecordingChannel final : public TransferChannel
         real_.copy(src, dst, nbytes); // the real span-exact transfer
     }
 
-    // The run-merge seam's witness: one entry per MERGED driver
-    // call. `default_slice` routes the run through the BASE class's
+    // The per-COPY run witness: one entry per driver call.
+    // `default_slice` routes the run through the BASE class's
     // realization — class-sized copy() slices — instead of the CUDA
     // channel's one-call form, so the default path's equivalence is
     // asserted on the very same recording (the slices land in
@@ -481,9 +480,6 @@ struct Fx
         }
         ex = std::make_unique<PlanExecutor>(inv, execs, &host, chans,
             pools, std::move(addr),
-            std::vector<ChunkContig>{
-                [](ChunkId) { return chunk_class_bytes(); },
-                [](ChunkId) { return chunk_class_bytes(); }},
             &bridge, &pool,
             [this](EventHandle e) {
                 cudaError_t const err =
@@ -547,7 +543,7 @@ Operand opnd(TileId t, Access a, NodeId n, ChunkId c)
 }
 
 // opnd pins index 0 (every pre-existing scenario's tiles are
-// single-chunk); the run-merge scenario's two-chunk tile needs the
+// single-chunk); the per-COPY run scenario's two-chunk tile needs the
 // chunk's own index.
 Operand opnd_ix(TileId t, ChunkIndex ix, Access a, NodeId n, ChunkId c)
 {
@@ -661,7 +657,7 @@ void scenario_full_plan()
     CHECK(fx.tracer->measured_records().size() == 6);
     for (MeasuredTraceRecord const &r : fx.tracer->measured_records())
     {
-        CHECK(r.end_ns >= r.start_ns);
+        CHECK(r.end >= r.start);
         CHECK(r.lane != kNoLane);
     }
 }
@@ -1220,9 +1216,8 @@ void scenario_copy_span_recorded()
 
     // The byte counts are witnessed at the PER-COPY handoff, so the
     // proxies run the DEFAULT realization (class-sized copy()
-    // slices) — the run realization would hand the channel one
-    // merged copy_run per plan and the per-chunk counts would live
-    // only inside it (scenario_copy_run_merge covers that arm).
+    // slices) — a multi-chunk span would otherwise live inside one
+    // copy_run call (scenario_copy_run_per_op covers that arm).
     fx.rec_d2h->default_slice = true;
 
     fx.tiles.add(kTailTile, 3 * chunk_class_bytes() / 4);
@@ -1264,14 +1259,14 @@ void scenario_copy_span_recorded()
     CHECK(fx.rec_d2h->copies[1].nbytes == tail_span);
 }
 
-// ---- 12. the COPY-run merge seam : two
-//          consecutive same-lane COPY ops whose spans are contiguous
-//          on BOTH endpoints realize as ONE copy_run call carrying
-//          the SUMMED nbytes; the channel base class's DEFAULT
-//          realization (class-sized copy() slices) moves the identical
-//          bytes — the bytes prove the equivalence, not the call shape.
+// ---- 12. the per-COPY run seam: two consecutive same-lane COPY ops
+//          realize as two copy_run calls, one per plan op (profiling
+//          needs a completion boundary per transfer); the channel base
+//          class's DEFAULT realization (class-sized copy() slices)
+//          moves the identical bytes — the bytes prove the equivalence,
+//          not the call shape.
 
-void scenario_copy_run_merge()
+void scenario_copy_run_per_op()
 {
     Fx fx(false, true); // the recording proxies over the real channels
 
@@ -1283,8 +1278,8 @@ void scenario_copy_run_merge()
     // default slicer. Two fills (the registered body fills a[0] only)
     // feed the two consecutive d2h COPYs.
     auto drive = [&fx](std::uint64_t seq) {
-        // A stale plant first: only the merged run's exact bytes may
-        // land, so a short or over-long transfer reads off it.
+        // A stale plant first: only the COPY's exact bytes may land,
+        // so a short or over-long transfer reads off it.
         std::memset(fx.hpool.addr(0), 0xBB, chunk_class_bytes());
         std::memset(fx.hpool.addr(1), 0xBB, chunk_class_bytes());
         Plan p;
@@ -1311,10 +1306,8 @@ void scenario_copy_run_merge()
     // Per-chunk allocations: each chunk is its own
     // cudaMalloc/cudaHostAlloc region, and a driver copy may not span
     // two allocations even when address-adjacent (an invalid argument
-    // on sm_75/CUDA 12.4) — so the run merge is bounded by
-    // the allocation extent (contig_, one class under the segmented
-    // pools) and two whole-chunk copies realize as TWO one-class
-    // runs. The landed bytes are the ground truth: identical either way.
+    // on sm_75/CUDA 12.4) — so each one-chunk COPY realizes as its own
+    // one-class run. The landed bytes are the ground truth.
     drive(0);
     CHECK(fx.rec_d2h->runs.size() == 2);
     CHECK(fx.rec_d2h->runs[0].nbytes == chunk_class_bytes());
@@ -1339,8 +1332,8 @@ void scenario_copy_run_merge()
 
     // The two fills' bytes distinguish the chunks, so the pass-2
     // slice ORDER (chunk 0 then chunk 1, the queue order) is pinned
-    // by the landed values above; the run's base address is the first
-    // member's src (contiguity's anchor).
+    // by the landed values above; each run's base address is its COPY's
+    // src.
     CHECK(fx.rec_d2h->runs[0].src == fx.gpu.addr(0));
     CHECK(fx.rec_d2h->runs[0].dst == fx.hpool.addr(0));
 }
@@ -1367,7 +1360,7 @@ int main(int argc, char **argv)
     scenario_device_fault_release();
     scenario_copy_span_bytes();
     scenario_copy_span_recorded();
-    scenario_copy_run_merge();
+    scenario_copy_run_per_op();
 
     if (g_checks_failed != 0)
     {

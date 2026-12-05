@@ -153,6 +153,10 @@ struct LateRecord
 // producer tails, destroying compute/copy overlap; see dependency.cc.)
 struct PlanDerivation
 {
+    // The dependency state's live refs immediately after this plan's
+    // derivation. A later plan may advance the executor state before
+    // this plan joins, so the simulation seam reads this snapshot.
+    std::vector<OpRef> live_refs;
     std::vector<std::vector<OpRef>> owed_set; // folded; empty for
                                               // LINK/UNLINK and for
                                               // dominated members
@@ -192,14 +196,11 @@ class Derivation
     // same-lane debt, never two on one op — then the update tables.
     // Refuses a plan_seq out of run-queue order, loud.
     //
-    // `lane_segments` (default true) groups consecutive same-lane ops
-    // into one segment and applies the intra-segment domination drop
-    // (PlanDerivation's note) — the runtime wait elision made structural
-    // at derive time, with the enqueued wait set bit-identical. `false`
-    // degenerates every segment to the singleton identity: no drop ever
-    // fires, byte-identical to the per-op semantics without segments
-    // (kept as the reference fallback).
-    PlanDerivation run(Plan const &plan, bool lane_segments = true);
+    // Consecutive same-lane ops group into one segment and the
+    // intra-segment domination drop applies (PlanDerivation's note) —
+    // the runtime wait elision made structural at derive time, with the
+    // enqueued wait set bit-identical.
+    PlanDerivation run(Plan const &plan);
 
     // Grow node n's slot range in the carried dependency
     // state (dense re-base; see DependencyState::grow_node).

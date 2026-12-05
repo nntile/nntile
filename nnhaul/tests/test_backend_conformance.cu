@@ -612,9 +612,6 @@ struct ConfFx
         }
         ex = std::make_unique<PlanExecutor>(inv, execs, &host, chans,
             pools, std::move(addr),
-            std::vector<ChunkContig>{
-                [](ChunkId) { return chunk_class_bytes(); },
-                [](ChunkId) { return chunk_class_bytes(); }},
             &bridge, &pool,
             [this](EventHandle e) {
                 cudaError_t const err =
@@ -1894,9 +1891,8 @@ void conf_submission_latency()
         }
         auto const t1 = std::chrono::steady_clock::now();
         double const us_per_op =
-            std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0)
-                .count() /
-            1000.0 / static_cast<double>(kEnqueues);
+            std::chrono::duration<double, std::micro>(t1 - t0).count() /
+            static_cast<double>(kEnqueues);
         std::cout << "[backend_conformance] conf_submission_latency: "
                   << "device lane " << us_per_op << " us/op over "
                   << kEnqueues << " enqueues (bound " << kBoundUsPerOp
@@ -1922,9 +1918,8 @@ void conf_submission_latency()
         }
         auto const t1 = std::chrono::steady_clock::now();
         double const us_per_op =
-            std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0)
-                .count() /
-            1000.0 / static_cast<double>(kEnqueues);
+            std::chrono::duration<double, std::micro>(t1 - t0).count() /
+            static_cast<double>(kEnqueues);
         std::cout << "[backend_conformance] conf_submission_latency: "
                   << "host lane " << us_per_op << " us/op over "
                   << kEnqueues << " enqueues (bound " << kBoundUsPerOp
@@ -2178,7 +2173,7 @@ void conf_fault_propagation()
 
 void conf_stamp_fidelity()
 {
-    constexpr std::uint64_t kFloorNs = 20000000u; // 20 ms, well under
+    constexpr double kFloorUs = 20000.0; // 20 ms, well under
     // the ~40 ms of the slow host op (a sleep in its body).
     ConfFx fx(8, 64, 8);
     fx.build_executor(true); // the armed tracer, 4 lane-carrying ops
@@ -2218,22 +2213,22 @@ void conf_stamp_fidelity()
     CHECK(fx.tracer->fired_ops() == 4);
     for (std::size_t i = 0; i < recs.size(); ++i)
     {
-        CHECK(recs[i].end_ns >= recs[i].start_ns);
+        CHECK(recs[i].end >= recs[i].start);
         if (i > 0)
         {
             CHECK(recs[i - 1].plan_seq < recs[i].plan_seq ||
                 recs[i - 1].op_position < recs[i].op_position);
         }
     }
-    std::uint64_t host_dur = 0;
+    double host_dur = 0.0;
     for (MeasuredTraceRecord const &r : recs)
     {
         if (r.op_position == 5)
         {
-            host_dur = r.end_ns - r.start_ns;
+            host_dur = r.end - r.start;
         }
     }
-    CHECK(host_dur >= kFloorNs);
+    CHECK(host_dur >= kFloorUs);
     // The lane tiling: same-lane consecutive records share the
     // boundary (one's end IS the next's start — the issue order).
     for (std::size_t i = 0; i + 1 < recs.size(); ++i)
@@ -2242,7 +2237,7 @@ void conf_stamp_fidelity()
         {
             // Same lane, consecutive in the issue order: the tile
             // boundary is SHARED.
-            CHECK(recs[i].end_ns == recs[i + 1].start_ns);
+            CHECK(recs[i].end == recs[i + 1].start);
         }
     }
 

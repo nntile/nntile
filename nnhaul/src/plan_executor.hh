@@ -58,8 +58,8 @@
  * never overtake the deferred notify that sets its flag, and the
  * mint-capture guarantee (every record call precedes its wait call)
  * holds per lane by construction. The NOT-chosen mechanism, the gate
- * host function of cuda_backend.hh's wait_host_flag (a cudaLaunchHostFunc
- * BLOCKING on the worker's flag), is empirically a driver wedge on this
+ * host-function gate blocking on the worker's flag, is empirically a
+ * driver wedge on this
  * stack (reproducible: with the gate in flight, later cudaLaunchKernel
  * calls on the engine thread stall inside libcuda while the flag's own
  * setter chain — a notify host function — cannot execute): a blocking
@@ -126,7 +126,6 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
-#include <map> // the copy-run break census's gap histograms
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -145,15 +144,6 @@ namespace nnhaul
 // node's pinned pool address (HostPool::addr); a COPY's endpoints
 // resolve through these, never through a vendor type here.
 using ChunkAddresser = std::function<void *(ChunkId)>;
-// The chunk's CONTIGUOUS EXTENT in bytes from its base — the span of
-// the ONE allocation the chunk lives in (a copy may not cross an
-// allocation boundary on the device: cudaMemcpyAsync rejects ranges
-// spanning two allocations even when they are address-adjacent). The
-// segmented pools report the chunk's remaining span to its SEGMENT's
-// end — the COPY-run merge judges each extension against the RUN HEAD's
-// span, so a run fuses exactly as far as the head's own allocation
-// reaches.
-using ChunkContig = std::function<std::size_t(ChunkId)>;
 
 // ---- the execution-time census error  ----
 
@@ -205,7 +195,6 @@ class PlanExecutor
         std::vector<TransferChannel *> channels,
         std::vector<EventPool *> device_pools,
         std::vector<ChunkAddresser> addr,
-        std::vector<ChunkContig> contig,
         DeferralBridge *bridge,
         EventPool *host_mint_pool,
         std::function<void(EventHandle)> host_mint_record,
@@ -213,6 +202,25 @@ class PlanExecutor
         PlanTrace *tracer = nullptr);
 
     ~PlanExecutor() = default;
+
+    //! Bind the stable profile-key resolver for TILE_OPs (profiling only).
+    void set_profile_key_resolver(
+        std::function<std::string const *(TaskId)> resolver)
+    {
+        profile_key_resolver_ = std::move(resolver);
+    }
+
+    //! Wait until every stream pump has published all recorded samples.
+    void profile_stream_flush()
+    {
+        for (LaneSlot &s : lanes_)
+        {
+            if (s.lane != nullptr)
+            {
+                s.lane->profile_stream_flush();
+            }
+        }
+    }
 
     PlanExecutor(PlanExecutor const &) = delete;
     PlanExecutor &operator=(PlanExecutor const &) = delete;
@@ -371,10 +379,10 @@ class PlanExecutor
     // line): the terminal-event joins, the per-lane drains, the host
     // barrier, and the close's whole span — GPU-bound versus
     // deferral-bound in four numbers.
-    std::uint64_t close_join_ns() const { return close_join_ns_; }
-    std::uint64_t close_drain_ns() const { return close_drain_ns_; }
-    std::uint64_t close_host_ns() const { return close_host_ns_; }
-    std::uint64_t close_total_ns() const { return close_total_ns_; }
+    double close_join() const { return close_join_; }
+    double close_drain() const { return close_drain_; }
+    double close_host() const { return close_host_; }
+    double close_total() const { return close_total_; }
 
     // ---- the documented TEST seam: invoked on the engine thread
     //      AFTER the derivation pass and its mint registrations and
@@ -442,7 +450,8 @@ class PlanExecutor
     // One op's device work. The
     // operand-address array is kept alive until the queue-close
     // barrier retires it (the host lane's capture contract).
-    void issue_work(Plan const &plan, std::size_t position, PlanOp const &op);
+    void issue_work(Plan const &plan, std::size_t position, PlanOp const &op,
+        std::string const *profile_key = nullptr);
 
 
     // The mint's host-flag companion: acquire (derivation pass) and
@@ -473,26 +482,14 @@ class PlanExecutor
 
     // ---- the COPY-run realization ----
     //
-    // The backend realizes consecutive same-lane COPY ops whose src
-    // AND dst spans are ADDRESS-CONTIGUOUS as ONE driver call (the
-    // chan lane's copy_run): the plan's queue, the issue log, the
-    // per-op stamps and trace events, and every op's byte accounting
-    // stay untouched — only the stream submission merges.
-    // A lane's OPEN run absorbs, in queue order: the member COPYs'
-    // spans (address-checked), the member ops' own cudaStreamWaitEvent
-    // steps (submitted inline — the merged bytes ride behind EVERY
-    // member's waits, a superset of the unmerged gating that adds only
-    // backward edges, never a cycle: waits name strictly earlier ops
-    // under enqueue-before-derive), the tracer's stamps (a
-    // host clock read, zero CUDA API), and the members' mint records
-    // (DEFERRED to the run's close, in issue order, still after the
-    // merged bytes). Everything else that steps the lane — a notify,
-    // a wait resolving a DEFERRED mint of the run, a
-    // non-contiguous successor COPY, the plan's issue end — CLOSES the
-    // run first (its bytes precede whatever orders them). The
-    // mint-capture rule is preserved exactly: a consumer resolving a
-    // member's mint flushes the owner's run BEFORE the wait's call, so
-    // the record's call still strictly precedes (issue_wait's hook).
+    // Profiling is always on, so consecutive same-lane COPY ops are
+    // never fused: each transfer owns its stream position and its
+    // completion event. A COPY opens one run and is flushed at the
+    // dispatch (the chan lane's copy_run), which keeps the plan's
+    // queue, issue log, stamps, trace events and byte accounting in
+    // issue order. The COPY's mint record is submitted directly after
+    // the flush, so the bytes precede the record on the lane's stream.
+    // Everything that steps the lane closes any open run first.
     void flush_copy_run_(LaneId lane);
     void flush_all_copy_runs_();
 
@@ -509,34 +506,18 @@ class PlanExecutor
     {
         bool open = false;
         OpRef tag = 0; // the leader's ref (the flush step's census tag)
-        void const *src = nullptr; // the run's base span
+        void const *src = nullptr; // the transfer's span
         void *dst = nullptr;
-        // The run's OPENING chunks, both endpoints: the allocation
-        // bound is judged from the run's HEAD, never the member being
-        // appended — contig_ counts the span to the segment's end from
-        // a chunk, and only the head's count covers the whole run.
-        ChunkId src_chunk = 0;
-        ChunkId dst_chunk = 0;
-        std::size_t nbytes = 0; // the summed occupied spans
-        std::size_t ops = 0;    // planned COPY ops realized by the run
-        std::vector<std::pair<OpRef, EventHandle>> mints; // deferred
-                                                          // records, in
-                                                          // issue order
+        std::size_t nbytes = 0; // the occupied span
     };
     std::vector<CopyRun> copy_runs_; // indexed by LaneId
-
-    // diagnosis counters (NNHAUL_COPY_RUNS prints them per plan):
-    // planned COPY ops realized in runs and the driver calls they
-    // saved. Never control flow.
-    std::uint64_t copy_run_ops_ = 0;
-    std::uint64_t copy_run_calls_saved_ = 0;
 
     // The per-COPY executor-path diagnosis (NNHAUL_COPY_BREAKDOWN,
     // diagnosis only, never control flow): the wait center split into
     // its resolution walk and its submit (the enqueue incl. the inline
-    // cudaStreamWaitEvent), the flush's memcpy submit apart from the
-    // deferred member-mint records, the COPY stamps, and the rows —
-    // the (i)-(iv) split of the issue-loop COPY cost. Same-lane counts
+    // cudaStreamWaitEvent), the flush's memcpy submit, the COPY stamps,
+    // and the rows — the (i)-(iv) split of the issue-loop COPY cost.
+    // Same-lane counts
     // the issue_wait calls whose mint owner IS the consumer's own lane
     // (the same-lane elision should already make this zero — the census
     // proves it per plan).
@@ -544,26 +525,23 @@ class PlanExecutor
     {
         std::uint64_t copy_ops = 0;
         std::uint64_t wait_n = 0;    // COPY-consumer issue_wait calls
-        std::uint64_t wait_ns = 0;   // their whole walk
-        std::uint64_t wres_ns = 0;   // registry resolve + flush-hook scan
-        std::uint64_t wsub_ns = 0;   // the wait enqueue (incl. driver)
+        double wait = 0.0;   // their whole walk
+        double wres = 0.0;   // registry resolve
+        double wsub = 0.0;   // the wait enqueue (incl. driver)
         std::uint64_t samelane = 0;  // owner == consumer
-        std::uint64_t flushhook = 0; // waits that flushed an open run
         std::uint64_t flush_n = 0;   // flush_copy_run_ with bytes
-        std::uint64_t flprep_ns = 0; // the run bookkeeping + lambda
-        std::uint64_t flcopy_ns = 0; // the copy_run submit (memcpy)
-        std::uint64_t mrec_n = 0;    // deferred member records at flush
-        std::uint64_t mrec_ns = 0;   // their submit loop
+        double flprep = 0.0; // the run bookkeeping + lambda
+        double flcopy = 0.0; // the copy_run submit (memcpy)
         std::uint64_t stamp_n = 0;   // COPY stamps placed
-        std::uint64_t stamp_ns = 0;
-        std::uint64_t rows_ns = 0;   // light_rows over COPY ops
+        double stamp = 0.0;
+        double rows = 0.0;   // light_rows over COPY ops
         // The TILE_OP-consumer wait split (diagnosis only): the same
         // res/sub centers as the COPY split above, for the waits
         // TILE_OPs owe — often the fold's cross-lane copy edges, the
         // largest component of the issue pass.
         std::uint64_t tilo_wait_n = 0;
-        std::uint64_t tilo_wait_ns = 0;
-        std::uint64_t tilo_wres_ns = 0;
+        double tilo_wait = 0.0;
+        double tilo_wres = 0.0;
     };
     CopyDiag copy_diag_;
     bool copy_diag_on_ = false; // NNHAUL_COPY_BREAKDOWN, read once
@@ -576,21 +554,9 @@ class PlanExecutor
     //
     // Soundness: every mint-record submit_ call stamps its registry
     // entry with a globally increasing engine-thread epoch
-    // (next_rec_epoch_; late records at derive, direct loop mints, and
-    // a COPY run's deferred members at their flush — every site that
-    // submits a record step). The epoch order does NOT strictly certify
-    // RECORD order — the inversion is the direct-mint-extending-open-
-    // run case: a host-flag COPY absorbed into an open run mints DIRECT
-    // (its stamp precedes its submit_), and that submit_ FLUSHES the
-    // run, stamping the earlier members AFTER it — so the smaller-epoch
-    // direct record submits after the larger-epoch member records. The
-    // certificate that holds is over BYTES: in the inversion the direct
-    // mint's op is a run member in bytes — its span rides the run's ONE
-    // memcpy, which precedes EVERY record the flush submits (members
-    // and direct alike) on the same in-order stream; in every other
-    // shape the stamps precede the submits in matching order and record
-    // order follows epoch order outright. Either way, on one owner lane
-    // epoch(r) < epoch(r') certifies r's BYTES are stream-ordered
+    // (next_rec_epoch_). Records are submitted directly at their issue
+    // position — the COPY's bytes are flushed first — so on one owner
+    // lane epoch(r) < epoch(r') certifies r's BYTES are stream-ordered
     // before record(r'). A consumer lane's per-(consumer,owner)
     // high-water of WAITED epochs then makes a new wait for epoch
     // e <= hw a provable no-op: the consumer's stream already holds
@@ -604,8 +570,7 @@ class PlanExecutor
     // unstamped entry (epoch 0 — a record not yet submitted) is never
     // elided against, and by the mint-capture rule every waited ref's
     // record submit_ call strictly precedes its wait's call, so the
-    // stamp is always present at the check (the COPY-run flush hook
-    // runs first and stamps run-deferred members). Fault caveat: if the
+    // stamp is always present at the check. Fault caveat: if the
     // high-water wait PARKS on a record that a lane fault prevents, the
     // fault aborts the run anyway.
     // The high-water is PER PLAN, reset at issue start. Host-lane
@@ -620,9 +585,9 @@ class PlanExecutor
     std::uint64_t k9_fast_elided_ = 0;
 
     // The segment census (diagnosis only, rides the k5/k9 knob):
-    // mint-record submits (every stamp_rec_ call: late records, loop
-    // mints, and a COPY run's deferred members at their flush — the
-    // cudaEventRecord-class call count) and the stream-wait-class
+    // mint-record submits (every stamp_rec_ call: late records and loop
+    // mints — the cudaEventRecord-class call count) and the
+    // stream-wait-class
     // enqueues issue_wait performs (the device paths; a parked
     // recorded-wait enqueues the same wait at its mark, the host
     // consumer's flag gate is a host cv wait, not counted).
@@ -638,11 +603,10 @@ class PlanExecutor
     // ref hits a STAMPED cell (epoch != 0) can be elided or high-water-
     // updated WITHOUT the registry hash resolve: a stamped cell
     // certifies the record submit_ call happened exactly as the
-    // registry entry does. A MISS (gap seq, never-stamped position, or
-    // a not-yet-flushed COPY-run member) falls to the full path —
-    // resolve (the registry-miss guard), the COPY-run flush hook, then
-    // the registry-epoch check — so the abort semantics and the
-    // deferral handling are byte-identical to the registry-only path.
+    // registry entry does. A MISS (gap seq or never-stamped position)
+    // falls to the full path — resolve (the registry-miss guard), then
+    // the registry-epoch check — so the abort semantics are identical
+    // to the registry-only path.
     // Rows live run-lifetime (late records stamp earlier seqs' cells),
     // the same scope as the registry itself.
     struct RecEpochRow
@@ -651,34 +615,6 @@ class PlanExecutor
         std::vector<LaneId> owner;        // valid iff epoch != 0
     };
     std::vector<RecEpochRow> rec_epoch_rows_; // indexed by plan_seq
-
-    // The break census (NNHAUL_COPY_RUNS, diagnosis only): for
-    // every COPY, the channel's direction — 0 d2h (device src, host
-    // dst), 1 h2d (host src, device dst), 2 d2d — and, for the ones
-    // that failed to extend the lane's OPEN run, which endpoint gapped
-    // (src alone / dst alone / both) plus each gapped endpoint's
-    // signed distance in class blocks (a histogram; unaligned
-    // distances — a tail span's end — counted apart). A fresh open
-    // after a closer (run.open == false at the dispatch) counts as a
-    // reopen, not a break: closers are order facts, not address gaps.
-    // Never control flow; counted only when the diagnosis is armed.
-    struct CopyRunDiag
-    {
-        std::uint64_t ops[3] = {0, 0, 0};    // COPY ops by direction
-        std::uint64_t merged[3] = {0, 0, 0}; // joined an open run
-        std::uint64_t broke_src[3] = {0, 0, 0};
-        std::uint64_t broke_dst[3] = {0, 0, 0};
-        std::uint64_t broke_both[3] = {0, 0, 0};
-        std::uint64_t src_al[3] = {0, 0, 0}; // src gap class-aligned
-        std::uint64_t dst_al[3] = {0, 0, 0}; // dst gap class-aligned
-        std::uint64_t reopened[3] = {0, 0, 0};
-        std::uint64_t src_unaligned = 0; // a tail-span end (expected)
-        std::uint64_t dst_unaligned = 0;
-        std::map<long long, std::uint64_t> src_gaps; // class multiples
-        std::map<long long, std::uint64_t> dst_gaps;
-    };
-    CopyRunDiag copy_run_diag_;
-    bool copy_run_diag_on_ = false; // NNHAUL_COPY_RUNS, read once
 
     NodeInventory const *inv_;
     HostWorkerLane *host_lane_ = nullptr;
@@ -702,12 +638,14 @@ class PlanExecutor
     std::vector<LaneSlot> lanes_; // indexed by LaneId, lane_count()
     LaneId host_exec_lane_ = kNoLane;
     std::vector<ChunkAddresser> addr_; // indexed by NodeId
-    std::vector<ChunkContig> contig_;  // per node
 
     // The run-scoped state this executor owns (the ownership decision
     // of the file comment): the one dependency pass with its dependency
     // state, the one registry, the applied table.
     Derivation derivation_;
+    //! The TILE_OP profile-key resolver; no per-op barrier is used.
+    std::function<std::string const *(TaskId)> profile_key_resolver_;
+    std::vector<std::string> profile_lane_names_;
     EventRegistry registry_;
     BindingTable applied_;
 
@@ -729,10 +667,10 @@ class PlanExecutor
     // passing one global mutex was slow).
     std::vector<bool> lane_trailing_cache_;
 
-    std::uint64_t close_join_ns_ = 0;
-    std::uint64_t close_drain_ns_ = 0;
-    std::uint64_t close_host_ns_ = 0;
-    std::uint64_t close_total_ns_ = 0;
+    double close_join_ = 0.0;
+    double close_drain_ = 0.0;
+    double close_host_ = 0.0;
+    double close_total_ = 0.0;
 
     // ---- the per-plan RETAINED issue state (the SLOTS:
     //      depth-2 — two un-joined plans' state standing at once; the

@@ -5,7 +5,7 @@
  * CUDA backend's acts: the event provision's lease discipline, the
  * shared stream tail's ordering operations, the arena lane's addresses and
  * registration table, the two transfer channels' span-exact copies,
- * the host-mint gate, and the init-time selection, probe, and enable.
+ * and the init-time selection, probe, and enable.
  *
  * @file src/cuda_backend.cc
  * The acts behind src/cuda_backend.hh: cudaEventRecord /
@@ -24,24 +24,68 @@
 
 // SPDX-License-Identifier: MIT
 
+#include "clock.hh"
 #include "cuda_backend.hh"
+
+#include <nnhaul/profile.hh>
 
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace nnhaul
 {
 
 namespace
 {
+
+// Bind a device for the scope and restore the caller's device on every
+// exit, including exceptions (RAII covers vector growth/OOM).
+class CudaDeviceGuard
+{
+  public:
+    explicit CudaDeviceGuard(int ordinal)
+    {
+        cudaError_t err = cudaGetDevice(&previous_);
+        if (err == cudaSuccess)
+        {
+            err = cudaSetDevice(ordinal);
+        }
+        if (err != cudaSuccess)
+        {
+            throw std::runtime_error(
+                "cuda backend: cannot bind device " +
+                std::to_string(ordinal) + ": " +
+                cudaGetErrorString(err));
+        }
+        active_ = true;
+    }
+    ~CudaDeviceGuard()
+    {
+        if (active_)
+        {
+            (void) cudaSetDevice(previous_);
+        }
+    }
+    CudaDeviceGuard(CudaDeviceGuard const &) = delete;
+    CudaDeviceGuard &operator=(CudaDeviceGuard const &) = delete;
+
+  private:
+    int previous_ = -1;
+    bool active_ = false;
+};
 
 // The smallest power of two >= v (pow2ceil(0) == pow2ceil(1) == 1).
 // Exact for v <= 2^63; the provision arithmetic's inputs are plan op
@@ -133,31 +177,6 @@ std::size_t limit_cuda_mem_bytes()
     return static_cast<std::size_t>(mib) << 20;
 }
 
-// The wait_host_flag gate's payload: the host worker's mint flag,
-// boxed because cudaLaunchHostFunc carries one void*. The box is
-// freed by the host function itself once it fires (or by the
-// submission-refusing caller on a failed enqueue) — the one
-// post-construction allocation, the host FIFO's own harness-fact
-// discipline.
-struct HostFlagGate
-{
-    std::atomic<std::uint32_t> *flag;
-};
-
-// The gate body: blocks its driver host-func thread on the flag —
-// the cost of this mechanism — touching no
-// CUDA API and reading no event state (the flag seam is the
-// documented backend mechanism, host_worker.hh).
-void host_flag_gate(void *arg)
-{
-    auto *gate = static_cast<HostFlagGate *>(arg);
-    while (gate->flag->load(std::memory_order_acquire) == 0u)
-    {
-        std::this_thread::yield(); // blocked, not burning
-    }
-    delete gate;
-}
-
 } // namespace
 
 // ---- CudaEventPool  ----
@@ -168,20 +187,20 @@ CudaEventPool::CudaEventPool(int ordinal, std::size_t provision)
       events_(provision_, cudaEvent_t{}),
       used_((provision_ + 63u) / 64u, 0u)
 {
-    cudaError_t err = cudaSetDevice(ordinal_);
-    if (err != cudaSuccess)
-    {
-        throw std::runtime_error(std::string("cuda event pool: ") +
-            "cudaSetDevice(" + std::to_string(ordinal_) +
-            "): " + cudaGetErrorString(err));
-    }
+    CudaDeviceGuard const guard(ordinal_);
     for (std::size_t i = 0; i < provision_; ++i)
     {
         // cudaEventDisableTiming — no timing is ever read; the
         // events exist to be recorded and waited, nothing else.
-        err = cudaEventCreateWithFlags(&events_[i], cudaEventDisableTiming);
+        cudaError_t err =
+            cudaEventCreateWithFlags(&events_[i], cudaEventDisableTiming);
         if (err != cudaSuccess)
         {
+            for (std::size_t j = 0; j < i; ++j)
+            {
+                (void) cudaEventDestroy(events_[j]);
+                events_[j] = nullptr;
+            }
             throw std::runtime_error(
                 "cuda event pool: cudaEventCreateWithFlags(#" +
                 std::to_string(i) + " of the provision " +
@@ -222,18 +241,7 @@ void CudaEventPool::extend(std::size_t new_provision)
     // half-committed, no null event ever leasable).
     // Events belong to the pool's device context, not to whatever
     // device happened to be current when the plan grew the provision.
-    int previous_device = -1;
-    if(cudaGetDevice(&previous_device) != cudaSuccess)
-    {
-        throw std::runtime_error(
-            "cuda event pool: extend cannot read the current device");
-    }
-    if(cudaSetDevice(ordinal_) != cudaSuccess)
-    {
-        throw std::runtime_error(
-            "cuda event pool: extend cannot bind device " +
-            std::to_string(ordinal_));
-    }
+    CudaDeviceGuard const guard(ordinal_);
     std::vector<cudaEvent_t> fresh(new_provision - provision_);
     for (std::size_t i = 0; i < fresh.size(); ++i)
     {
@@ -248,20 +256,12 @@ void CudaEventPool::extend(std::size_t new_provision)
                     cudaEventDestroy(e);
                 }
             }
-            if(previous_device >= 0)
-            {
-                (void) cudaSetDevice(previous_device);
-            }
             throw std::runtime_error(
                 "cuda event pool: extend's cudaEventCreateWithFlags(#" +
                 std::to_string(provision_ + i) + ") on device " +
                 std::to_string(ordinal_) + " failed: " +
                 cudaGetErrorString(err));
         }
-    }
-    if(previous_device >= 0)
-    {
-        (void) cudaSetDevice(previous_device);
     }
     std::lock_guard<std::mutex> lock(events_mu_);
     // The leased bitmap RESIZES, never resets: leases from plans still
@@ -382,9 +382,301 @@ std::size_t CudaEventPool::suggest_event_provision(
 
 // ---- CudaLaneOps  ----
 
+//! One lane's profiling consumer: a fixed ring of
+//! cudaEventDisableTiming completion events, filled by the submission
+//! thread and drained by a dedicated thread. The consumer blocks on each
+//! event and reads the HOST steady clock when it observes completion;
+//! the delta from the previous completion is the approximate duration.
+//! No timing-enabled event or cudaEventElapsedTime is used.
+class CudaProfilePump
+{
+  public:
+    CudaProfilePump(int ordinal, cudaStream_t stream):
+        ordinal_(ordinal), stream_(stream)
+    {
+        CudaDeviceGuard const guard(ordinal_);
+        constexpr std::size_t kCap = 4096;
+        slots_.resize(kCap);
+        free_.reserve(kCap);
+        for (std::size_t i = 0; i < kCap; ++i)
+        {
+            cudaError_t err = cudaEventCreateWithFlags(&slots_[i].event,
+                cudaEventDisableTiming);
+            if (err != cudaSuccess)
+            {
+                for (std::size_t j = 0; j < i; ++j)
+                {
+                    (void) cudaEventDestroy(slots_[j].event);
+                }
+                throw std::runtime_error(
+                    "cuda profile pump (device " +
+                    std::to_string(ordinal_) +
+                    "): cudaEventCreateWithFlags failed: " +
+                    cudaGetErrorString(err));
+            }
+            free_.push_back(i);
+        }
+        // Reverse so acquisition walks memory forward (diagnostics only).
+        std::reverse(free_.begin(), free_.end());
+        try
+        {
+            thread_ = std::thread([this] {
+                try
+                {
+                    run_();
+                }
+                catch (...)
+                {
+                    std::lock_guard<std::mutex> lock(mu_);
+                    stop_ = true;
+                    cv_.notify_all();
+                }
+            });
+        }
+        catch (...)
+        {
+            for (Slot &s : slots_)
+            {
+                (void) cudaEventDestroy(s.event);
+            }
+            throw;
+        }
+    }
+
+    ~CudaProfilePump()
+    {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            stop_ = true;
+        }
+        cv_.notify_all();
+        if (thread_.joinable())
+        {
+            thread_.join();
+        }
+        (void) cudaSetDevice(ordinal_);
+        for (Slot &s : slots_)
+        {
+            (void) cudaEventDestroy(s.event);
+        }
+    }
+
+    void task(std::string const *key, NodeId node)
+    {
+        push_(key, node, 0, false);
+    }
+
+    void copy(std::string const *key, std::uint64_t bytes)
+    {
+        push_(key, 255, bytes, true);
+    }
+
+    void boundary()
+    {
+        push_(nullptr, 255, 0, false);
+    }
+
+    void drain()
+    {
+        std::unique_lock<std::mutex> lock(mu_);
+        cv_.wait(lock, [this] { return pending_ == 0 || stop_; });
+    }
+
+  private:
+    struct Slot
+    {
+        cudaEvent_t event = nullptr;
+        std::string const *key = nullptr;
+        std::uint64_t bytes = 0;
+        std::uint8_t node = 255;
+        bool channel = false;
+    };
+
+    void push_(std::string const *key, std::uint8_t node,
+        std::uint64_t bytes, bool channel)
+    {
+        std::unique_lock<std::mutex> lock(mu_);
+        if (stop_)
+        {
+            return;
+        }
+        if (free_.empty())
+        {
+            // Profiling must never stall the issuing thread. A full ring
+            // means the consumer is behind; enqueue a loss marker in
+            // completion order so the next real completion re-baselines
+            // instead of charging the lost interval to an unrelated op.
+            if (ready_.empty() || ready_.back() != kNoSlot)
+            {
+                ready_.push_back(kNoSlot);
+            }
+            cv_.notify_all();
+            if (dropped_++ == 0)
+            {
+                std::fprintf(stderr,
+                    "[nnhaul] cuda profile pump (device %d): event ring "
+                    "full; dropping profile samples\n", ordinal_);
+            }
+            return;
+        }
+        std::size_t const idx = free_.back();
+        free_.pop_back();
+        Slot &s = slots_[idx];
+        s.key = key;
+        s.node = node;
+        s.bytes = bytes;
+        s.channel = channel;
+        // The caller may be the engine thread or a bridge waiter; make
+        // the lane's device current for the record.
+        CudaDeviceGuard const guard(ordinal_);
+        cudaError_t const err = cudaEventRecord(s.event, stream_);
+        if (err != cudaSuccess)
+        {
+            free_.push_back(idx);
+            // A failed record is a gap like a dropped sample: the next
+            // completion must re-baseline rather than absorb its time.
+            if (ready_.empty() || ready_.back() != kNoSlot)
+            {
+                ready_.push_back(kNoSlot);
+            }
+            cv_.notify_all();
+            std::fprintf(stderr,
+                "[nnhaul] cuda profile pump (device %d): "
+                "cudaEventRecord failed: %s; sample dropped\n",
+                ordinal_, cudaGetErrorString(err));
+            return;
+        }
+        ready_.push_back(idx);
+        ++pending_;
+        cv_.notify_all();
+    }
+
+    void run_()
+    {
+        (void) cudaSetDevice(ordinal_);
+        std::size_t last_slot = kNoSlot;
+        double last_completion = 0.0;
+        for (;;)
+        {
+            std::size_t idx = kNoSlot;
+            Slot meta;
+            {
+                std::unique_lock<std::mutex> lock(mu_);
+                cv_.wait(lock, [this] {
+                    return stop_ || !ready_.empty();
+                });
+                if (ready_.empty())
+                {
+                    if (stop_)
+                    {
+                        break;
+                    }
+                    continue;
+                }
+                idx = ready_.front();
+                ready_.pop_front();
+                if (idx == kNoSlot)
+                {
+                    // A loss marker: re-baseline the host clock and
+                    // publish nothing; the next real completion starts
+                    // a fresh interval.
+                    last_completion = steady_microsec();
+                    if (last_slot != kNoSlot)
+                    {
+                        free_.push_back(last_slot);
+                        last_slot = kNoSlot;
+                    }
+                    cv_.notify_all();
+                    continue;
+                }
+                meta = slots_[idx];
+            }
+            cudaError_t const err = cudaEventSynchronize(meta.event);
+            if (err != cudaSuccess)
+            {
+                std::fprintf(stderr,
+                    "[nnhaul] cuda profile pump (device %d): "
+                    "cudaEventSynchronize failed: %s; profiling stopped\n",
+                    ordinal_, cudaGetErrorString(err));
+                std::lock_guard<std::mutex> lock(mu_);
+                stop_ = true;
+                pending_ = 0;
+                cv_.notify_all();
+                break;
+            }
+            // The event carries only completion (DisableTiming). The
+            // host clock at the moment the consumer observes it gives
+            // the approximate completion time; the delta from the
+            // previous completion is the op's duration.
+            double const now = steady_microsec();
+            double const microsec = last_completion != 0.0
+                ? now - last_completion : 0.0;
+            if (meta.key != nullptr && microsec != 0.0)
+            {
+                try
+                {
+                    if (meta.channel)
+                    {
+                        Profile::global().add_channel_sample(
+                            *meta.key, meta.bytes, microsec);
+                    }
+                    else
+                    {
+                        Profile::global().add_task_sample(
+                            *meta.key + "@node=" +
+                                std::to_string(meta.node), microsec);
+                    }
+                }
+                catch (...)
+                {
+                    // Diagnostic only.
+                }
+            }
+            last_completion = now;
+            {
+                std::lock_guard<std::mutex> lock(mu_);
+                if (last_slot != kNoSlot)
+                {
+                    free_.push_back(last_slot);
+                }
+                last_slot = idx;
+                if (pending_ != 0)
+                {
+                    --pending_;
+                }
+            }
+            cv_.notify_all();
+        }
+        if (last_slot != kNoSlot)
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            free_.push_back(last_slot);
+        }
+    }
+
+    static constexpr std::size_t kNoSlot =
+        static_cast<std::size_t>(-1);
+
+    int ordinal_;
+    cudaStream_t stream_;
+    std::vector<Slot> slots_;
+    std::vector<std::size_t> free_;
+    std::deque<std::size_t> ready_;
+    std::mutex mu_;
+    std::condition_variable cv_;
+    bool stop_ = false;
+    std::size_t pending_ = 0;
+    std::size_t dropped_ = 0;
+    std::thread thread_;
+};
+
+
 CudaLaneOps::CudaLaneOps(int ordinal, CudaEventPool &events)
     : ordinal_(ordinal), events_(&events)
 {
+    // The per-stream pump owns profiling; the trace keeps host-clock
+    // stamps. Profiling is always on, so a pump setup failure is an
+    // error, never a silent downgrade.
     // The engine's init made the contexts current;
     // this binding is idempotent and keeps the lane self-contained.
     cudaError_t err = cudaSetDevice(ordinal_);
@@ -407,11 +699,31 @@ CudaLaneOps::CudaLaneOps(int ordinal, CudaEventPool &events)
     }
 }
 
+void CudaLaneOps::ensure_profile_pump_()
+{
+    if (profile_pump_ != nullptr)
+    {
+        return;
+    }
+    try
+    {
+        profile_pump_ =
+            std::make_unique<CudaProfilePump>(ordinal_, stream_);
+    }
+    catch (std::exception const &e)
+    {
+        throw std::runtime_error(
+            "cuda backend: profiling pump on device " +
+            std::to_string(ordinal_) + " failed: " + e.what());
+    }
+}
+
 CudaLaneOps::~CudaLaneOps()
 {
     // The engine's shutdown barriers precede destruction; a failure is a
     // diagnostic, a destructor never throws.
     (void)cudaSetDevice(ordinal_);
+    profile_pump_.reset();
     if (stream_ != nullptr && cudaStreamDestroy(stream_) != cudaSuccess)
     {
         std::fprintf(stderr,
@@ -543,21 +855,6 @@ void CudaEventPool::join(EventHandle e)
     }
 }
 
-void CudaLaneOps::wait_host_flag(
-    HostWorkerLane &host, EventHandle host_e)
-{
-    std::atomic<std::uint32_t> *flag = host.flag(host_e); // loud on range
-    auto *gate = new HostFlagGate{flag};
-    cudaError_t err = cudaLaunchHostFunc(stream_, host_flag_gate, gate);
-    if (err != cudaSuccess)
-    {
-        delete gate;
-        throw std::runtime_error(
-            "cuda backend: the host-mint gate's cudaLaunchHostFunc on "
-            "device " + std::to_string(ordinal_) + " failed: " +
-            cudaGetErrorString(err) + " — refused at submission");
-    }
-}
 
 // ---- the stamp mechanism, the device-lane realization ----
 
@@ -579,7 +876,7 @@ EventHandle CudaLaneOps::stamp_acquire()
         try
         {
             stamp_values_.resize(base + kBatch, 0);
-            stamp_leased_.resize(base + kBatch, true);
+            stamp_leased_.resize(base + kBatch, false);
         }
         catch (std::bad_alloc const &)
         {
@@ -631,11 +928,11 @@ void CudaLaneOps::stamp_release(EventHandle h)
 void CudaLaneOps::stamp(EventHandle h)
 {
     std::lock_guard<std::mutex> guard(stamp_mu_);
+    std::size_t const at = static_cast<std::size_t>(h);
     // The clock read AT this lane position — the submission's
     // instant, on the submitting thread (the engine thread direct,
     // or the bridge's waiter in the same per-lane order). No CUDA
     // API: the read taxes nothing (the cost rationale in the header).
-    std::size_t const at = static_cast<std::size_t>(h);
     if (at >= stamp_values_.size() || !stamp_leased_[at])
     {
         throw std::runtime_error(
@@ -643,23 +940,19 @@ void CudaLaneOps::stamp(EventHandle h)
             "): stamp record of stamp " + std::to_string(h) +
             " outside the leased provision — refused at submission");
     }
-    stamp_values_[at] =
-        static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now().time_since_epoch())
-                .count());
+    stamp_values_[at] = steady_microsec();
 }
 
 StampFact CudaLaneOps::stamp_read(EventHandle before, EventHandle after)
 {
     std::lock_guard<std::mutex> guard(stamp_mu_);
+    std::size_t const b = static_cast<std::size_t>(before);
+    std::size_t const a = static_cast<std::size_t>(after);
     // The queue-close join's read: the barriers
     // retired every recorded position, so both slots carry their
     // positions' clock reads. A slot of zero is unwritten — the
     // barrier's own defect, loud (the join is the detection point),
     // never serviced.
-    std::size_t const b = static_cast<std::size_t>(before);
-    std::size_t const a = static_cast<std::size_t>(after);
     if (b >= stamp_values_.size() || a >= stamp_values_.size())
     {
         throw std::runtime_error(
@@ -676,9 +969,51 @@ StampFact CudaLaneOps::stamp_read(EventHandle before, EventHandle after)
             "position, a barrier defect");
     }
     StampFact fact;
-    fact.start_ns = stamp_values_[b];
-    fact.end_ns = stamp_values_[a];
+    fact.start = stamp_values_[b];
+    fact.end = stamp_values_[a];
     return fact;
+}
+
+
+void CudaLaneOps::profile_stream_stop()
+{
+    profile_pump_.reset();
+}
+
+void CudaLaneOps::profile_stream_flush()
+{
+    if (profile_pump_ != nullptr)
+    {
+        profile_pump_->drain();
+    }
+}
+
+void CudaLaneOps::profile_stream_task(std::string const *key, NodeId node)
+{
+    ensure_profile_pump_();
+    if (profile_pump_ != nullptr)
+    {
+        profile_pump_->task(key, node);
+    }
+}
+
+void CudaLaneOps::profile_stream_copy(std::string const *key,
+    std::uint64_t bytes)
+{
+    ensure_profile_pump_();
+    if (profile_pump_ != nullptr)
+    {
+        profile_pump_->copy(key, bytes);
+    }
+}
+
+void CudaLaneOps::profile_stream_boundary()
+{
+    ensure_profile_pump_();
+    if (profile_pump_ != nullptr)
+    {
+        profile_pump_->boundary();
+    }
 }
 
 // ---- CudaExecLane  ----
@@ -710,14 +1045,27 @@ CudaExecLane::CudaExecLane(int ordinal, std::size_t limit_chunks,
             " chunks — raise the limit or lower the preallocation");
     }
     std::size_t const ask = initial;
-    if (ask > 0 && grow(ask) < ask) // partial delivery is a fault too
-
+    try
     {
-        throw std::runtime_error(
-            "cuda exec lane (device " + std::to_string(ordinal) +
-            "): the explicit preallocation of " + std::to_string(ask) +
-            " chunks failed (the device backed " +
-            std::to_string(chunks_.size()) + ")");
+        if (ask > 0 && grow(ask) < ask) // partial delivery is a fault
+        {
+            throw std::runtime_error(
+                "cuda exec lane (device " + std::to_string(ordinal) +
+                "): the explicit preallocation of " + std::to_string(ask) +
+                " chunks failed (the device backed " +
+                std::to_string(chunks_.size()) + ")");
+        }
+    }
+    catch (...)
+    {
+        (void) cudaSetDevice(ops_.ordinal());
+        for (Segment const &seg : segments_)
+        {
+            (void) cudaFree(seg.base);
+        }
+        segments_.clear();
+        chunks_.clear();
+        throw;
     }
 }
 
@@ -825,6 +1173,7 @@ bool CudaExecLane::allocate_segment(std::size_t seg_chunks)
         return false;
     }
     std::size_t const bytes = seg_chunks * chunk_class_bytes();
+    CudaDeviceGuard const guard(ordinal());
     void *seg = nullptr;
     if (cudaMalloc(&seg, bytes) != cudaSuccess || seg == nullptr)
     {
@@ -850,22 +1199,6 @@ void CudaExecLane::enter_non_allocable()
             "we stick to what we have\n",
             ops_.ordinal(), chunks_.size());
     }
-}
-
-std::size_t CudaExecLane::contig_bytes(ChunkId chunk) const
-{
-    std::size_t base = 0;
-    for (Segment const &seg : segments_)
-    {
-        if (static_cast<std::size_t>(chunk) < base + seg.chunks)
-        {
-            return (base + seg.chunks -
-                       static_cast<std::size_t>(chunk)) *
-                chunk_class_bytes();
-        }
-        base += seg.chunks;
-    }
-    return 0; // not held
 }
 
 void *CudaExecLane::addr(ChunkId chunk) const
@@ -1005,13 +1338,8 @@ void CudaHostChannel::copy(
 void CudaHostChannel::copy_run(
     void const *src, void *dst, std::size_t nbytes)
 {
-    // The merged-run realization: the byte count is the
-    // SUM of the run's consecutive occupied spans — an interior span
-    // whole-class, at most the last one a tail remainder — so the
-    // count legitimately exceeds chunk_class_bytes() (copy()'s per-chunk
-    // guard does not bind here; the executor proved the address
-    // contiguity that makes the sum the exact same bytes over the same
-    // addresses in the same lane order). Zero bytes is a fault, loud.
+    // One planned COPY's chunk span (1..chunk_class_bytes), contiguous
+    // within the chunk's allocation. Zero bytes is a fault, loud.
     if (nbytes == 0)
     {
         throw std::runtime_error(
@@ -1019,7 +1347,7 @@ void CudaHostChannel::copy_run(
             std::to_string(ops_.ordinal()) + ", " +
             (dir_ == HostChannelDirection::HostToDevice ? "host->device"
                                                         : "device->host") +
-            "): copy_run of zero bytes refused — a merged COPY run moves "
+            "): copy_run of zero bytes refused — a COPY run moves "
             "at least one occupied span ");
     }
     cudaError_t err = cudaMemcpyAsync(dst, src, nbytes,
@@ -1035,7 +1363,7 @@ void CudaHostChannel::copy_run(
             (dir_ == HostChannelDirection::HostToDevice ? "host->device"
                                                         : "device->host") +
             "): cudaMemcpyAsync of " + std::to_string(nbytes) +
-            " bytes (a merged COPY run) failed: " +
+            " bytes (a COPY run) failed: " +
             cudaGetErrorString(err) + " — refused at submission");
     }
 }
@@ -1084,9 +1412,7 @@ void CudaPeerChannel::copy(
 void CudaPeerChannel::copy_run(
     void const *src, void *dst, std::size_t nbytes)
 {
-    // The merged-run realization over the probed pair:
-    // the run's SUM of consecutive occupied spans (interior spans
-    // whole-class, at most the last a tail remainder) in ONE
+    // One planned COPY's chunk span (1..chunk_class_bytes) in ONE
     // cudaMemcpyPeerAsync on the destination device's stream. Zero
     // bytes is a fault, loud.
     if (nbytes == 0)
@@ -1095,7 +1421,7 @@ void CudaPeerChannel::copy_run(
             "cuda peer channel (device " +
             std::to_string(src_ordinal_) + " -> device " +
             std::to_string(ops_.ordinal()) +
-            "): copy_run of zero bytes refused — a merged COPY run moves "
+            "): copy_run of zero bytes refused — a COPY run moves "
             "at least one occupied span ");
     }
     cudaError_t err = cudaMemcpyPeerAsync(dst, ops_.ordinal(), src,
@@ -1107,7 +1433,7 @@ void CudaPeerChannel::copy_run(
             std::to_string(src_ordinal_) + " -> device " +
             std::to_string(ops_.ordinal()) +
             "): cudaMemcpyPeerAsync of " + std::to_string(nbytes) +
-            " bytes (a merged COPY run) failed: " +
+            " bytes (a COPY run) failed: " +
             cudaGetErrorString(err) + " — refused at submission");
     }
 }

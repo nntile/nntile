@@ -48,14 +48,14 @@ namespace
 struct RingDiag
 {
     bool on = std::getenv("NNHAUL_RING_DIAG") != nullptr;
-    std::vector<double> build_ns, up_ns;
+    std::vector<double> build_us, up_us;
 
     void sample(double b, double u)
     {
-        if(build_ns.size() < 200000)
+        if(build_us.size() < 200000)
         {
-            build_ns.push_back(b);
-            up_ns.push_back(u);
+            build_us.push_back(b);
+            up_us.push_back(u);
         }
     }
 
@@ -73,21 +73,21 @@ struct RingDiag
         };
         std::printf("ringdiag %-9s n=%zu med=%.2fus p90=%.2fus p99=%.2fus "
             "max=%.2fus\n",
-            tag, n, q(0.5) / 1e3, q(0.9) / 1e3, q(0.99) / 1e3,
-            v.back() / 1e3);
+            tag, n, q(0.5), q(0.9), q(0.99),
+            v.back());
     }
 
     ~RingDiag()
     {
-        if(!on || build_ns.empty())
+        if(!on || build_us.empty())
         {
             return;
         }
         std::printf("NNHAUL_RING_DIAG mask_scalar host sections "
             "(build = staging clear+adds; up = table begin + ONE merged "
             "upload):\n");
-        dump("build", build_ns);
-        dump("up", up_ns);
+        dump("build", build_us);
+        dump("up", up_us);
         std::fflush(stdout);
     }
 };
@@ -330,9 +330,9 @@ void MaskScalar<std::tuple<T>>::cuda(void *buffers[], void *cl_args)
                     std::chrono::steady_clock::time_point const dt2 =
                         std::chrono::steady_clock::now();
                     rdiag.sample(
-                        std::chrono::duration<double, std::nano>(dt1 - dt0)
+                        std::chrono::duration<double, std::micro>(dt1 - dt0)
                             .count(),
-                        std::chrono::duration<double, std::nano>(dt2 - dt1)
+                        std::chrono::duration<double, std::micro>(dt2 - dt1)
                             .count());
                 }
                 T *const *data_tab = arena.table_view<T *>(

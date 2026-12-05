@@ -30,6 +30,7 @@
 
 // SPDX-License-Identifier: MIT
 
+#include "../src/clock.hh"
 #include "../src/plan_trace.hh"
 
 // check.hh's shared macro pulls the OLD public header (nnhaul/nnhaul.hh)
@@ -43,6 +44,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -156,17 +158,9 @@ Plan make_nine_lane_plan(std::uint64_t seq)
 StampFact stamp_fact(std::chrono::microseconds work)
 {
     StampFact fact;
-    fact.start_ns =
-        static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now().time_since_epoch())
-                .count());
+    fact.start = nnhaul::steady_microsec();
     std::this_thread::sleep_for(work);
-    fact.end_ns =
-        static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now().time_since_epoch())
-                .count());
+    fact.end = nnhaul::steady_microsec();
     return fact;
 }
 
@@ -236,9 +230,9 @@ bool uint_after(
     return true;
 }
 
-// The "W.FFF" duration of one X line as ns - false unless exactly
-// three decimals follow the dot (the format contract).
-bool dur_ns_of(std::string const &line, std::uint64_t &ns)
+// The "W.FFF" duration of one X line as MICROSECONDS - false unless
+// exactly three decimals follow the dot (the format contract).
+bool dur_of(std::string const &line, double &microsec)
 {
     std::size_t const at = line.find("\"dur\": ");
     if (at == std::string::npos)
@@ -271,8 +265,23 @@ bool dur_ns_of(std::string const &line, std::uint64_t &ns)
     {
         return false;
     }
-    ns = whole * 1000 + frac;
+    microsec = static_cast<double>(whole) +
+        static_cast<double>(frac) / 1000.0;
     return true;
+}
+
+// A double right after `key` (ts and span are fractional microseconds).
+bool double_after(std::string const &line, std::string const &key,
+    double &value)
+{
+    std::size_t const at = line.find(key);
+    if (at == std::string::npos)
+    {
+        return false;
+    }
+    char *end = nullptr;
+    value = std::strtod(line.c_str() + at + key.size(), &end);
+    return end != line.c_str() + at + key.size();
 }
 
 // What the dump scan collects: the X events per lane (tid = lane + 1),
@@ -287,9 +296,10 @@ struct Scan
     bool per_lane_monotone = true;
     bool durs_parse = true;
     bool lane_args_on_every_x = true;
-    std::uint64_t min_ts = std::numeric_limits<std::uint64_t>::max();
-    std::uint64_t max_ts = 0;
+    double min_ts = std::numeric_limits<double>::max();
+    double max_ts = 0.0;
     bool any_ts = false;
+    double span = 0.0;
 };
 
 bool scan_dump(std::string const &path, Scan &scan)
@@ -299,7 +309,7 @@ bool scan_dump(std::string const &path, Scan &scan)
     {
         return false;
     }
-    std::map<std::uint64_t, std::uint64_t> last_ts;
+    std::map<std::uint64_t, double> last_ts;
     std::istringstream lines(text);
     std::string line;
     while (std::getline(lines, line))
@@ -341,14 +351,14 @@ bool scan_dump(std::string const &path, Scan &scan)
             scan.lane_args_on_every_x = false;
         }
         std::uint64_t tid = 0;
-        std::uint64_t ts = 0;
-        std::uint64_t ns = 0;
+        double ts = 0.0;
+        double microsec = 0.0;
         if (!uint_after(line, "\"tid\": ", tid) ||
-            !uint_after(line, "\"ts\": ", ts))
+            !double_after(line, "\"ts\": ", ts))
         {
             return false;
         }
-        if (!dur_ns_of(line, ns))
+        if (!dur_of(line, microsec))
         {
             scan.durs_parse = false;
         }
@@ -369,6 +379,12 @@ bool metadata_u64(
     std::string const &text, std::string const &key, std::uint64_t &value)
 {
     return uint_after(text, "\"" + key + "\": ", value);
+}
+
+bool metadata_double(
+    std::string const &text, std::string const &key, double &value)
+{
+    return double_after(text, "\"" + key + "\": ", value);
 }
 
 void set_env(char const *name, char const *value) { setenv(name, value, 1); }
@@ -457,9 +473,9 @@ int main()
         // two stamps really read the clock (a sleep of 1 ms moved it).
         for (MeasuredTraceRecord const &rec : recs)
         {
-            CHECK(rec.end_ns >= rec.start_ns);
-            CHECK(rec.end_ns - rec.start_ns >= 1000000u); // >= 1 ms.
-            CHECK(rec.start_ns != 0 && rec.end_ns != 0);
+            CHECK(rec.end >= rec.start);
+            CHECK(rec.end - rec.start >= 1000.0); // >= 1 ms.
+            CHECK(rec.start != 0 && rec.end != 0);
         }
         // Ordered within a lane: the later op's before-stamp observes
         // the clock after the earlier op's after-stamp - different
@@ -479,7 +495,7 @@ int main()
         trace.begin_plan(plan2);
         std::vector<StampFact> const facts = facts_for(plan2,
             {std::chrono::milliseconds(1), std::chrono::milliseconds(1)});
-        CHECK(facts[0].end_ns <= facts[1].start_ns); // the lane's order,
+        CHECK(facts[0].end <= facts[1].start); // the lane's order,
         // read off the facts the walk produced in issue order.
         trace.note_issued(plan2.queue.size(), true);
         trace.harvest(1, facts);
@@ -489,9 +505,9 @@ int main()
         MeasuredTraceRecord const &a = recs[3]; // plan 1, position 0.
         MeasuredTraceRecord const &b = recs[4]; // plan 1, position 1.
         CHECK(a.lane == 1 && b.lane == 1);
-        CHECK(a.start_ns < a.end_ns);
-        CHECK(b.start_ns < b.end_ns);
-        CHECK(b.start_ns >= a.end_ns); // brackets, in lane order.
+        CHECK(a.start < a.end);
+        CHECK(b.start < b.end);
+        CHECK(b.start >= a.end); // brackets, in lane order.
     }
 
     // ---- the measured swimlane framing ----
@@ -586,13 +602,13 @@ int main()
         std::uint64_t issued = 0;
         std::uint64_t fired = 0;
         std::uint64_t batches = 0;
-        std::uint64_t span = std::numeric_limits<std::uint64_t>::max();
+        double span = 0.0;
         std::uint64_t lane_count = 0;
         CHECK(metadata_u64(text, "planned_ops", planned));
         CHECK(metadata_u64(text, "issued_ops", issued));
         CHECK(metadata_u64(text, "fired_ops", fired));
         CHECK(metadata_u64(text, "batches", batches));
-        CHECK(metadata_u64(text, "wall_clock_span_us", span));
+        CHECK(metadata_double(text, "wall_clock_span_us", span));
         CHECK(metadata_u64(text, "lane_count", lane_count));
         CHECK(lane_count == inv9.lane_count());
         CHECK(batches == 3);
@@ -604,8 +620,7 @@ int main()
         // The span the checker pins: last ts - first ts over the X
         // events, exactly.
         CHECK(scan.any_ts);
-        CHECK(span == scan.max_ts - scan.min_ts);
-        // The lane fields, both spellings, on the events.
+        CHECK(span == scan.max_ts - scan.min_ts);        // The lane fields, both spellings, on the events.
         CHECK(text.find("\"lane\": 4") != std::string::npos);
         CHECK(text.find("\"lane_name\": \"chan(0,2)\"") !=
               std::string::npos);
@@ -749,10 +764,10 @@ int main()
         CHECK(join.rows[0].measured_lane == 4 &&
               join.rows[0].simulated_lane == 4);
         // Both sides' times exposed as facts, never compared.
-        CHECK(join.rows[0].measured_start_ns == 100 &&
-              join.rows[0].measured_end_ns == 200);
-        CHECK(join.rows[0].simulated_start_ns == 0 &&
-              join.rows[0].simulated_end_ns == 1024);
+        CHECK(join.rows[0].measured_start == 100 &&
+              join.rows[0].measured_end == 200);
+        CHECK(join.rows[0].simulated_start == 0 &&
+              join.rows[0].simulated_end == 1024);
         // Rows ascend by (plan_seq, position).
         CHECK(join.rows[0].plan_seq == 0 && join.rows[0].op_position == 0);
         CHECK(join.rows[1].plan_seq == 0 && join.rows[1].op_position == 2);

@@ -39,6 +39,7 @@ set(_required_headers
     "${_include_root}/nntile.hh"
     "${_include_root}/nntile/core.hh"
     "${_include_root}/nntile/defs.h"
+    "${_include_root}/nntile/simulation.hh"
 )
 foreach(_header IN LISTS _required_headers)
     if(NOT EXISTS "${_header}")
@@ -60,7 +61,8 @@ endif()
 
 if(NOT NNTILE_NNHAUL_EXTERNAL)
     foreach(_h IN ITEMS nnhaul/nnhaul.hh nnhaul/planner.hh
-            nnhaul/defs.h)
+            nnhaul/defs.h nnhaul/profile.hh nnhaul/simulate.hh
+            nnhaul/plan_simulator.hh)
         if(NOT EXISTS "${_include_root}/${_h}")
             message(FATAL_ERROR "Missing installed nnhaul header: "
                 "${_include_root}/${_h}")

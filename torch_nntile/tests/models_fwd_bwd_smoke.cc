@@ -15,12 +15,38 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <unistd.h>
+
 namespace
 {
 
 using namespace torch_nntile;
 using namespace torch_nntile::models;
 using namespace torch_nntile::test;
+
+// Profiling is always on. Give each CTest case process its own profile
+// file so parallel cases neither load each other's samples nor race on
+// the same path; the CMake environment is only a fallback.
+struct TestProfilePath
+{
+    std::string path =
+        "/tmp/torch-nntile-smoke-" + std::to_string(::getpid()) + ".profile";
+
+    TestProfilePath()
+    {
+        setenv("NNHAUL_PROFILE_PATH", path.c_str(), 1);
+    }
+
+    ~TestProfilePath()
+    {
+        std::remove(path.c_str());
+    }
+};
+
+TestProfilePath const test_profile_path;
 
 constexpr int64_t kB = 2;
 constexpr int64_t kS = 8;

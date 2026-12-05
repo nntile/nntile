@@ -7,13 +7,29 @@
 
 from __future__ import annotations
 
+import atexit
+import itertools
 import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 # TensorGraph lowering is opt-in in the product; the test session always runs
 # with the local compiler so a bare ``pytest`` exercises the real graph path.
 os.environ.setdefault("NNTILE_ENABLE_LOCAL_COMPILER", "1")
+
+# Profiling is always on and persists. The test session gets its own
+# temporary profile so it never loads or overwrites a developer's
+# $HOME/.nnhaul; individual tests may still opt into another path.
+_PROFILE_DIR = Path(tempfile.mkdtemp(prefix="nnhaul-profile-test-"))
+atexit.register(shutil.rmtree, _PROFILE_DIR, True)
+_PROFILE_SERIAL = itertools.count()
+os.environ["NNHAUL_PROFILE_PATH"] = str(_PROFILE_DIR / "session.profile")
+# An inherited whole-program simulation switch must not change the
+# session's real-context tests.
+os.environ.pop("NNHAUL_SIMULATE", None)
+os.environ.pop("NNHAUL_SIM_PEERS", None)
 
 # Layout is torch_nntile/torch_nntile/. Prefer the in-tree package only when a
 # built extension is present (editable / local build). Otherwise the project
@@ -76,6 +92,15 @@ def subprocess_environ(**extra: str) -> dict[str, str]:
     env.pop("NNHAUL_LIMIT_CUDA_MEM", None)
     env.pop("NNHAUL_LIMIT_CPU_MEM", None)
     env.pop("NNHAUL_CHUNK_SIZE_MB", None)
+    # Each child gets its own file so it never reads or writes the
+    # session's profile or the user's $HOME/.nnhaul.
+    env["NNHAUL_PROFILE_PATH"] = str(
+        _PROFILE_DIR / f"subprocess-{next(_PROFILE_SERIAL)}.profile"
+    )
+    # A simulation switch inherited from the invoking shell must not turn
+    # every child into a simulate-only run.
+    env.pop("NNHAUL_SIMULATE", None)
+    env.pop("NNHAUL_SIM_PEERS", None)
     # A child context shares the GPU with this pytest process; give it a
     # fixed cap so auto-sizing cannot compute zero from the free memory
     # the parent context holds.
@@ -94,7 +119,9 @@ def subprocess_environ(**extra: str) -> dict[str, str]:
     ld = env.get("LD_LIBRARY_PATH", "")
     # Build-tree libraries are appended; the installed prefix (CI prefix jobs)
     # stays ahead of them so a leftover build tree cannot shadow it.
-    for part in (str(build_root / "nntile"), str(build_root / "nnhaul")):
+    for part in (str(build_root / "nntile"),
+                 str(build_root / "torch_nntile"),
+                 str(build_root / "nnhaul")):
         if part and part not in ld.split(":"):
             ld = f"{ld}:{part}" if ld else part
     prefix_lib = os.environ.get("NNTILE_PREFIX", "")

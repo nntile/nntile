@@ -91,8 +91,13 @@ There is no MPI, no distributed layer, no disk spill.
 - **Research substrate for scheduling and eviction policy.** The
   plan / check / execute separation makes every placement decision a
   printable, checkable artifact (`NNHAUL_PLAN_DUMP`); a lane-clock
-  simulator over a user-loaded duration model predicts makespans
-  (`nnhaul::set_duration` / `set_channel_rate`); and the tracer 1.0
+  simulator over the process-global cost profile predicts makespans
+  (`nnhaul::set_duration` / `set_channel_rate` write profile entries);
+  `init_simulated()` /
+  `NNHAUL_SIMULATE=1` runs a whole program with no device, and
+  `nnhaul::simulate::PlanSimulator` prices candidate plans for compilers
+  without issuing anything (see [docs/simulation.md](docs/simulation.md));
+  and the tracer 1.0
   timeline joins measured against simulated ops
   ([docs/traces.md](docs/traces.md)).
 
@@ -180,7 +185,7 @@ test time only.
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -GNinja
 cmake --build build
-ctest --test-dir build --output-on-failure   # 28 C++ + 2 Python tests
+ctest --test-dir build --output-on-failure   # 29 C++ + 2 Python tests
 cmake --install build --prefix /opt/nnhaul   # or --prefix /usr/local
 ```
 
@@ -211,7 +216,7 @@ It ships the headers under `include/nnhaul/` and a CMake package under
 ```cmake
 cmake_minimum_required(VERSION 3.18)
 project(myapp LANGUAGES CXX)
-find_package(nnhaul 1.0 REQUIRED)   # -DCMAKE_PREFIX_PATH=/opt/nnhaul
+find_package(nnhaul 2.0 REQUIRED)   # -DCMAKE_PREFIX_PATH=/opt/nnhaul
 add_executable(myapp myapp.cc)
 target_link_libraries(myapp PRIVATE nnhaul::nnhaul)
 ```
@@ -273,7 +278,7 @@ Every pool follows the **memory manager pool rule**: it starts EMPTY
 (no preallocated memory without an explicit ask) and grows during the
 compilation phase — through the two-phase ladder below, so a chunk's
 address is stable for the run's life and a multi-chunk acquire or
-merged driver copy stays inside one allocation — until a wall: its soft limit (`NNHAUL_LIMIT_CUDA_MEM` /
+driver copy stays inside one allocation — until a wall: its soft limit (`NNHAUL_LIMIT_CUDA_MEM` /
 `NNHAUL_LIMIT_CPU_MEM`, or the `init()` cap arguments) reached, or
 the wall of the NON-ALLOCABLE mode (below). **Growth acts follow the
 two-phase ladder**: every allocation event tries TILE-WISE first (one
@@ -294,10 +299,10 @@ and events are DERIVED (the owed derivation plus an event registry),
 never plan fields; the engine never polls an event — completion is
 the queue-close barrier over all lanes.
 
-Timing is a fact, never an input: load a duration model
-(`nnhaul::set_duration`, `nnhaul::set_channel_rate`) and the
-lane-clock simulator predicts the plan's makespan
-(`simulate_makespan_ns` in the diagnostics); the same folded owed
+Timing is a fact, never an input: load duration-model entries
+(`nnhaul::set_duration`, `nnhaul::set_channel_rate` write the global
+profile) and the lane-clock simulator predicts the plan's makespan
+(`simulate_makespan` in the diagnostics); the same folded owed
 sets the executor issues drive both sides. The old `insert(...,
 sim=true)` replay queue is deleted machinery and fails loudly.
 
@@ -329,6 +334,14 @@ init or at first use (never a silent substitution).
   head start above the limit is a loud init error, never clamped).
   NO preallocation by default (the rule); the growth episode still runs
   at the first demand, past the head start, to the wall.
+- `NNHAUL_SIMULATE` — `1` starts the whole runtime in simulate-only
+  mode. `NNHAUL_SIM_PEERS` (`all` / `none` / `a>b,c>d`) selects the virtual
+  peer matrix for that path (see `docs/simulation.md`).
+- `NNHAUL_PROFILE_PATH` — profiling is always on and persists to
+  `$HOME/.nnhaul`; a path selects another file. The file is loaded at init
+  and saved at shutdown (a simulate-only run saves only if the user edited
+  it). The profile is the simulator's only cost source; an unmodeled op has
+  mean 0 and infinite rmse.
 - `NNHAUL_WORKSPACE_MB` — the per-device GEMM gather/scatter
   workspace (default 1024), allocated at init outside the chunk
   pools.
@@ -375,13 +388,13 @@ in [docs/examples/](docs/examples/).
 
 ## Tests
 
-`ctest` in this repository runs the runtime suite (28 C++ and 2 Python
+`ctest` in this repository runs the runtime suite (29 C++ and 2 Python
 tests): the unit suites over the plan-engine types — host
 pool, binding table (including a 10k-transition churn against a
 reference fold), plan checker (the full fault table), dependency, the
 timing pass (hand-derived lane arithmetic), the tracer, the executor
-over real CUDA lanes (including the copy-run merge scenarios: merged
-and unmerged realizations compared byte-for-byte), the LRU planner —
+over real CUDA lanes (including per-COPY realization scenarios compared
+byte-for-byte), the LRU planner —
 the engine suites (end-to-end smoke, depth-2 pipelining with the loud
 third-batch abort, cross-batch survival/rescue round-trips, queue
 admission, versioning, cap precedence, env-knob robustness, sgemm,

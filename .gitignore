@@ -17,6 +17,7 @@ Testing/
 build-tests/
 build-torch/
 build-nnhaul/
+build-sandbox-sim/
 !docs/build
 .vscode
 __pycache__

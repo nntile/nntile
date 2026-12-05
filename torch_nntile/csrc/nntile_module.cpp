@@ -6,6 +6,7 @@
  */
 
 #include <torch/extension.h>
+#include <nntile/simulation.hh>
 
 #include <c10/core/Device.h>
 #include <c10/core/DeviceType.h>
@@ -85,12 +86,106 @@ bool buffer_equal_cpu(const at::Tensor &nntile_tensor, const at::Tensor &cpu_ten
 void init_context_py(
     int ncuda,
     int verbose,
-    bool cpu_fallback)
+    bool cpu_fallback,
+    bool simulate)
 {
     init_context(
         ncuda,
         verbose,
-        cpu_fallback);
+        cpu_fallback,
+        0,
+        0,
+        simulate);
+}
+
+void ensure_context_py()
+{
+    torch_nntile::ensure_nntile_context();
+}
+
+py::dict simulation_result_py()
+{
+    nntile::SimulationResult const r = nntile::simulation_result();
+    py::dict out;
+    out["has_plans"] = r.has_plans;
+    out["run_makespan"] = r.run_makespan;
+    out["run_makespan_rmse"] = r.run_makespan_rmse;
+    out["last_batch"] = r.last_batch;
+    out["last_plan_seq"] = r.last_plan_seq;
+    py::list plans;
+    for (nntile::PlanSim const &p : r.plans)
+    {
+        py::dict d;
+        d["plan_seq"] = p.plan_seq;
+        d["local_makespan"] = p.local_makespan;
+        d["local_makespan_rmse"] = p.local_makespan_rmse;
+        d["record_count"] = p.record_count;
+        plans.append(d);
+    }
+    py::list trace;
+    for (nntile::SimOp const &op : r.trace)
+    {
+        py::dict d;
+        d["plan_seq"] = op.plan_seq;
+        d["position"] = op.position;
+        d["kind"] = op.kind == nntile::SimOpKind::Copy ? "copy" : "tile_op";
+        d["lane"] = op.lane;
+        d["start"] = op.start;
+        d["end"] = op.end;
+        d["rmse"] = op.rmse;
+        trace.append(d);
+    }
+    py::list lanes;
+    for (nntile::SimLane const &lane : r.lanes_full)
+    {
+        py::dict d;
+        d["lane"] = lane.lane;
+        d["name"] = lane.name;
+        py::list segs;
+        for (nntile::SimOp const &op : lane.segments)
+        {
+            py::dict s;
+            s["plan_seq"] = op.plan_seq;
+            s["position"] = op.position;
+            s["kind"] = op.kind == nntile::SimOpKind::Copy ? "copy"
+                                                           : "tile_op";
+            s["start"] = op.start;
+            s["end"] = op.end;
+            s["rmse"] = op.rmse;
+            segs.append(s);
+        }
+        d["segments"] = segs;
+        lanes.append(d);
+    }
+    py::list lanes_touched;
+    for (nntile::SimLane const &lane : r.lanes_touched)
+    {
+        py::dict d;
+        d["lane"] = lane.lane;
+        d["name"] = lane.name;
+        py::list segs;
+        for (nntile::SimOp const &op : lane.segments)
+        {
+            py::dict s;
+            s["plan_seq"] = op.plan_seq;
+            s["position"] = op.position;
+            s["kind"] = op.kind == nntile::SimOpKind::Copy ? "copy"
+                                                           : "tile_op";
+            s["start"] = op.start;
+            s["end"] = op.end;
+            s["rmse"] = op.rmse;
+            segs.append(s);
+        }
+        d["segments"] = segs;
+        lanes_touched.append(d);
+    }
+    out["plans"] = plans;
+    out["trace"] = trace;
+    out["lanes_full"] = lanes;
+    out["lanes_touched"] = lanes_touched;
+    out["swimlanes_full"] = r.swimlanes_full;
+    out["swimlanes_touched"] = r.swimlanes_touched;
+    return out;
 }
 
 namespace
@@ -260,7 +355,25 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
         "Configure NNHaul workers before the first nntile op",
         py::arg("ncuda") = -1,
         py::arg("verbose") = 0,
-        py::arg("cpu_fallback") = false);
+        py::arg("cpu_fallback") = false,
+        py::arg("simulate") = false);
+    m.def("ensure_context", &torch_nntile::ensure_context_py,
+        "Create the lazy nntile context now");
+    m.def(
+        "simulation_result",
+        &torch_nntile::simulation_result_py,
+        "Simulate-only products: estimated makespan, per-plan results, "
+        "per-op trace, and swimlanes");
+    m.def("is_simulated", &nntile::is_simulated,
+        "Whether the runtime is simulate-only");
+    m.def("clear_profile", &nntile::clear_profile,
+        "Reset the global cost profile");
+    m.def("save_profile", &nntile::save_profile,
+        "Save the global cost profile (editable text)", py::arg("path"));
+    m.def("load_profile", &nntile::load_profile,
+        "Load the global cost profile", py::arg("path"));
+    m.def("profile_text", &nntile::profile_text,
+        "Read the global cost profile as editable text");
     m.def(
         "is_cpu_fallback_enabled",
         &torch_nntile::is_cpu_fallback_enabled,

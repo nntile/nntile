@@ -311,28 +311,28 @@ struct Census
 // Run-scoped engine configuration beside the node inventory: static
 // for the run, read-only, INPUT only — never an observation. The
 // table: D(T, N) per (task, node) pair; R(A,B) per channel, per
-// ordered pair, one COPY = chunk_class_bytes() / R(A,B); LINK and UNLINK
+// ordered pair, one COPY = occupied span / R(A,B) with a tile
+// table, else chunk_class_bytes() / R(A,B); LINK and UNLINK
 // are exactly zero, compile-time — no entry, no lookup. A lookup that
-// misses is duration-model-miss (simulate's census, never
-// serviced); the timing pass checks carries()/carries_channel() first
-// and the throwing lookup is the belt. Check and execute never read
+// misses is expected mean 0 with infinite rmse; the timing pass checks
+// carries()/carries_channel() first. Check and execute never read
 // the model.
 struct DurationModel
 {
-    std::unordered_map<std::uint64_t, std::uint64_t> task_node_ns;
-    // (TaskId<<8)|NodeId -> D(T, N) in ns
+    std::unordered_map<std::uint64_t, double> task_node;
+    // (TaskId<<8)|NodeId -> D(T, N) in microseconds
+    std::unordered_map<std::uint64_t, double> task_node_rmse;
+    // (TaskId<<8)|NodeId -> rmse of D(T, N) in microseconds
 
-    std::vector<std::uint64_t> channel_bytes_per_ns;
-    // R(A,B) per channel lane, dense by LaneId: index by the lane id
-    // itself; a slot of zero is not an entry (no copy is modeled over
-    // a zero-rate channel — the division would be meaningless).
+    std::vector<double> channel_bytes_per_us;
+    std::vector<double> channel_rate_rmse;
+    // R(A,B) per channel lane and its rmse, dense by LaneId; a slot of
+    // zero is not an entry.
 
     bool carries(TaskId t, NodeId n) const;
     bool carries_channel(LaneId chan) const;
 
-    std::uint64_t d_ns(TaskId t, NodeId n) const; // miss -> the throw
-    std::uint64_t copy_ns(LaneId chan) const;     // chunk_class_bytes() /
-                                                  // R(A,B)
+    double d(TaskId t, NodeId n) const; // miss -> mean 0 (rmse infinite)
 };
 
 // ---- the lane mapping  ----

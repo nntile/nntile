@@ -3,14 +3,14 @@
  *
  * NNHaul is a task-based dynamic execution engine. This file is the
  * timing pass's arithmetic: the lane clocks, the start and end rules,
- * the owed-end registry and its displacement retirement, the census-
- * style duration-model-miss, and the swimlane frames.
+ * the owed-end registry and its displacement retirement, the unmodeled-
+ * row mean-0/infinite-rmse rule, and the swimlane frames.
  *
  * @file src/timing.cc
  * The acts behind src/timing.hh: TimingPass's construction at cold
  * start (every lane clock zero), run_plan's per-op walk — lane_of_op,
- * the modeled duration (carries() first, the model's throwing lookup
- * the belt), the start rule's maximum over the lane clock and every
+ * the modeled duration (carries() first; a miss is mean 0 with
+ * infinite rmse), the start rule's maximum over the lane clock and every
  * folded owed end, the end rule, the trace append, the local makespan —
  * retire()'s displacement drop, the run makespan over ALL lane clocks,
  * and the swimlane record and text render over the Full and TouchedSoFar
@@ -24,7 +24,12 @@
 
 #include "timing.hh"
 
+#include <algorithm>
 #include <stdexcept>
+#include <cmath>
+#include <charconv>
+#include <cstdio>
+#include <limits>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -34,6 +39,12 @@ namespace nnhaul
 
 namespace
 {
+
+bool almost_equal(double a, double b)
+{
+    double const scale = std::max({1.0, std::abs(a), std::abs(b)});
+    return std::abs(a - b) <= 1e-12 * scale;
+}
 
 char const *kind_name(PlanOpKind k)
 {
@@ -63,14 +74,15 @@ std::string ref_decode(OpRef r)
         std::to_string(r & 0xffffffffu) + ")";
 }
 
-// The modeled duration of one lane-carrying op: D(task, node) for a
-// TILE_OP, chunk_class_bytes() / R for a COPY over its channel lane.
-// Completeness is checked up front: carries() first, then a
-// duration-model-miss — the model's own throwing lookup is the belt
-// (plan.cc), never the serviced path.
-std::uint64_t modeled_duration(PlanOp const &op, LaneId lane,
+// The modeled duration of one lane-carrying op, in microseconds:
+// D(task, node) for a TILE_OP, occupied span / R for a COPY over its
+// channel lane (chunk_class / R when no tile table is supplied). An
+// unmodeled task or channel has expected mean 0 and infinite rmse; it
+// is not an error.
+double modeled_duration(PlanOp const &op, LaneId lane,
     NodeInventory const &inv, DurationModel const &model,
-    std::uint64_t plan_seq, std::size_t position)
+    std::uint64_t plan_seq, std::size_t position,
+    TileTable const *tiles)
 {
     if (op.kind == PlanOpKind::TileOp)
     {
@@ -78,30 +90,73 @@ std::uint64_t modeled_duration(PlanOp const &op, LaneId lane,
         NodeId const n = op.u.tile_op.node;
         if (!model.carries(t, n))
         {
-            throw std::runtime_error(
-                "duration-model-miss: D(task " + std::to_string(t) +
-                ", node " + std::to_string(n) + ") at " +
-                where(plan_seq, position) + " - the duration model "
-                "carries no (task, node) entry");
+            return 0.0;
         }
-        return model.d_ns(t, n);
+        return model.d(t, n);
     }
     // PlanOpKind::Copy: the only other lane-carrying kind.
+    double const span = tiles != nullptr &&
+            tiles->carries(op.u.copy.tile)
+        ? static_cast<double>(
+            tile_chunk_span(tiles->nbytes(op.u.copy.tile),
+                op.u.copy.index))
+        : static_cast<double>(chunk_class_bytes());
     if (!model.carries_channel(lane))
     {
-        throw std::runtime_error("duration-model-miss: rate of " +
-            inv.lane_name(lane) + " at " + where(plan_seq, position) +
-            " - the duration model carries no channel rate");
+        return 0.0;
     }
-    return model.copy_ns(lane);
+    double const rate = model.channel_bytes_per_us[lane];
+    if (span == 0.0)
+    {
+        return 0.0;
+    }
+    if (!(rate > 0.0) || !std::isfinite(rate))
+    {
+        throw std::runtime_error("duration-model-invalid: rate of " +
+            inv.lane_name(lane) + " at " + where(plan_seq, position));
+    }
+    double const duration = span / rate;
+    if (!std::isfinite(duration))
+    {
+        throw std::runtime_error(
+            "simulate duration is not finite at " +
+            where(plan_seq, position));
+    }
+    return duration;
+}
+
+double modeled_duration_rmse(PlanOp const &op, LaneId lane,
+    DurationModel const &model, double mean)
+{
+    if (op.kind == PlanOpKind::TileOp)
+    {
+        auto const it = model.task_node_rmse.find(
+            (static_cast<std::uint64_t>(op.u.tile_op.task) << 8) |
+            op.u.tile_op.node);
+        return it == model.task_node_rmse.end()
+            ? std::numeric_limits<double>::infinity() : it->second;
+    }
+    if (lane >= model.channel_rate_rmse.size())
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+    double const rate = lane < model.channel_bytes_per_us.size()
+        ? model.channel_bytes_per_us[lane] : 0.0;
+    if (!(rate > 0.0))
+    {
+        return std::numeric_limits<double>::infinity();
+    }
+    return static_cast<double>(mean) *
+        (model.channel_rate_rmse[lane] / rate);
 }
 
 } // namespace
 
 // ---- the timing pass  ----
 
-TimingPass::TimingPass(NodeInventory const &inv, DurationModel const &model)
-    : inv_(&inv), model_(&model)
+TimingPass::TimingPass(NodeInventory const &inv, DurationModel const &model,
+    TileTable const *tiles)
+    : inv_(&inv), model_(&model), tiles_(tiles)
 {
     // Cold start: every lane clock zero, run-absolute; the touched
     // union empty. The lane set is inventory truth, static for the run.
@@ -131,6 +186,9 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
     }
 
     PlanTiming out;
+    bool plan_infinite_rmse = false;
+    bool have_local_max = false;
+    double plan_variance = 0.0;
     for (std::size_t p = 0; p < plan.queue.size(); ++p)
     {
         PlanOp const &op = plan.queue[p];
@@ -139,10 +197,6 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
         {
             if (op.kind == PlanOpKind::Copy)
             {
-                // The checker's row, caught at check time in the
-                // engine (simulate IS check plus this pass); skipping a
-                // COPY here would hide it - loud, the belt behind the
-                // check.
                 throw std::runtime_error("copy-no-channel: COPY at " +
                     where(plan.plan_seq, p) + " over (node " +
                     std::to_string(op.u.copy.src.node) + ", chunk " +
@@ -151,21 +205,16 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
                     std::to_string(op.u.copy.dst.chunk) +
                     ") - the inventory carries no such channel");
             }
-            // LINK/UNLINK: no lane, no server, no times, never owed,
-            // never minted - not in the trace.
             continue;
         }
 
-        std::uint64_t const d =
-            modeled_duration(op, l, *inv_, *model_, plan.plan_seq, p);
+        double const d =
+            modeled_duration(op, l, *inv_, *model_, plan.plan_seq, p,
+                tiles_);
+        double const d_rmse =
+            modeled_duration_rmse(op, l, *model_, d);
 
-        // The start rule: the maximum of the own lane clock and every
-        // folded owed op's simulated end; a missing term is skipped -
-        // the maximum runs over existing terms only. An owed ref with
-        // no registered end is a caller defect (a correct derivation
-        // names only timed ops of the live dependency state), the
-        // registry-miss analog - loud.
-        std::uint64_t start = lane_clock_[l];
+        double start = lane_clock_[l];
         if (p < owed_sets.size())
         {
             for (OpRef a : owed_sets[p])
@@ -180,29 +229,71 @@ PlanTiming TimingPass::run_plan(Plan const &plan,
                         "displacement, or never timed; the registry-miss "
                         "analog)");
                 }
-                if (it->second > start)
+                auto const lit = owed_end_lane_.find(a);
+                if (lit != owed_end_lane_.end() && lit->second == l)
+                {
+                    continue;
+                }
+                if (it->second > start &&
+                    !almost_equal(it->second, start))
                 {
                     start = it->second;
                 }
             }
         }
 
-        // The end rule, then the registry acts: the lane clock advances
-        // and the op's end registers — every timed op registers;
-        // minting is not the simulator's business (the executor prices
-        // the event, the pass prices the arithmetic).
-        std::uint64_t const end = start + d;
+        double const end = start + d;
+        if (!std::isfinite(end))
+        {
+            throw std::runtime_error(
+                "timing pass: simulated clock is not finite at " +
+                where(plan.plan_seq, p));
+        }
         lane_clock_[l] = end;
-        owed_end_[make_op_ref(plan.plan_seq, p)] = end;
+        OpRef const ref = make_op_ref(plan.plan_seq, p);
+        owed_end_[ref] = end;
+        owed_end_lane_[ref] = l;
         touched_[l] = true;
 
-        SimTraceRecord const rec{p, op.kind, l, start, end};
+        SimTraceRecord const rec{p, op.kind, l, start, end, d_rmse};
         trace_.push_back(rec);
         out.records.push_back(rec);
-        if (end > out.local_makespan_ns)
+        if (!have_local_max ||
+            (end > out.local_makespan &&
+             !almost_equal(end, out.local_makespan)))
         {
-            out.local_makespan_ns = end; // the LOCAL makespan: the max
-                                         // over this plan's OWN ops
+            out.local_makespan = end;
+            have_local_max = true;
+        }
+        if (!std::isfinite(d_rmse))
+        {
+            plan_infinite_rmse = true;
+        }
+        else
+        {
+            plan_variance += d_rmse * d_rmse;
+            if (!std::isfinite(plan_variance))
+            {
+                plan_infinite_rmse = true;
+            }
+        }
+    }
+
+    if (plan_infinite_rmse)
+    {
+        out.local_makespan_rmse =
+            std::numeric_limits<double>::infinity();
+        infinite_rmse_ = true;
+        run_variance_ = std::numeric_limits<double>::infinity();
+    }
+    else
+    {
+        out.local_makespan_rmse = std::sqrt(plan_variance);
+        run_variance_ += plan_variance;
+        if (!std::isfinite(run_variance_))
+        {
+            infinite_rmse_ = true;
+            run_variance_ = std::numeric_limits<double>::infinity();
         }
     }
 
@@ -225,6 +316,7 @@ void TimingPass::retire(std::vector<OpRef> const &live_refs)
     if (live_refs.empty())
     {
         owed_end_.clear();
+        owed_end_lane_.clear();
         return;
     }
     std::unordered_set<OpRef> live(live_refs.begin(), live_refs.end());
@@ -232,6 +324,7 @@ void TimingPass::retire(std::vector<OpRef> const &live_refs)
     {
         if (live.find(it->first) == live.end())
         {
+            owed_end_lane_.erase(it->first);
             it = owed_end_.erase(it);
         }
         else
@@ -241,20 +334,27 @@ void TimingPass::retire(std::vector<OpRef> const &live_refs)
     }
 }
 
-std::uint64_t TimingPass::run_makespan() const
+double TimingPass::run_makespan() const
 {
     // The RUN makespan: the maximum over ALL lane clocks, untouched
     // lanes included - an unowed tail on one lane outliving the
     // successor plan is exactly what a per-plan number would hide.
-    std::uint64_t m = 0;
-    for (std::uint64_t c : lane_clock_)
+    double m = 0.0;
+    for (std::size_t l = 0; l < lane_clock_.size(); ++l)
     {
-        if (c > m)
+        if (lane_clock_[l] > m)
         {
-            m = c;
+            m = lane_clock_[l];
         }
     }
     return m;
+}
+
+double TimingPass::run_makespan_rmse() const
+{
+    return infinite_rmse_
+        ? std::numeric_limits<double>::infinity()
+        : std::sqrt(run_variance_);
 }
 
 std::vector<SimTraceRecord> const &TimingPass::trace() const
@@ -298,6 +398,24 @@ std::string TimingPass::render_swimlanes(LaneFrame frame) const
     return nnhaul::render_swimlanes(swimlanes(frame), *inv_);
 }
 
+std::string format_microsec(double v)
+{
+    char buf[64];
+    auto const r = v == std::floor(v)
+        ? std::to_chars(buf, buf + sizeof buf, v)
+        : std::to_chars(buf, buf + sizeof buf, v,
+            std::chars_format::fixed, 3);
+    if (r.ec != std::errc())
+    {
+        return "0";
+    }
+    return std::string(buf, r.ptr);
+}
+
+// Ties on a double clock are classified with a small relative tolerance:
+// equal means reached by different arithmetic may differ in the last
+// ulp, and dropping such a lane's rmse would under-report uncertainty.
+
 std::string render_swimlanes(
     SimSwimlanes const &lanes, NodeInventory const &inv)
 {
@@ -318,8 +436,8 @@ std::string render_swimlanes(
             {
                 out += "  [p" + std::to_string(seg.op_position) + " " +
                     kind_name(seg.kind) + " " +
-                    std::to_string(seg.start_ns) + ".." +
-                    std::to_string(seg.end_ns) + "]";
+                    format_microsec(seg.start) + ".." +
+                    format_microsec(seg.end) + "]";
             }
         }
         out += "\n";
@@ -332,7 +450,8 @@ std::string render_swimlanes(
 RunTiming simulate_run(std::vector<Plan> const &plans,
     NodeInventory const &inv, DurationModel const &model,
     std::vector<std::vector<std::vector<OpRef>>> const &owed_sets,
-    std::function<std::vector<OpRef>(std::size_t)> live_refs)
+    std::function<std::vector<OpRef>(std::size_t)> live_refs,
+    TileTable const *tiles)
 {
     if (owed_sets.size() > plans.size())
     {
@@ -342,7 +461,7 @@ RunTiming simulate_run(std::vector<Plan> const &plans,
             " plans - at most one per plan");
     }
 
-    TimingPass pass(inv, model);
+    TimingPass pass(inv, model, tiles);
     RunTiming out;
     for (std::size_t i = 0; i < plans.size(); ++i)
     {
@@ -359,7 +478,8 @@ RunTiming simulate_run(std::vector<Plan> const &plans,
         }
     }
     out.trace = pass.trace();
-    out.run_makespan_ns = pass.run_makespan();
+    out.run_makespan = pass.run_makespan();
+    out.run_makespan_rmse = pass.run_makespan_rmse();
     return out;
 }
 

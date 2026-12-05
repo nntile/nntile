@@ -56,14 +56,14 @@ using EventHandle = std::uint32_t;
 using NotifyHook = void (*)(void *arg) noexcept;
 
 // The stamp fact: the pair read's product — the op's start and end
-// clock reads in the ONE steady-clock domain the trace renders, ns.
+// clock reads in the ONE steady-clock domain the trace renders, microseconds.
 // Every lane's read is the HOST clock taken at the op's issue position
 // (stated at each realization); the host lane's worker reads its own
 // clock at its FIFO positions.
 struct StampFact
 {
-    std::uint64_t start_ns = 0;
-    std::uint64_t end_ns = 0;
+    double start = 0.0; // microseconds, steady-clock domain
+    double end = 0.0;
 };
 
 // One execution lane per node, with FULL serialization — the lane's op
@@ -84,6 +84,14 @@ class ExecLane
     // chunk addresses. Submission records and returns.
     virtual void launch(
         TaskId task, NodeId node, void *const *operand_addrs) = 0;
+
+    //! Launch with a stable profile key (host lane times its body;
+    //! CUDA lanes ignore the key — their stream pump does the timing).
+    virtual void launch_timed(TaskId task, NodeId node,
+        void *const *operand_addrs, std::string const * /*key*/)
+    {
+        launch(task, node, operand_addrs);
+    }
 
     // Appends an ordering marker immediately AFTER the op's device
     // work, completing when everything enqueued on the lane before it
@@ -155,6 +163,28 @@ class ExecLane
     // defect).
     virtual StampFact stamp_read(EventHandle before, EventHandle after) = 0;
 
+    // ---- the per-stream cost pump (profiling only). A CUDA lane
+    //      records one completion event after each op; its own consumer
+    //      thread blocks on that event and publishes the delta from the
+    //      previous completion. A lane without a CUDA stream (the host
+    //      lane) leaves these no-ops. Stamps remain the trace mechanism;
+    //      these hooks are not part of plan semantics. ----
+
+    //! Start/stop the stream's cost pump (idempotent).
+    virtual void profile_stream_stop() {}
+    //! Wait until every recorded sample has been published.
+    virtual void profile_stream_flush() {}
+
+    //! Record one completed task/transfer for this lane's cost pump.
+    //! `key` points at stable key storage; `node` is 255 for a channel.
+    virtual void profile_stream_task(std::string const * /*key*/,
+        NodeId /*node*/) {}
+    virtual void profile_stream_copy(std::string const * /*key*/,
+        std::uint64_t /*bytes*/) {}
+    //! A stream-position boundary with no cost to publish (a wait or a
+    //! plan start): the next task's delta starts here.
+    virtual void profile_stream_boundary() {}
+
     // Joins the lane's whole tail. The engine raises barriers only at
     // queue close and run end.
     virtual void barrier() = 0;
@@ -187,21 +217,14 @@ class TransferChannel : public ExecLane
     virtual void copy(
         void const *src, void *dst, std::size_t nbytes) = 0;
 
-    // The RUN realization of consecutive same-lane COPY ops: ONE
-    // request moving the SUM of occupied spans whose addresses are
-    // contiguous on BOTH endpoints (the executor proves the contiguity
-    // address-exactly before merging, so the run moves the same bytes
-    // over the same addresses in the same lane order — bitwise-equal by
-    // construction; the plan's per-chunk COPY ops, their issue log,
-    // their trace events, and their span accounting all stay untouched
-    // — this is the BACKEND's realization of the queue, never a
-    // plan-content change). A span of zero is a submission fault, loud.
-    // The DEFAULT realizes a run as class-sized slices through copy() —
-    // an interior span of a merged run is always whole-class (a tail
-    // span is never followed by a contiguous address), so the slicing
-    // is exact for every realization; the CUDA channels override it
-    // with the one driver call (fewer cudaMemcpyAsync entries
-    // contending on the driver's global locks).
+    // The realization of one planned COPY's physical chunk span
+    // (tile_chunk_span: 1..chunk_class_bytes). The executor issues one
+    // run per COPY — profiling needs a completion boundary per
+    // transfer, so separate plan ops are never merged — and the backend
+    // moves exactly the submitted span. A span of zero is a submission
+    // fault, loud. The DEFAULT realizes it as class-sized slices
+    // through copy(); the CUDA channels override it with one driver
+    // call.
     virtual void copy_run(
         void const *src, void *dst, std::size_t nbytes)
     {

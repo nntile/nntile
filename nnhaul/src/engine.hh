@@ -35,6 +35,7 @@
 #include "plan_executor.hh"
 #include "plan_trace.hh"
 #include "task.hh"
+#include "clock.hh"
 #include "timing.hh"
 
 #include <atomic>
@@ -104,6 +105,7 @@ inline bool boundary_breakdown_on()
 // error. Public (the env-robustness test's surface); cuda_backend.cc
 // carries its own internal copy for the arena chain.
 std::size_t limit_cuda_mem_bytes();
+std::size_t prealloc_mib(char const *knob_name);
 
 // The cuBLAS workspace size (NNHAUL_CUBLAS_WORKSPACE_MB, cached once
 // per process; a parse failure or an out-of-range value clamps to the
@@ -150,12 +152,9 @@ std::size_t cublas_workspace_bytes();
 // allocation gate, honored there — see engine.cc.)
 void warn_retired_knobs();
 
-inline std::uint64_t now_ns()
+inline double now_us()
 {
-    return static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch())
-            .count());
+    return steady_microsec();
 }
 
 // ---- the in-codelet TLS  ----
@@ -302,6 +301,8 @@ struct AcquireRun
 
 struct RuntimeState
 {
+    RuntimeState() = default;
+    ~RuntimeState();
     // One engine lock: everything but the submitter-side chain runs
     // under it, on the host thread (the host lane's worker serves
     // launches asynchronously but touches only its FIFO and the
@@ -453,27 +454,58 @@ struct RuntimeState
     };
     std::deque<IssuedBatch> unretired;
 
+    // Boundary plans issued while an older batch is still unretired:
+    // the diagnostic timing pass requires increasing plan_seq, so their
+    // simulation is deferred until the older batch joins.
+    struct DeferredSim
+    {
+        Plan plan;
+        PlanDerivation deriv;
+        bool required = false;
+    };
+    std::deque<DeferredSim> deferred_sim;
+
     planner::Planner *planner_plugin = nullptr; // nullptr = in-tree LRU
     std::unique_ptr<PlanTrace> tracer;
     std::unique_ptr<PlanExecutor> executor;
 
-    // The duration model's loading surface : entries key
-    // by CODELET identity and node (set_duration names a codelet, not
-    // an instance); the simulate pass consumes an instance-keyed view
-    // built per plan. Read-only once the first plan closes.
-    std::unordered_map<std::uint64_t, std::uint64_t> duration_by_codelet;
-    std::vector<std::uint64_t> channel_rates; // per LaneId, bytes/ns
-    DurationModel sim_model;                  // instance-keyed view
+    // The simulator's duration model is instance-keyed and built per
+    // plan from the process-global Profile only (set_duration and
+    // set_channel_rate write Profile entries). Read-only once the first
+    // plan closes.
+    DurationModel sim_model;
     std::unique_ptr<TimingPass> sim_pass;
-    std::uint64_t simulate_makespan_ns = 0;
+    double simulate_makespan = 0.0;
+    double simulate_makespan_rmse = 0.0;
+    // Execute-mode diagnostics stop after a model/clock fault instead of
+    // consuming a partially advanced timing pass.
+    bool sim_stopped = false;
+    // Deferred boundary plans the diagnostics actually simulated.
+    std::uint64_t deferred_sims = 0;
     bool model_read_only = false;
     // The plans the timing pass actually RAN (the exposure is
-    // opportunistic — plans naming unmodeled symbols or channels
-    // skip). A later plan whose owed sets name an op of a SKIPPED plan
-    // skips too: its start rule would demand a simulated end that was
-    // never registered (the pass's owed-end-miss is an explicit
-    // simulate's census, never this exposure's).
+    // opportunistic — a diagnostic fault can stop it). A later plan
+    // whose owed sets name an op of a plan that never ran skips too:
+    // its start rule would demand a simulated end that was never
+    // registered.
     std::unordered_set<std::uint64_t> simulated_plans;
+
+    // ---- simulate-only mode ----
+    bool simulated_mode = false;      // no backends were constructed
+    std::unique_ptr<Derivation> sim_derivation; // run-scoped derivation
+    std::uint64_t sim_last_batch = 0;
+    std::uint64_t sim_last_plan_seq = 0;
+    std::uint64_t simulated_ops = 0;  // queue ops of simulated plans
+    std::vector<PlanSim> sim_plans;   // per-plan makespan + trace counts
+    // ---- cost profile ----
+    std::string profile_path;         // env path: load at init, save at end
+    std::uint64_t profile_generation = 0; // simulate: save only if changed
+    std::unordered_map<TaskId, std::string> symbol_profile_key;
+    bool shutting_down = false;       // simulate teardown rejects new work
+    //! Virtual host buffers handed out by acquire() in simulate mode
+    //! (zero-filled placeholders; freed at the last unpin).
+    std::unordered_map<HandleImpl *, void *> sim_acquired;
+    std::unordered_map<HandleImpl *, Access> sim_access;
 
     // The engine counters the test hooks read .
     std::atomic<std::uint64_t> kernel_launches_{0};
@@ -496,20 +528,21 @@ struct RuntimeState
     // The breakdown knob's per-codelet body histogram (diagnosis
     // only): codelet id -> name and symbol -> that name's node (both
     // recorded once at registration; the nodes are stable pointers),
-    // then name -> (busy ns, launches), filled by the device bodies
+    // then name -> (busy microseconds, launches), filled by the device bodies
     // under the mutex when NNHAUL_ISSUE_BREAKDOWN is set. Off by
     // default; never control flow.
     std::unordered_map<std::uint32_t, std::string> codelet_names;
     std::unordered_map<TaskId, std::string const *> symbol_name;
     std::atomic<bool> body_breakdown_{false};
     std::mutex body_mu;
-    std::unordered_map<std::string, std::pair<std::uint64_t, std::uint64_t>>
-        body_ns;
+    std::unordered_map<std::string, std::pair<double, std::uint64_t>>
+        body;
     std::vector<CopyRecord> copy_log_;
     std::vector<TaskView> task_log;
 };
 
 extern std::unique_ptr<RuntimeState> rt;
+extern std::atomic<std::uint64_t> g_runtime_generation;
 extern std::mutex api_mu; // guards init/shutdown entry
 
 // The process-global handle registry: handles constructed before init
@@ -522,9 +555,25 @@ std::vector<HandleImpl *> handle_registry_snapshot();
 // ---- the engine's acts (engine.cc) ----
 
 // The nine init steps, each loud on failure; throws nnhaul::Error.
+//! Replace profile-key separators in a codelet name.
+std::string profile_sanitize(std::string name);
+//! Validate NNHAUL_CHUNK_SIZE_MB as a catchable init fault.
+void validate_chunk_env();
+
 void engine_init(int ncpu, int ncuda, std::size_t cpu_cap_bytes,
     std::size_t cuda_cap_bytes_each);
 
+// The simulate-only counterpart of engine_init: a virtual inventory, no
+// backends, no CUDA call. Defined in src/simulate.cc.
+void engine_init_simulated(int ncuda,
+    std::vector<std::uint8_t> const &peer,
+    std::size_t cpu_cap_bytes,
+    std::size_t cuda_cap_bytes_each);
+
+// The process-wide switch set_simulation_mode() consults at init.
+bool simulation_mode_requested();
+// The NNHAUL_SIM_PEERS matrix (empty = all), for the env-driven init path.
+std::vector<std::uint8_t> engine_sim_peer_matrix(int ncuda);
 // The final join (every un-retired batch), the trace dump,
 // then resource release in reverse init order. Never throws.
 void engine_shutdown();
@@ -648,13 +697,36 @@ CudaLaunchFn engine_device_body(RuntimeState &R, NodeId node,
 LaunchResolver engine_host_resolver(RuntimeState &R);
 
 // The simulate exposure : at the JOIN, run the
-// timing pass over the batch's own folded owed sets when the model
-// carries entries for everything the plan names; keep the run makespan
-// for the hooks. A miss is not a fault here — the pass simply does not
-// advance (the duration-model-miss census belongs to an explicit
-// simulate, which the engine does not run unprompted).
+// timing pass over the batch's own folded owed sets. An unmodeled op
+// contributes mean 0 with infinite rmse; it is not a fault.
 void engine_simulate_plan(RuntimeState &R, Plan const &plan,
-    PlanDerivation const &deriv);
+    PlanDerivation const &deriv, bool required = false,
+    std::vector<OpRef> const *live_refs = nullptr);
+
+// In-order variant for execute mode: a boundary plan that arrives while
+// an older batch is still unretired is deferred until that batch joins,
+// so the timing pass always sees increasing plan sequences.
+void engine_simulate_plan_ordered(RuntimeState &R, Plan const &plan,
+    PlanDerivation const &deriv, bool required = false);
+
+// The simulate-only products, built on demand from the timing pass.
+SimulationResult engine_simulation_result(RuntimeState &R);
+
+// The counters/copy-log accounting over an op list (plan queue in
+// simulate-only, issue log in execute mode). Requires mu.
+void engine_note_plan_ops(RuntimeState &R, Plan const &plan,
+    std::vector<PlanOp> const &ops);
+
+// The ONE simulation cost lookup: exact Profile task key, then the
+// codelet wildcard Profile key. A miss is not an error.
+bool engine_sim_task_cost(RuntimeState &R, TaskId task, NodeId node,
+    double &microsec);
+//! Monotone count of simulated plans across runtimes (test diagnostic).
+std::uint64_t engine_simulated_plans_total();
+//! Clear the pinned simulate-mode request (shutdown path; no locking).
+void clear_simulation_request();
+bool engine_sim_channel_rate(RuntimeState &R, LaneId lane,
+    double &bytes_per_us);
 
 // The post-join accounting: counters, the copy log. Requires mu.
 void engine_note_batch(RuntimeState &R, Plan const &plan,

@@ -68,8 +68,8 @@ def lane_intervals(events, tid):
         if not is_number(ts) or not is_number(dur):
             continue
         start = float(ts)
-        # dur is fractional us (ns resolution in current dumps, whole
-        # us in fixtures); float keeps both without re-quantising.
+        # ts and dur are fractional microseconds; float keeps them
+        # without re-quantising.
         intervals.append((start, start + float(dur), event))
     intervals.sort(key=lambda item: (item[0], item[1]))
     return intervals

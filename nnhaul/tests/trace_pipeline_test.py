@@ -24,7 +24,7 @@ The workload binary (trace_lanes) sets its own NNHAUL_TRACE path, runs
 a cap-pressured workload over the inventory's lanes, dumps
 trace-lanes.json plus a trace-lanes.stats.json sidecar of the
 test_hooks counters (batches, the planned == issued witness, copy and
-tile op counts, per-lane busy ns), and exits nonzero on failure. This
+tile op counts, per-lane busy microseconds), and exits nonzero on failure. This
 script runs it with NNHAUL_TEST_KEEP_TRACE=1 in its own temporary
 directory, validates the dump with tools/trace_check.py, and asserts
 the trace agrees with its sidecar (op counts exact, the plan witness
@@ -91,7 +91,9 @@ def check_workload(workload, stem, root):
     sidecar_name = f"{stem}.stats.json"
     with tempfile.TemporaryDirectory() as tmp_name:
         tmp = Path(tmp_name)
-        env = dict(os.environ, NNHAUL_TEST_KEEP_TRACE="1")
+        env = dict(os.environ, NNHAUL_TEST_KEEP_TRACE="1",
+                   NNHAUL_PROFILE_PATH=str(tmp / "profile.txt"),
+                   NNHAUL_SIMULATE="0")
         proc = run([workload], cwd=tmp, env=env)
         if proc.returncode != 0:
             fail(f"{workload.name} exited {proc.returncode};"
@@ -152,26 +154,26 @@ def check_workload(workload, stem, root):
             fail(f"X tile_op events {ops.get('tile_op', 0)} != sidecar"
                  f" tile_ops {sidecar['tile_ops']}")
 
-        # 4. Per-lane busy: the sidecar's lane_busy_ns (the traced
-        # stamps' sums) equal the dump's summed durations per lane
-        # (dur is ns-exact three-decimal us; allow one rounding step
-        # per event).
-        busy = sidecar["lane_busy_ns"]
+        # 4. Per-lane busy: the sidecar's lane_busy (the traced
+        # stamps' sums, microseconds) equal the dump's summed durations
+        # per lane (dur is three-decimal microseconds; allow one
+        # rounding step per event).
+        busy = sidecar["lane_busy"]
         for lane, entry in sums.items():
             if lane >= len(busy):
                 fail(f"X event on lane {lane} past the sidecar's"
-                     f" lane_busy_ns ({len(busy)} lanes)")
-            expect_us = busy[lane] / 1000.0
+                     f" lane_busy ({len(busy)} lanes)")
+            expect_us = busy[lane]
             slack = (entry["count"] + 1) * 1e-3
             if not expect_us - slack <= entry["dur_us"] <= \
                     expect_us + slack:
                 fail(f"lane {lane}: summed dur {entry['dur_us']} us"
                      f" outside [{expect_us - slack:.3f},"
                      f" {expect_us + slack:.3f}] us from"
-                     f" lane_busy_ns[{lane}]")
-        for lane, busy_ns in enumerate(busy):
-            if busy_ns > 0 and lane not in sums:
-                fail(f"lane_busy_ns[{lane}] = {busy_ns} but the dump"
+                     f" lane_busy[{lane}]")
+        for lane, busy_us in enumerate(busy):
+            if busy_us > 0 and lane not in sums:
+                fail(f"lane_busy[{lane}] = {busy_us} but the dump"
                      " carries no X event on that lane")
 
         # 5. The analyzer's summary: schema present and in range.

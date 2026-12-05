@@ -42,20 +42,19 @@
 
 // SPDX-License-Identifier: MIT
 
+#include "clock.hh"
 #include "plan_executor.hh"
 
-#include <deque>
+#include <nnhaul/profile.hh>
+
 
 namespace
 {
 // The breakdown knob's clock (diagnosis only, never control flow):
-// steady nanoseconds, local to this file.
-std::uint64_t now_ns_local()
+// steady microseconds, local to this file.
+double now_us_local()
 {
-    return static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch())
-            .count());
+    return nnhaul::steady_microsec();
 }
 // the boundary knob, read once per process (the cached-helper
 // pattern: value-parsed through env_flag_enabled, so `=0` disables).
@@ -119,7 +118,6 @@ PlanExecutor::PlanExecutor(NodeInventory const &inv,
     std::vector<TransferChannel *> channels,
     std::vector<EventPool *> device_pools,
     std::vector<ChunkAddresser> addr,
-    std::vector<ChunkContig> contig,
     DeferralBridge *bridge,
     EventPool *host_mint_pool,
     std::function<void(EventHandle)> host_mint_record,
@@ -131,7 +129,6 @@ PlanExecutor::PlanExecutor(NodeInventory const &inv,
     tracer_(tracer),
     tiles_(&tiles),
     addr_(std::move(addr)),
-    contig_(std::move(contig)),
     derivation_(inv),
     registry_()
 {
@@ -225,13 +222,6 @@ PlanExecutor::PlanExecutor(NodeInventory const &inv,
             "order)");
     }
 
-    if (contig_.size() != n)
-    {
-        throw std::runtime_error("plan executor: contig has " +
-            std::to_string(contig_.size()) +
-            " entries, the inventory has " + std::to_string(n) +
-            " nodes — one contiguous-extent surface per node");
-    }
     if (addr_.size() != n)
     {
         throw std::runtime_error("plan executor: addr has " +
@@ -252,13 +242,17 @@ PlanExecutor::PlanExecutor(NodeInventory const &inv,
     // The lane table, indexed by LaneId: exec lanes first (the
     // identity mapping), then the channel lanes.
     lanes_.assign(inv.lane_count(), LaneSlot{});
+    profile_lane_names_.reserve(inv.lane_count());
+    for (LaneId lane = 0; lane < inv.lane_count(); ++lane)
+    {
+        profile_lane_names_.push_back(inv.lane_name(lane));
+    }
     // The per-lane COPY-run state, sized with the lane table
     // (only chan lanes ever open one; the exec/host slots stand
     // closed forever).
     copy_runs_.assign(inv.lane_count(), CopyRun{});
     // The break census's arm, read once (the hot loop counts
     // only when armed; the census is diagnosis, never control flow).
-    copy_run_diag_on_ = env_flag_enabled("NNHAUL_COPY_RUNS");
     // The executor-path diagnosis arm, read once (diagnosis
     // only, never control flow). The falsifier arm (a witness-only
     // COPY wait-walk skip, NNHAUL_COPY_FALSIFIER) was removed after the
@@ -762,12 +756,11 @@ void PlanExecutor::submit_(LaneId lane, OpRef tag, std::function<void()> fn,
 {
     // Every lane step that orders the stream closes an open COPY
     // run of THIS lane first: the run's bytes must precede whatever
-    // orders or observes them. The absorbable steps — the member ops'
-    // own stream waits (the merged bytes ride behind every member's
-    // waits) and the tracer's stamps (a host clock read, zero CUDA
-    // API) — pass closes_copy_run=false; everything else keeps the
-    // default. The flush itself goes through the bridge directly, so
-    // this hook never recurses.
+    // orders or observes them. The COPY's own stream waits and the
+    // tracer's stamps (a host clock read, zero CUDA API) pass
+    // closes_copy_run=false; everything else keeps the default. The
+    // flush itself goes through the bridge directly, so this hook never
+    // recurses.
     if (closes_copy_run)
     {
         flush_copy_run_(lane);
@@ -786,65 +779,37 @@ void PlanExecutor::submit_(LaneId lane, OpRef tag, std::function<void()> fn,
 
 void PlanExecutor::flush_copy_run_(LaneId lane)
 {
-    std::uint64_t const t_fl0 = copy_diag_on_ ? now_ns_local() : 0;
+    double const t_fl0 = copy_diag_on_ ? now_us_local() : 0;
     CopyRun &run = copy_runs_[lane];
     if (!run.open)
     {
         return;
     }
     run.open = false;
-    // ONE driver call for the whole run, then the members' deferred
-    // mint records in issue order — both through the bridge, so a
-    // trailing lane keeps the single issue order exactly as the
-    // unmerged submits would have ridden it. The mint-capture rule
-    // holds a fortiori: the records' calls trail the merged bytes on
-    // the same stream, and every consumer of a member's mint was
-    // issued behind the run in queue order (waits name strictly
-    // earlier ops) — issue_wait's flush hook guarantees the record's
-    // call precedes any resolving wait's call anyway.
+    // The transfer's ONE driver call, through the bridge, so a
+    // trailing lane keeps the single issue order. The COPY's mint is
+    // submitted directly afterwards, so the record's call trails the
+    // bytes on the same stream.
     TransferChannel *const chan = lanes_[lane].chan;
     void const *const src = run.src;
     void *const dst = run.dst;
     std::size_t const nbytes = run.nbytes;
     OpRef const tag = run.tag;
-    std::uint64_t const t_flprep0 = copy_diag_on_ ? now_ns_local() : 0;
+    double const t_flprep0 = copy_diag_on_ ? now_us_local() : 0;
     bridge_->submit(
         lane, tag, [chan, src, dst, nbytes] {
             chan->copy_run(src, dst, nbytes);
         });
     if (copy_diag_on_)
     {
-        // The direct path (lane not trailing) ran the merged
+        // The direct path (lane not trailing) ran the
         // cudaMemcpyAsync inline; a trailing lane deferred it — the
         // number below is the SUBMIT cost either way, the engine-
         // thread driver call in the common case.
-        copy_diag_.flcopy_ns += now_ns_local() - t_flprep0;
-        copy_diag_.flprep_ns += t_flprep0 - t_fl0;
+        copy_diag_.flcopy += now_us_local() - t_flprep0;
+        copy_diag_.flprep += t_flprep0 - t_fl0;
         ++copy_diag_.flush_n;
     }
-    std::uint64_t const t_mrec0 = copy_diag_on_ ? now_ns_local() : 0;
-    for (std::pair<OpRef, EventHandle> const &m : run.mints)
-    {
-        // the deferred member's epoch stamp, AT THE FLUSH's
-        // submit call — the record's true stream position (the run
-        // closes before any later record-bearing step on this lane,
-        // so members land in issue order here, exactly where the
-        // unmerged record stood relative to other records).
-        stamp_rec_(m.first, lane);
-        bridge_->submit(lane, m.first,
-            [this, lane, handle = m.second, ref = m.first] {
-                mint_with_twin_(lane, handle, ref);
-            });
-    }
-    if (copy_diag_on_)
-    {
-        copy_diag_.mrec_ns += now_ns_local() - t_mrec0;
-        copy_diag_.mrec_n += run.mints.size();
-    }
-    copy_run_ops_ += run.ops;
-    copy_run_calls_saved_ += run.ops - 1u;
-    run.mints.clear();
-    run.ops = 0;
     run.nbytes = 0;
 }
 
@@ -917,35 +882,35 @@ void PlanExecutor::issue_wait(
     // never-recorded event does not gate, and the registry-miss abort
     // is the guard, never the driver.
     OpRef const tag = make_op_ref(plan.plan_seq, position);
-    // The COPY-consumer split (diagnosis only): the resolution
-    // walk (registry + the flush-hook scan) apart from the wait
-    // enqueue (the submit incl. the inline cudaStreamWaitEvent).
+    // The COPY-consumer split (diagnosis only): the registry
+    // resolution walk apart from the wait enqueue (the submit incl. the
+    // inline cudaStreamWaitEvent).
     // The same centers apply to TILE_OP consumers, where the
     // cross-lane copy edges land here.
     bool const copy_diag_copy = copy_diag_on_ && position < plan.queue.size()
         && plan.queue[position].kind == PlanOpKind::Copy;
     bool const k7_tilo = copy_diag_on_ && position < plan.queue.size()
         && plan.queue[position].kind == PlanOpKind::TileOp;
-    std::uint64_t const copy_diag_t0 = (copy_diag_copy || k7_tilo) ? now_ns_local() : 0;
+    double const copy_diag_t0 = (copy_diag_copy || k7_tilo) ? now_us_local() : 0;
     auto copy_diag_res_done = [&]() {
         if (copy_diag_copy)
         {
-            copy_diag_.wres_ns += now_ns_local() - copy_diag_t0;
+            copy_diag_.wres += now_us_local() - copy_diag_t0;
         }
         if (k7_tilo)
         {
-            copy_diag_.tilo_wres_ns += now_ns_local() - copy_diag_t0;
+            copy_diag_.tilo_wres += now_us_local() - copy_diag_t0;
         }
     };
     auto copy_diag_all_done = [&]() {
         if (copy_diag_copy)
         {
-            copy_diag_.wait_ns += now_ns_local() - copy_diag_t0;
+            copy_diag_.wait += now_us_local() - copy_diag_t0;
             ++copy_diag_.wait_n;
         }
         if (k7_tilo)
         {
-            copy_diag_.tilo_wait_ns += now_ns_local() - copy_diag_t0;
+            copy_diag_.tilo_wait += now_us_local() - copy_diag_t0;
             ++copy_diag_.tilo_wait_n;
         }
     };
@@ -979,13 +944,13 @@ void PlanExecutor::issue_wait(
         // this push on the engine thread, always (the deadlock
         // shape cannot re-form).
         copy_diag_res_done();
-        std::uint64_t const copy_diag_tsub = copy_diag_copy ? now_ns_local() : 0;
+        double const copy_diag_tsub = copy_diag_copy ? now_us_local() : 0;
         submit_(host_exec_lane_, tag, [this, flag] {
             host_lane_->wait(flag);
         });
         if (copy_diag_copy)
         {
-            copy_diag_.wsub_ns += now_ns_local() - copy_diag_tsub;
+            copy_diag_.wsub += now_us_local() - copy_diag_tsub;
         }
         copy_diag_all_done();
         return;
@@ -1006,9 +971,9 @@ void PlanExecutor::issue_wait(
     // what the registry-epoch check below concludes after the hash
     // resolve — so a covered epoch (<= the pair's high-water) elides
     // with two array reads and no map traffic. A miss (gap seq,
-    // never-stamped position, an entry absent at stamp time, or a
-    // COPY-run member still deferred) falls through to the full path,
-    // byte-identical to the registry-only path. Not covered -> fall
+    // never-stamped position, or an entry absent at stamp time) falls
+    // through to the full path, byte-identical to the registry-only
+    // path. Not covered -> fall
     // through
     // too: the full path enqueues the wait and raises the high-water
     // (the two epoch views are one tick, so it lands on this same
@@ -1041,46 +1006,10 @@ void PlanExecutor::issue_wait(
         }
     }
     EventRegistry::Entry const &entry = registry_.resolve(ref);
-    // A wait naming a ref whose mint record may sit DEFERRED in
-    // the owner lane's open COPY run: flush that run FIRST, so the
-    // record's call precedes this wait's call — the mint-capture rule
-    //  keeps exactly the unmerged enqueue order. Only
-    // a mint actually deferred in the run needs the flush: any other
-    // ref's record was submitted at its own earlier position, already
-    // ahead of this wait in the single issue order (the flush would
-    // merely break the run — the scan below is the whole cost, a tiny
-    // vector).
-    // (diagnostic double-count, accepted: when this hook fires — at most
-    // once per run, about once per plan — the flush's time is ALSO inside wres_ns
-    // below, since copy_diag_res_done() closes over the whole resolution
-    // walk including this block.)
-    bool copy_diag_hook_fired = false;
-    {
-        CopyRun &run = copy_runs_[entry.owner];
-        if (run.open)
-        {
-            for (std::pair<OpRef, EventHandle> const &m : run.mints)
-            {
-                if (m.first == ref)
-                {
-                    flush_copy_run_(entry.owner);
-                    copy_diag_hook_fired = true;
-                    break;
-                }
-            }
-        }
-    }
     copy_diag_res_done();
-    if (copy_diag_copy)
+    if (copy_diag_copy && entry.owner == consumer)
     {
-        if (entry.owner == consumer)
-        {
-            ++copy_diag_.samelane; // the same-lane elision's leak census
-        }
-        if (copy_diag_hook_fired)
-        {
-            ++copy_diag_.flushhook;
-        }
+        ++copy_diag_.samelane; // the same-lane elision's leak census
     }
     // THE TRANSITIVE STREAM-WAIT ELISION: if this
     // consumer lane already enqueued — or parked, in FIFO position —
@@ -1148,17 +1077,16 @@ void PlanExecutor::issue_wait(
         }
         if (bridge_->mint_recorded(ref))
         {
-            // the consumer's own stream wait is run-absorbable:
-            // the merged bytes of any open COPY run on THIS lane ride
-            // behind it (a superset of the unmerged gating — a wait
-            // names a strictly earlier op, so the added edge only
-            // delays, never cycles).
-            std::uint64_t const copy_diag_tsub = copy_diag_copy ? now_ns_local() : 0;
+            // the consumer's own stream wait is run-absorbable: the
+            // bytes of any open COPY run on THIS lane ride behind it
+            // (a wait names a strictly earlier op, so the added edge
+            // only delays, never cycles).
+            double const copy_diag_tsub = copy_diag_copy ? now_us_local() : 0;
             ++r2_stream_waits_; // census: a stream-wait enqueue
             submit_(consumer, tag, std::move(enqueue_wait), false);
             if (copy_diag_copy)
             {
-                copy_diag_.wsub_ns += now_ns_local() - copy_diag_tsub;
+                copy_diag_.wsub += now_us_local() - copy_diag_tsub;
             }
         }
         else
@@ -1167,14 +1095,14 @@ void PlanExecutor::issue_wait(
             {
                 lane_trailing_cache_[consumer] = true;
             }
-            std::uint64_t const copy_diag_tsub = copy_diag_copy ? now_ns_local() : 0;
+            double const copy_diag_tsub = copy_diag_copy ? now_us_local() : 0;
             ++r2_stream_waits_; // census: the parked wait enqueues
                                 // the same stream wait at its mark
             bridge_->recorded_wait(
                 consumer, tag, ref, std::move(enqueue_wait));
             if (copy_diag_copy)
             {
-                copy_diag_.wsub_ns += now_ns_local() - copy_diag_tsub;
+                copy_diag_.wsub += now_us_local() - copy_diag_tsub;
             }
         }
     }
@@ -1187,17 +1115,16 @@ void PlanExecutor::issue_wait(
         };
         if (bridge_->mint_recorded(ref))
         {
-            // the consumer's own stream wait is run-absorbable:
-            // the merged bytes of any open COPY run on THIS lane ride
-            // behind it (a superset of the unmerged gating — a wait
-            // names a strictly earlier op, so the added edge only
-            // delays, never cycles).
-            std::uint64_t const copy_diag_tsub = copy_diag_copy ? now_ns_local() : 0;
+            // the consumer's own stream wait is run-absorbable: the
+            // bytes of any open COPY run on THIS lane ride behind it
+            // (a wait names a strictly earlier op, so the added edge
+            // only delays, never cycles).
+            double const copy_diag_tsub = copy_diag_copy ? now_us_local() : 0;
             ++r2_stream_waits_; // census: a stream-wait enqueue
             submit_(consumer, tag, std::move(enqueue_wait), false);
             if (copy_diag_copy)
             {
-                copy_diag_.wsub_ns += now_ns_local() - copy_diag_tsub;
+                copy_diag_.wsub += now_us_local() - copy_diag_tsub;
             }
         }
         else
@@ -1206,16 +1133,24 @@ void PlanExecutor::issue_wait(
             {
                 lane_trailing_cache_[consumer] = true;
             }
-            std::uint64_t const copy_diag_tsub = copy_diag_copy ? now_ns_local() : 0;
+            double const copy_diag_tsub = copy_diag_copy ? now_us_local() : 0;
             ++r2_stream_waits_; // census: the parked wait enqueues
                                 // the same stream wait at its mark
             bridge_->recorded_wait(
                 consumer, tag, ref, std::move(enqueue_wait));
             if (copy_diag_copy)
             {
-                copy_diag_.wsub_ns += now_ns_local() - copy_diag_tsub;
+                copy_diag_.wsub += now_us_local() - copy_diag_tsub;
             }
         }
+    }
+    if (consumer != host_exec_lane_)
+    {
+        // The wait itself is not a cost, but its end is the boundary the
+        // following task's duration starts from.
+        submit_(consumer, tag, [this, consumer] {
+            lanes_[consumer].lane->profile_stream_boundary();
+        });
     }
     copy_diag_all_done();
 }
@@ -1223,7 +1158,8 @@ void PlanExecutor::issue_wait(
 // ---- the dispatch  ----
 
 void PlanExecutor::issue_work(
-    Plan const &plan, std::size_t position, PlanOp const &op)
+    Plan const &plan, std::size_t position, PlanOp const &op,
+    std::string const *profile_key)
 {
     switch (op.kind)
     {
@@ -1249,135 +1185,19 @@ void PlanExecutor::issue_work(
         void *dst = addr_[op.u.copy.dst.node](op.u.copy.dst.chunk);
         std::size_t const nbytes =
             tile_chunk_span(tiles_->nbytes(op.u.copy.tile), op.u.copy.index);
-        // The COPY-run realization: this op's
-        // span JOINS the lane's open run when BOTH endpoints extend it
-        // address-exactly (src == run.src + run.nbytes AND dst ==
-        // run.dst + run.nbytes — a tail span is never followed by a
-        // contiguous address, so interior members are whole-class by
-        // arithmetic, never assumption); otherwise the open run
-        // flushes and this op opens the next. NOTHING submits here:
-        // the run flushes at the lane's next stream-ordering step, at
-        // a wait resolving one of its deferred mints, or at the
-        // plan's issue end — the merged bytes then ride behind every
-        // member's own waits (absorbed inline above) in the same
-        // stream order the per-op submits would have produced.
-        // On a failed extension of an OPEN run the break census
-        // records which endpoint gapped and by how many class blocks
-        // (diagnosis only, NNHAUL_COPY_RUNS) — the placement lever's
-        // measurement, never control flow.
+        // Each COPY owns one run and is flushed at its dispatch below;
+        // no two COPYs are fused, so every transfer keeps its own
+        // stream position and completion event. Opening the run here
+        // and flushing at the dispatch preserves issue order: the
+        // bytes precede the COPY's profile event and its direct mint
+        // record.
         CopyRun &run = copy_runs_[lane];
-        unsigned const diag_dir =
-            inv_->is_host(op.u.copy.dst.node)
-                ? (inv_->is_host(op.u.copy.src.node) ? 2u : 0u)
-                : (inv_->is_host(op.u.copy.src.node) ? 1u : 2u);
-        if (copy_run_diag_on_)
-        {
-            ++copy_run_diag_.ops[diag_dir];
-        }
-        // The extension must ALSO stay inside BOTH
-        // endpoints' allocations, judged from the RUN'S HEAD: a
-        // driver copy may not span two allocations even when they are
-        // address-adjacent (invalid argument). contig_
-        // reports the one allocation's remaining span from a chunk's
-        // base — only the head's span covers the whole extended run
-        // (the current member's span would both miss a head in the
-        // previous segment and under-count a mid-segment run).
-        bool const in_alloc =
-            !run.open ||
-            (run.nbytes + nbytes <=
-                 contig_[op.u.copy.src.node](run.src_chunk) &&
-                run.nbytes + nbytes <=
-                    contig_[op.u.copy.dst.node](run.dst_chunk));
-        if (run.open && in_alloc
-            && static_cast<char const *>(run.src) + run.nbytes
-                == static_cast<char const *>(src)
-            && static_cast<char *>(run.dst) + run.nbytes
-                == static_cast<char *>(dst))
-        {
-            run.nbytes += nbytes;
-            run.ops += 1;
-            if (copy_run_diag_on_)
-            {
-                ++copy_run_diag_.merged[diag_dir];
-            }
-        }
-        else
-        {
-            if (copy_run_diag_on_ && run.open)
-            {
-                char const *const src_end =
-                    static_cast<char const *>(run.src) + run.nbytes;
-                char *const dst_end =
-                    static_cast<char *>(run.dst) + run.nbytes;
-                bool const sx = src_end == src;
-                bool const dx = dst_end == dst;
-                if (sx && !dx)
-                {
-                    ++copy_run_diag_.broke_dst[diag_dir];
-                }
-                else if (dx && !sx)
-                {
-                    ++copy_run_diag_.broke_src[diag_dir];
-                }
-                else
-                {
-                    ++copy_run_diag_.broke_both[diag_dir];
-                }
-                auto const bump = [](char const *want, char const *end,
-                                     std::map<long long, std::uint64_t> &hist,
-                                     std::uint64_t &unaligned) {
-                    std::ptrdiff_t const delta = want - end;
-                    if (delta % static_cast<std::ptrdiff_t>(
-                                   chunk_class_bytes())
-                        == 0)
-                    {
-                        ++hist[delta / static_cast<std::ptrdiff_t>(
-                                          chunk_class_bytes())];
-                        return true; // a class-aligned placement gap
-                    }
-                    ++unaligned; // a tail span's end: expected,
-                                 // never a placement gap
-                    return false;
-                };
-                if (!sx)
-                {
-                    bool const al = bump(
-                        static_cast<char const *>(src), src_end,
-                        copy_run_diag_.src_gaps,
-                        copy_run_diag_.src_unaligned);
-                    if (al)
-                    {
-                        ++copy_run_diag_.src_al[diag_dir];
-                    }
-                }
-                if (!dx)
-                {
-                    bool const al = bump(
-                        reinterpret_cast<char const *>(dst),
-                        reinterpret_cast<char const *>(dst_end),
-                        copy_run_diag_.dst_gaps,
-                        copy_run_diag_.dst_unaligned);
-                    if (al)
-                    {
-                        ++copy_run_diag_.dst_al[diag_dir];
-                    }
-                }
-            }
-            else if (copy_run_diag_on_)
-            {
-                ++copy_run_diag_.reopened[diag_dir];
-            }
-            flush_copy_run_(lane);
-            run.open = true;
-            run.tag = make_op_ref(plan.plan_seq, position);
-            run.src = src;
-            run.dst = dst;
-            run.src_chunk = op.u.copy.src.chunk;
-            run.dst_chunk = op.u.copy.dst.chunk;
-            run.nbytes = nbytes;
-            run.ops = 1;
-            run.mints.clear();
-        }
+        flush_copy_run_(lane);
+        run.open = true;
+        run.tag = make_op_ref(plan.plan_seq, position);
+        run.src = src;
+        run.dst = dst;
+        run.nbytes = nbytes;
         break;
     }
     case PlanOpKind::TileOp:
@@ -1408,8 +1228,9 @@ void PlanExecutor::issue_work(
         TaskId const task = op.u.tile_op.task;
         NodeId const node = op.u.tile_op.node;
         submit_(lane, make_op_ref(plan.plan_seq, position),
-            [this, lane, task, node, ptr] {
-                lanes_[lane].lane->launch(task, node, ptr);
+            [this, lane, task, node, ptr, profile_key] {
+                lanes_[lane].lane->launch_timed(
+                    task, node, ptr, profile_key);
             });
         break;
     }
@@ -1423,20 +1244,15 @@ void PlanExecutor::issue_work(
     }
 }
 
-// ---- COPY fusion: why the memcpy batch exists and the kernel arm does not
+// ---- COPY realization: one driver call per planned COPY
 //
-// Same-lane COPY runs may realize as one descriptor launch. Three arms
-// were evaluated: a one-launch chunked copy kernel over a per-channel
-// device pointer ring, an N-call memcpy
-// batch, and the unfused path. On a saturated card the device copy kernel
-// steals compute SMs and regresses visibly on a saturated card; the
-// memcpy batch stays within noise of unfused and cuts driver-lock
-// contention. Consecutive same-lane COPY ops whose spans are
-// address-contiguous at BOTH endpoints merge into ONE cudaMemcpyAsync:
-// plan content, op order, the issue log, per-op stamps, trace events and
-// every byte accounting are untouched; waits absorb, mints defer, and the
-// run flushes at the lane's next ordering step (plan_executor.hh carries
-// the soundness argument). No device copy kernel exists in this tree.
+// Profiling is always on, and a fused run would hide the individual
+// completion boundaries, so same-lane COPY ops are never merged: each
+// one submits its own cudaMemcpyAsync, with its own stream position and
+// completion event. The run object is only the per-COPY issuance unit
+// (its span); plan content, op order, the issue log, per-op stamps,
+// trace events and every byte accounting are unchanged. No device copy
+// kernel exists in this tree.
 
 // ---- the pass, act one: ISSUE (execute(plan P) through the
 //      issue loop — everything but the queue close) ----
@@ -1591,17 +1407,37 @@ std::size_t PlanExecutor::issue(Plan const &plan)
     // exists for (a successor deriving while the predecessor's lanes
     // still run).
     bool const dbg = std::getenv("NNHAUL_ISSUE_BREAKDOWN") != nullptr;
-    std::uint64_t const t_derive0 = dbg ? now_ns_local() : 0;
+    double const t_derive0 = dbg ? now_us_local() : 0;
     // The segment executor's derive: consecutive same-lane ops
     // group into one segment and the intra-segment domination drop
     // removes owed refs provably covered by an earlier member's kept
     // wait (dependency.hh's note) — the runtime wait elision made
     // structural, the enqueued wait set bit-identical.
-    slot.deriv = derivation_.run(plan, true);
+    slot.deriv = derivation_.run(plan);
+    // Snapshot the live refs now: a pipelined successor may advance the
+    // executor's state before this plan joins.
+    slot.deriv.live_refs.clear();
+    {
+        DependencyState const &st = derivation_.state();
+        for (OpRef r : st.producer_)
+        {
+            if (r != kNoRef)
+            {
+                slot.deriv.live_refs.push_back(r);
+            }
+        }
+        for (OpRef r : st.user_)
+        {
+            if (r != kNoRef)
+            {
+                slot.deriv.live_refs.push_back(r);
+            }
+        }
+    }
     last_derivation_ = slot.deriv;
     PlanDerivation &deriv = slot.deriv;
-    std::uint64_t const ns_derive =
-        dbg ? now_ns_local() - t_derive0 : 0;
+    double const derive_us =
+        dbg ? now_us_local() - t_derive0 : 0;
 
     // The host-flag needs first: every ref a HOST-lane op owes gets a
     // host flag this plan gates on, acquired once per
@@ -1666,7 +1502,7 @@ std::size_t PlanExecutor::issue(Plan const &plan)
     // Then this plan's own mints: acquired and registered now, the
     // record enqueued at the op's issue position immediately after its
     // device work.
-    std::uint64_t const t_mint0 = dbg ? now_ns_local() : 0;
+    double const t_mint0 = dbg ? now_us_local() : 0;
     for (std::size_t p = 0; p < plan.queue.size(); ++p)
     {
         if (!deriv.mints[p])
@@ -1685,8 +1521,8 @@ std::size_t PlanExecutor::issue(Plan const &plan)
         registry_.insert(make_op_ref(plan.plan_seq, p),
             EventRegistry::Entry{handle, lane, home});
     }
-    std::uint64_t const ns_mintacq =
-        dbg ? now_ns_local() - t_mint0 : 0;
+    double const mintacq_us =
+        dbg ? now_us_local() - t_mint0 : 0;
 
     // Pre-existing mints first waited by a host consumer of THIS plan:
     // the flag-setting notify goes into the producer lane now — after
@@ -1741,14 +1577,14 @@ std::size_t PlanExecutor::issue(Plan const &plan)
     bool const breakdown =
         std::getenv("NNHAUL_ISSUE_BREAKDOWN") != nullptr;
     // The boundary brackets (diagnosis only, never control flow):
-    // absolute steady-clock ns at the issue pass's own walls — entry,
+    // absolute steady-clock microseconds at the issue pass's own walls — entry,
     // the issue loop's first dispatch, and the loop end after the
     // terminal mints — read by the boundary drain-tail decode.
     bool const boundary = boundary_breakdown_on();
-    std::uint64_t const tb_issue_entry = boundary ? now_ns_local() : 0;
-    std::uint64_t tb_loop0 = 0, tb_loop_end = 0;
-    std::uint64_t ns_laneless = 0, ns_waits = 0, ns_work = 0,
-                   ns_rest = 0;
+    double const tb_issue_entry = boundary ? now_us_local() : 0;
+    double tb_loop0 = 0.0, tb_loop_end = 0.0;
+    double laneless_us = 0.0, waits_us = 0.0, work_us = 0.0,
+                   rest_us = 0.0;
     // The fine split: [kind][center], centers are resolve+rows,
     // waits, submit, transition, log; plus per-kind op counts.
     enum FineCenter
@@ -1760,15 +1596,16 @@ std::size_t PlanExecutor::issue(Plan const &plan)
         kFineLog,
         kFineCenters
     };
-    std::uint64_t fine_ns[4][kFineCenters] = {};
+    double fine[4][kFineCenters] = {};
     std::uint64_t fine_ops[4] = {0, 0, 0, 0};
-    tb_loop0 = boundary ? now_ns_local() : 0;
+    tb_loop0 = boundary ? now_us_local() : 0;
+    std::vector<char> plan_first_op(inv_->lane_count(), 1);
     for (std::size_t p = 0; p < plan.queue.size(); ++p)
     {
         PlanOp const &op = plan.queue[p];
         OpRef const ref = make_op_ref(plan.plan_seq, p);
-        std::uint64_t const tb = breakdown ? now_ns_local() : 0;
-        std::uint64_t op_wait_ns = 0;
+        double const tb = breakdown ? now_us_local() : 0;
+        double op_wait = 0.0;
 
         // The lane: a pure function of the op's own fields.
         // A TILE_OP naming an unknown node throws here (the
@@ -1787,20 +1624,20 @@ std::size_t PlanExecutor::issue(Plan const &plan)
 
         // The rows re-evaluated abort-only (the placement note of
         // light_rows: pre-op state, rows before effects).
-        std::uint64_t const copy_diag_rows0 =
-            copy_diag_on_ && op.kind == PlanOpKind::Copy ? now_ns_local() : 0;
+        double const copy_diag_rows0 =
+            copy_diag_on_ && op.kind == PlanOpKind::Copy ? now_us_local() : 0;
         std::string const row = light_rows(op);
         if (copy_diag_on_ && op.kind == PlanOpKind::Copy)
         {
-            copy_diag_.rows_ns += now_ns_local() - copy_diag_rows0;
+            copy_diag_.rows += now_us_local() - copy_diag_rows0;
             ++copy_diag_.copy_ops;
         }
-        std::uint64_t const t_resolve =
-            breakdown ? now_ns_local() : 0;
+        double const t_resolve =
+            breakdown ? now_us_local() : 0;
         unsigned const kind_idx = static_cast<unsigned>(op.kind);
         if (breakdown)
         {
-            fine_ns[kind_idx][kFineResolve] += t_resolve - tb;
+            fine[kind_idx][kFineResolve] += t_resolve - tb;
         }
         if (!row.empty())
         {
@@ -1827,11 +1664,11 @@ std::size_t PlanExecutor::issue(Plan const &plan)
             ++ops_issued_;
             if (breakdown)
             {
-                std::uint64_t const tl = now_ns_local();
-                ns_laneless += tl - tb;
+                double const tl = now_us_local();
+                laneless_us += tl - tb;
                 fine_ops[kind_idx] += 1;
-                fine_ns[kind_idx][kFineTrans] += tl - t_resolve;
-                fine_ns[kind_idx][kFineLog] += now_ns_local() - tl;
+                fine[kind_idx][kFineTrans] += tl - t_resolve;
+                fine[kind_idx][kFineLog] += now_us_local() - tl;
             }
             continue;
         }
@@ -1865,13 +1702,13 @@ std::size_t PlanExecutor::issue(Plan const &plan)
         }
         if (breakdown)
         {
-            op_wait_ns = now_ns_local() - tb;
-            ns_waits += op_wait_ns;
-            fine_ns[kind_idx][kFineWait] += op_wait_ns -
+            op_wait = now_us_local() - tb;
+            waits_us += op_wait;
+            fine[kind_idx][kFineWait] += op_wait -
                 (t_resolve - tb);
         }
-        std::uint64_t const t_wait_end =
-            breakdown ? tb + op_wait_ns : 0;
+        double const t_wait_end =
+            breakdown ? tb + op_wait : 0;
 
         // The tracer's stamps — armed with the tracer only (an
         // untraced run places none of them). ONE stamp
@@ -1887,9 +1724,9 @@ std::size_t PlanExecutor::issue(Plan const &plan)
         // never inputs: stamps gate nothing.
         bool const traced = tracer_ != nullptr && tracer_->armed();
         EventHandle stamp_read_handle = 0;
-        std::uint64_t const copy_diag_stamp0 =
+        double const copy_diag_stamp0 =
             copy_diag_on_ && traced && op.kind == PlanOpKind::Copy
-            ? now_ns_local()
+            ? now_us_local()
             : 0;
         try
         {
@@ -1900,21 +1737,81 @@ std::size_t PlanExecutor::issue(Plan const &plan)
                 // the stamp is a host clock read — zero CUDA API,
                 // no stream step — so it passes an open COPY run of
                 // the lane without closing it (the measured tile
-                // boundaries are facts; the merged bytes' enqueue
-                // instant is a fact that may differ from the unmerged
-                // run's, exactly the stamp rule's allowance).
+                // boundaries are facts; the bytes' enqueue instant is
+                // a fact that may differ, exactly the stamp rule's
+                // allowance).
                 submit_(lane, ref, [this, lane, sb] {
                     lanes_[lane].lane->stamp(sb);
                 }, false);
             }
             if (copy_diag_on_ && traced && op.kind == PlanOpKind::Copy)
             {
-                copy_diag_.stamp_ns += now_ns_local() - copy_diag_stamp0;
+                copy_diag_.stamp += now_us_local() - copy_diag_stamp0;
                 ++copy_diag_.stamp_n;
             }
 
             // The dispatch.
-            issue_work(plan, p, op);
+            if (lane != host_exec_lane_ &&
+                plan_first_op[static_cast<std::size_t>(lane)] != 0)
+            {
+                // A plan-start boundary: the next task's delta begins at
+                // this stream position, never at the previous plan's tail.
+                submit_(lane, ref, [this, lane] {
+                    lanes_[lane].lane->profile_stream_boundary();
+                });
+                plan_first_op[static_cast<std::size_t>(lane)] = 0;
+            }
+            std::string const *task_profile_key = nullptr;
+            if (op.kind == PlanOpKind::TileOp &&
+                profile_key_resolver_)
+            {
+                task_profile_key =
+                    profile_key_resolver_(op.u.tile_op.task);
+            }
+            issue_work(plan, p, op, task_profile_key);
+            // No COPY-run fusion: each COPY has its own stream
+            // position and its own event.
+            if (op.kind == PlanOpKind::Copy)
+            {
+                flush_copy_run_(lane);
+            }
+
+            if (lane != host_exec_lane_)
+            {
+                if (op.kind == PlanOpKind::TileOp)
+                {
+                    NodeId const node = op.u.tile_op.node;
+                    if (task_profile_key != nullptr)
+                    {
+                        submit_(lane, ref,
+                            [this, lane, task_profile_key, node] {
+                                lanes_[lane].lane->profile_stream_task(
+                                    task_profile_key, node);
+                            });
+                    }
+                    else
+                    {
+                        // No key: drop the sample but keep the stream
+                        // boundary so the next op cannot absorb it.
+                        submit_(lane, ref, [this, lane] {
+                            lanes_[lane].lane->profile_stream_boundary();
+                        });
+                    }
+                }
+                else if (op.kind == PlanOpKind::Copy)
+                {
+                    std::uint64_t const bytes = static_cast<std::uint64_t>(
+                        tile_chunk_span(
+                            tiles_->nbytes(op.u.copy.tile),
+                            op.u.copy.index));
+                    std::string const *key = &profile_lane_names_[lane];
+                    submit_(lane, ref,
+                        [this, lane, key, bytes] {
+                            lanes_[lane].lane->profile_stream_copy(
+                                key, bytes);
+                        });
+                }
+            }
 
             if (traced)
             {
@@ -1929,37 +1826,17 @@ std::size_t PlanExecutor::issue(Plan const &plan)
             if (deriv.mints[p])
             {
                 EventHandle const handle = slot.mint_handles[p];
-                // A COPY-run member's mint DEFERS into its run:
-                // the record rides the flush — after the merged bytes,
-                // in issue order — the same stream position relative
-                // to the member's own work the unmerged record held
-                // (consumers resolve it through issue_wait's flush
-                // hook, the capture rule intact). A mint carrying a
-                // host-flag notify never defers (the notify's enqueue
-                // position is the flag's contract), and neither does
-                // any non-COPY lane step: the submit below closes the
-                // run first, bytes before record before notify.
-                if (op.kind == PlanOpKind::Copy
-                    && copy_runs_[lane].open
-                    && slot.host_flags.find(ref)
-                        == slot.host_flags.end())
+                // The record is submitted directly at this issue
+                // position; the COPY's run was already flushed at its
+                // dispatch, so bytes precede the record.
+                stamp_rec_(ref, lane);
+                submit_(lane, ref, [this, lane, handle, ref] {
+                    mint_with_twin_(lane, handle, ref);
+                });
+                if (slot.host_flags.find(ref)
+                    != slot.host_flags.end())
                 {
-                    copy_runs_[lane].mints.emplace_back(ref, handle);
-                }
-                else
-                {
-                    // the epoch stamp at the submit_ call (the
-                    // deferred arm above stamps at the run's flush,
-                    // in member order).
-                    stamp_rec_(ref, lane);
-                    submit_(lane, ref, [this, lane, handle, ref] {
-                        mint_with_twin_(lane, handle, ref);
-                    });
-                    if (slot.host_flags.find(ref)
-                        != slot.host_flags.end())
-                    {
-                        enqueue_host_flag_notify(lane, ref);
-                    }
+                    enqueue_host_flag_notify(lane, ref);
                 }
             }
         }
@@ -1974,11 +1851,11 @@ std::size_t PlanExecutor::issue(Plan const &plan)
         }
         if (breakdown)
         {
-            std::uint64_t const tw = now_ns_local();
-            ns_work += tw - tb - op_wait_ns;
-            fine_ns[kind_idx][kFineSubmit] += tw - t_wait_end;
+            double const tw = now_us_local();
+            work_us += tw - tb - op_wait;
+            fine[kind_idx][kFineSubmit] += tw - t_wait_end;
             fine_ops[kind_idx] += 1;
-            op_wait_ns = tw - tb; // this op's total so far
+            op_wait = tw - tb; // this op's total so far
         }
 
         slot.last_op_on_lane[lane] = p;
@@ -2000,20 +1877,20 @@ std::size_t PlanExecutor::issue(Plan const &plan)
                             "transition: ") +
                     ex.what());
         }
-        std::uint64_t const t_trans_end =
-            breakdown ? now_ns_local() : 0;
+        double const t_trans_end =
+            breakdown ? now_us_local() : 0;
         if (breakdown)
         {
-            fine_ns[kind_idx][kFineTrans] += t_trans_end - (tb +
-                op_wait_ns);
+            fine[kind_idx][kFineTrans] += t_trans_end - (tb +
+                op_wait);
         }
 
         slot.issue_log.push_back(op);
         ++ops_issued_;
         if (breakdown)
         {
-            ns_rest += t_trans_end - tb - op_wait_ns;
-            fine_ns[kind_idx][kFineLog] += now_ns_local() -
+            rest_us += t_trans_end - tb - op_wait;
+            fine[kind_idx][kFineLog] += now_us_local() -
                 t_trans_end;
         }
     }
@@ -2031,34 +1908,30 @@ std::size_t PlanExecutor::issue(Plan const &plan)
         // (diagnosis only): the four cost centers the cell delta must
         // live in — (i) the wait walk (resolution apart from the
         // enqueue that carries the inline cudaStreamWaitEvent), (ii)
-        // the flush's merged memcpy submit, (iii) the deferred member
-        // mint records, (iv) the stamps — plus the census counts (the
-        // same-lane leak and the flush-hook hits).
+        // the flush's memcpy submit, (iii) the stamps — plus the
+        // census counts (the same-lane leak).
         std::fprintf(stderr,
             "[nnhaul-k5] seq=%llu copies=%llu wait_n=%llu wait_us=%.2f "
-            "wres_us=%.2f wsub_us=%.2f samelane=%llu hook=%llu "
-            "flush_n=%llu flprep_us=%.2f flcopy_us=%.2f mrec_n=%llu "
-            "mrec_us=%.2f stamp_n=%llu stamp_us=%.2f rows_us=%.2f "
+            "wres_us=%.2f wsub_us=%.2f samelane=%llu "
+            "flush_n=%llu flprep_us=%.2f flcopy_us=%.2f "
+            "stamp_n=%llu stamp_us=%.2f rows_us=%.2f "
             "twait_n=%llu twait_us=%.2f twres_us=%.2f\n",
             static_cast<unsigned long long>(plan.plan_seq),
             static_cast<unsigned long long>(copy_diag_.copy_ops),
             static_cast<unsigned long long>(copy_diag_.wait_n),
-            static_cast<double>(copy_diag_.wait_ns) / 1.0e3,
-            static_cast<double>(copy_diag_.wres_ns) / 1.0e3,
-            static_cast<double>(copy_diag_.wsub_ns) / 1.0e3,
+            copy_diag_.wait,
+            copy_diag_.wres,
+            copy_diag_.wsub,
             static_cast<unsigned long long>(copy_diag_.samelane),
-            static_cast<unsigned long long>(copy_diag_.flushhook),
             static_cast<unsigned long long>(copy_diag_.flush_n),
-            static_cast<double>(copy_diag_.flprep_ns) / 1.0e3,
-            static_cast<double>(copy_diag_.flcopy_ns) / 1.0e3,
-            static_cast<unsigned long long>(copy_diag_.mrec_n),
-            static_cast<double>(copy_diag_.mrec_ns) / 1.0e3,
+            copy_diag_.flprep,
+            copy_diag_.flcopy,
             static_cast<unsigned long long>(copy_diag_.stamp_n),
-            static_cast<double>(copy_diag_.stamp_ns) / 1.0e3,
-            static_cast<double>(copy_diag_.rows_ns) / 1.0e3,
+            copy_diag_.stamp,
+            copy_diag_.rows,
             static_cast<unsigned long long>(copy_diag_.tilo_wait_n),
-            static_cast<double>(copy_diag_.tilo_wait_ns) / 1.0e3,
-            static_cast<double>(copy_diag_.tilo_wres_ns) / 1.0e3);
+            copy_diag_.tilo_wait,
+            copy_diag_.tilo_wres);
         // The elision census, one line per plan (diagnosis only,
         // same knob as the k5 split): waits elided behind the epoch
         // high-water (fast = resolved through the dense rows without
@@ -2097,86 +1970,6 @@ std::size_t PlanExecutor::issue(Plan const &plan)
         r2_stream_waits_ = 0;
         copy_diag_ = CopyDiag{};
     }
-    if (copy_run_diag_on_ && copy_run_ops_ != 0)
-    {
-        std::fprintf(stderr,
-            "[nnhaul-copy-runs] seq=%llu run_ops=%llu calls_saved=%llu\n",
-            static_cast<unsigned long long>(plan.plan_seq),
-            static_cast<unsigned long long>(copy_run_ops_),
-            static_cast<unsigned long long>(copy_run_calls_saved_));
-        // The break census line: per direction (d2h/h2d/d2d),
-        // ops/merged/src-broke/dst-broke/both-broke/reopened, then the
-        // gapped endpoints' signed class-block distances (top four by
-        // count; "u" = unaligned tail ends, expected). Names the side
-        // a placement fix must make contiguous.
-        static char const *kDirName[3] = {"d2h", "h2d", "d2d"};
-        std::fprintf(stderr, "[nnhaul-copy-brk] seq=%llu",
-            static_cast<unsigned long long>(plan.plan_seq));
-        for (unsigned d = 0; d < 3; ++d)
-        {
-            if (copy_run_diag_.ops[d] == 0)
-            {
-                continue;
-            }
-            std::fprintf(stderr,
-                " %s ops=%llu mg=%llu s=%llu d=%llu b=%llu sa=%llu "
-                "da=%llu re=%llu",
-                kDirName[d],
-                static_cast<unsigned long long>(copy_run_diag_.ops[d]),
-                static_cast<unsigned long long>(
-                    copy_run_diag_.merged[d]),
-                static_cast<unsigned long long>(
-                    copy_run_diag_.broke_src[d]),
-                static_cast<unsigned long long>(
-                    copy_run_diag_.broke_dst[d]),
-                static_cast<unsigned long long>(
-                    copy_run_diag_.broke_both[d]),
-                static_cast<unsigned long long>(
-                    copy_run_diag_.src_al[d]),
-                static_cast<unsigned long long>(
-                    copy_run_diag_.dst_al[d]),
-                static_cast<unsigned long long>(
-                    copy_run_diag_.reopened[d]));
-        }
-        auto const render_gaps =
-            [](char const *side,
-               std::map<long long, std::uint64_t> const &hist,
-               std::uint64_t unaligned) {
-                std::fprintf(stderr, " %sgaps", side);
-                std::vector<std::pair<std::uint64_t, long long>> top;
-                for (std::pair<long long const, std::uint64_t> const &e :
-                    hist)
-                {
-                    top.emplace_back(e.second, e.first);
-                }
-                std::sort(top.begin(), top.end(),
-                    [](std::pair<std::uint64_t, long long> const &a,
-                        std::pair<std::uint64_t, long long> const &b) {
-                        return a.first > b.first;
-                    });
-                std::size_t const n =
-                    top.size() < 4 ? top.size() : 4;
-                for (std::size_t i = 0; i < n; ++i)
-                {
-                    std::fprintf(stderr, " %lld:%llu", top[i].second,
-                        static_cast<unsigned long long>(top[i].first));
-                }
-                if (unaligned != 0)
-                {
-                    std::fprintf(stderr, " u:%llu",
-                        static_cast<unsigned long long>(unaligned));
-                }
-            };
-        render_gaps("src", copy_run_diag_.src_gaps,
-            copy_run_diag_.src_unaligned);
-        render_gaps("dst", copy_run_diag_.dst_gaps,
-            copy_run_diag_.dst_unaligned);
-        std::fprintf(stderr, "\n");
-        copy_run_ops_ = 0;
-        copy_run_calls_saved_ = 0;
-        copy_run_diag_ = CopyRunDiag{};
-    }
-
     // THE ISSUE ORDER'S TAIL STAMPS: one more
     // clock read per touched lane, at the issue's end — the LAST
     // tile's end on that lane (the tile the plan's last op owns of
@@ -2227,7 +2020,7 @@ std::size_t PlanExecutor::issue(Plan const &plan)
             [this, lane, handle] { lanes_[lane].lane->mint(handle); });
         slot.terminal_handles[lane] = handle;
     }
-    tb_loop_end = boundary ? now_ns_local() : 0;
+    tb_loop_end = boundary ? now_us_local() : 0;
 
     if (breakdown)
     {
@@ -2236,10 +2029,10 @@ std::size_t PlanExecutor::issue(Plan const &plan)
             "waits_ms=%.2f work_ms=%.2f rest_ms=%.2f\n",
             static_cast<unsigned long long>(plan.plan_seq),
             plan.queue.size(),
-            static_cast<double>(ns_laneless) / 1.0e6,
-            static_cast<double>(ns_waits) / 1.0e6,
-            static_cast<double>(ns_work) / 1.0e6,
-            static_cast<double>(ns_rest) / 1.0e6);
+            laneless_us / 1.0e3,
+            waits_us / 1.0e3,
+            work_us / 1.0e3,
+            rest_us / 1.0e3);
         // The fine split (diagnosis only): per kind, mean
         // MICROSECONDS per op of each center, so a capped-vs-uncapped
         // diff names the center the marginal cost lives in. Centers:
@@ -2262,18 +2055,18 @@ std::size_t PlanExecutor::issue(Plan const &plan)
                 static_cast<unsigned long long>(plan.plan_seq),
                 names[k],
                 static_cast<unsigned long long>(fine_ops[k]),
-                static_cast<double>(fine_ns[k][kFineResolve]) / 1.0e3 * inv,
-                static_cast<double>(fine_ns[k][kFineWait]) / 1.0e3 * inv,
-                static_cast<double>(fine_ns[k][kFineSubmit]) / 1.0e3 * inv,
-                static_cast<double>(fine_ns[k][kFineTrans]) / 1.0e3 * inv,
-                static_cast<double>(fine_ns[k][kFineLog]) / 1.0e3 * inv);
+                fine[k][kFineResolve] * inv,
+                fine[k][kFineWait] * inv,
+                fine[k][kFineSubmit] * inv,
+                fine[k][kFineTrans] * inv,
+                fine[k][kFineLog] * inv);
         }
         std::fprintf(stderr,
             "[nnhaul-issue-pre] seq=%llu derive_ms=%.2f mint_ms=%.2f "
             "mint_n=%zu late_n=%zu\n",
             static_cast<unsigned long long>(plan.plan_seq),
-            static_cast<double>(ns_derive) / 1.0e6,
-            static_cast<double>(ns_mintacq) / 1.0e6,
+            derive_us / 1.0e3,
+            mintacq_us / 1.0e3,
             static_cast<std::size_t>(std::count(deriv.mints.begin(),
                 deriv.mints.end(), true)),
             deriv.late_records.size());
@@ -2284,12 +2077,12 @@ std::size_t PlanExecutor::issue(Plan const &plan)
     if (boundary)
     {
         std::fprintf(stderr,
-            "[nnhaul-boundary-exe] seq=%llu t_entry=%llu t_loop0=%llu "
-            "t_loop_end=%llu\n",
+            "[nnhaul-boundary-exe] seq=%llu t_entry=%.3f t_loop0=%.3f "
+            "t_loop_end=%.3f\n",
             static_cast<unsigned long long>(plan.plan_seq),
-            static_cast<unsigned long long>(tb_issue_entry),
-            static_cast<unsigned long long>(tb_loop0),
-            static_cast<unsigned long long>(tb_loop_end));
+            tb_issue_entry,
+            tb_loop0,
+            tb_loop_end);
     }
     return slot_index;
 }
@@ -2353,8 +2146,8 @@ void PlanExecutor::close_queue(Plan const &plan,
     // moves) — the drain-tail decode reads which sub-phase pays the
     // cap-specific premium.
     bool const boundary = boundary_breakdown_on();
-    std::uint64_t const tb_cq_entry = boundary ? now_ns_local() : 0;
-    std::uint64_t tb_rec_done = 0, tb_ledger_done = 0,
+    double const tb_cq_entry = boundary ? now_us_local() : 0;
+    double tb_rec_done = 0.0, tb_ledger_done = 0.0,
                   tb_swp_done = 0, tb_push_done = 0;
     std::size_t tb_displaced = 0;
 
@@ -2400,7 +2193,7 @@ void PlanExecutor::close_queue(Plan const &plan,
     {
         tracer_->note_issued(slot.issue_log.size(), true);
     }
-    tb_rec_done = boundary ? now_ns_local() : 0;
+    tb_rec_done = boundary ? now_us_local() : 0;
 
     // The barriers over ALL lanes — the join and the detection point —
     // DEVICE LANES FIRST, the host lane LAST (a faulted device lane's
@@ -2456,14 +2249,14 @@ void PlanExecutor::close_queue(Plan const &plan,
     // comment): a fault chain whose victim lane's drain precedes its
     // killer's join can park past this close — the exec lanes join
     // first (the common killers); the corner is teardown-released.
-    std::uint64_t const t_join0 = now_ns_local();
+    double const t_join0 = now_us_local();
     // The per-lane park census (diagnosis only): each device lane's
     // drain and terminal-join park in microseconds, absolute clock
     // walls around the join sequence and the post-join sweeps — the
     // boundary drain-tail decode reads WHICH lane the close parks on.
     // (The `boundary` flag is declared at the close_queue entry.)
     std::string lane_parks;
-    std::uint64_t tb_first_join = 0, tb_joins_done = 0;
+    double tb_first_join = 0.0, tb_joins_done = 0.0;
     for (LaneId lane = 0; lane < inv_->lane_count(); ++lane)
     {
         if (lane == host_exec_lane_)
@@ -2474,21 +2267,21 @@ void PlanExecutor::close_queue(Plan const &plan,
         {
             if (tb_first_join == 0)
             {
-                tb_first_join = now_ns_local();
+                tb_first_join = now_us_local();
             }
         }
         bool const trailing = bridge_->lane_trailing(lane);
         bool joined = false;
-        std::uint64_t park_drain = 0, park_join = 0;
+        double park_drain = 0.0, park_join = 0.0;
         if (trailing)
         {
             try
             {
-                std::uint64_t const t0 = now_ns_local();
+                double const t0 = now_us_local();
                 bridge_->drain_lane(lane);
-                close_drain_ns_ +=
-                    now_ns_local() - t0;
-                park_drain = now_ns_local() - t0;
+                close_drain_ +=
+                    now_us_local() - t0;
+                park_drain = now_us_local() - t0;
                 if (lane < lane_trailing_cache_.size())
                 {
                     lane_trailing_cache_[lane] = false;
@@ -2515,10 +2308,10 @@ void PlanExecutor::close_queue(Plan const &plan,
             // the steady loop by the protocol fixes).
             try
             {
-                std::uint64_t const t0 = now_ns_local();
+                double const t0 = now_us_local();
                 lanes_[lane].lane->barrier();
-                close_join_ns_ += now_ns_local() - t0;
-                park_join = now_ns_local() - t0;
+                close_join_ += now_us_local() - t0;
+                park_join = now_us_local() - t0;
             }
             catch (std::exception const &ex)
             {
@@ -2543,10 +2336,10 @@ void PlanExecutor::close_queue(Plan const &plan,
         {
             try
             {
-                std::uint64_t const t0 = now_ns_local();
+                double const t0 = now_us_local();
                 lanes_[lane].pool->join(slot.terminal_handles[lane]);
-                close_join_ns_ += now_ns_local() - t0;
-                park_join = now_ns_local() - t0;
+                close_join_ += now_us_local() - t0;
+                park_join = now_us_local() - t0;
             }
             catch (std::exception const &ex)
             {
@@ -2559,9 +2352,9 @@ void PlanExecutor::close_queue(Plan const &plan,
         {
             lane_parks += std::to_string(lane) + ":tr=" +
                 (trailing ? "1" : "0") + ",dr=" +
-                std::to_string(park_drain / 1000) + ",jn=" +
-                std::to_string(park_join / 1000) + "; ";
-            tb_joins_done = now_ns_local();
+                std::to_string(park_drain) + ",jn=" +
+                std::to_string(park_join) + "; ";
+            tb_joins_done = now_us_local();
         }
         if (lane < slot.last_op_on_lane.size() &&
             slot.last_op_on_lane[lane] != kNoPosition)
@@ -2572,9 +2365,9 @@ void PlanExecutor::close_queue(Plan const &plan,
     }
     try
     {
-        std::uint64_t const t0 = now_ns_local();
+        double const t0 = now_us_local();
         host_lane_->barrier();
-        close_host_ns_ += now_ns_local() - t0;
+        close_host_ += now_us_local() - t0;
     }
     catch (std::exception const &ex)
     {
@@ -2582,8 +2375,8 @@ void PlanExecutor::close_queue(Plan const &plan,
             slot.last_op_on_lane[host_exec_lane_],
             ex.what());
     }
-    close_total_ns_ += now_ns_local() - t_join0;
-    std::uint64_t const tb_host_done = boundary ? now_ns_local() : 0;
+    close_total_ += now_us_local() - t_join0;
+    double const tb_host_done = boundary ? now_us_local() : 0;
 
     // The bridge must be idle after the per-lane drains (the wiring
     // contract); pending work here means a lane was never drained —
@@ -2614,9 +2407,9 @@ void PlanExecutor::close_queue(Plan const &plan,
     std::size_t const reg_pre = registry_.map.size();
     {
         std::vector<std::pair<OpRef, EventRegistry::Entry>> displaced;
-        tb_ledger_done = boundary ? now_ns_local() : 0;
+        tb_ledger_done = boundary ? now_us_local() : 0;
         registry_.sweep(dep_state(), displaced);
-        tb_swp_done = boundary ? now_ns_local() : 0;
+        tb_swp_done = boundary ? now_us_local() : 0;
         for (auto &kv : displaced)
         {
             if (boundary)
@@ -2659,7 +2452,7 @@ void PlanExecutor::close_queue(Plan const &plan,
                     render_ref(kv.first) + " was refused: " + ex.what());
         }
     }
-    std::uint64_t const tb_sweep_done = boundary ? now_ns_local() : 0;
+    double const tb_sweep_done = boundary ? now_us_local() : 0;
 
     // The tracer harvest — facts, read only now, never before.
     // The stamps' clock reads are read off their
@@ -2725,7 +2518,7 @@ void PlanExecutor::close_queue(Plan const &plan,
         }
         tracer_->harvest(plan.plan_seq, facts);
     }
-    std::uint64_t const tb_harvest_done = boundary ? now_ns_local() : 0;
+    double const tb_harvest_done = boundary ? now_us_local() : 0;
 
     // The slot's buffers retire with the slot itself (the close drops
     // it): the operand-address arrays and the hook arguments were
@@ -2761,27 +2554,27 @@ void PlanExecutor::close_queue(Plan const &plan,
     issues_.push_back(std::move(retained));
     last_full_ = std::move(issue);
     have_last_ = true;
-    tb_push_done = boundary ? now_ns_local() : 0;
+    tb_push_done = boundary ? now_us_local() : 0;
     if (boundary)
     {
         std::fprintf(stderr,
-            "[nnhaul-boundary-close] seq=%llu t_entry=%llu "
-            "t_rec=%llu t_join0=%llu "
-            "t_firstjoin=%llu t_joinsdone=%llu t_host=%llu "
-            "t_ledger=%llu t_swp=%llu t_sweep=%llu t_harvest=%llu "
-            "t_push=%llu reg_pre=%zu displaced=%zu lanes=[%s]\n",
+            "[nnhaul-boundary-close] seq=%llu t_entry=%.3f "
+            "t_rec=%.3f t_join0=%.3f "
+            "t_firstjoin=%.3f t_joinsdone=%.3f t_host=%.3f "
+            "t_ledger=%.3f t_swp=%.3f t_sweep=%.3f t_harvest=%.3f "
+            "t_push=%.3f reg_pre=%zu displaced=%zu lanes=[%s]\n",
             static_cast<unsigned long long>(plan.plan_seq),
-            static_cast<unsigned long long>(tb_cq_entry),
-            static_cast<unsigned long long>(tb_rec_done),
-            static_cast<unsigned long long>(t_join0),
-            static_cast<unsigned long long>(tb_first_join),
-            static_cast<unsigned long long>(tb_joins_done),
-            static_cast<unsigned long long>(tb_host_done),
-            static_cast<unsigned long long>(tb_ledger_done),
-            static_cast<unsigned long long>(tb_swp_done),
-            static_cast<unsigned long long>(tb_sweep_done),
-            static_cast<unsigned long long>(tb_harvest_done),
-            static_cast<unsigned long long>(tb_push_done),
+            tb_cq_entry,
+            tb_rec_done,
+            t_join0,
+            tb_first_join,
+            tb_joins_done,
+            tb_host_done,
+            tb_ledger_done,
+            tb_swp_done,
+            tb_sweep_done,
+            tb_harvest_done,
+            tb_push_done,
             reg_pre,
             tb_displaced,
             lane_parks.c_str());

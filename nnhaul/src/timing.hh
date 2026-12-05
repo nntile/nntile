@@ -15,9 +15,8 @@
  * makespans, the run makespan, the swimlane frames) travel BESIDE the
  * plan, never plan fields and never inputs: no function here writes
  * into a Plan, and no planning or execution function may consume what
- * this file returns. A duration-model lookup that misses aborts the
- * pass loudly with a std::runtime_error naming duration-model-miss,
- * never serviced.
+ * this file returns. A duration-model lookup that misses has expected
+ * mean 0 and infinite rmse; it is not an error.
  *
  * The owed-sets seam (pinned for src/dependency.hh, a sibling piece):
  * this pass consumes the SAME folded owed set the executor issues, as a
@@ -48,6 +47,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -56,16 +56,14 @@ namespace nnhaul
 {
 
 // One simulated op — queue position, kind, LANE, simulated start,
-// simulated end. The trace carries no plan_seq (plans concatenate in
-// issue order) and LINK/UNLINK never appear. The _ns suffix names the
-// model's own denomination (nanoseconds); the pass moves plain uint64
-// ticks and converts nothing — the unit is the configuration's choice.
+// simulated end, all in MICROSECONDS as double.
 struct SimTraceRecord
 {
     std::size_t op_position;
     PlanOpKind kind;
     LaneId lane;
-    std::uint64_t start_ns, end_ns;
+    double start = 0.0, end = 0.0;
+    double rmse = 0.0;
 };
 
 // One plan's products, returned BESIDE the plan: the
@@ -73,7 +71,8 @@ struct SimTraceRecord
 // and the plan's slice of the run trace, records in queue order.
 struct PlanTiming
 {
-    std::uint64_t local_makespan_ns = 0;
+    double local_makespan = 0.0;
+    double local_makespan_rmse = 0.0;
     std::vector<SimTraceRecord> records;
 };
 
@@ -86,7 +85,8 @@ struct RunTiming
 {
     std::vector<PlanTiming> plans;
     std::vector<SimTraceRecord> trace;
-    std::uint64_t run_makespan_ns = 0;
+    double run_makespan = 0.0;
+    double run_makespan_rmse = 0.0;
 };
 
 // ---- the swimlane frames  ----
@@ -123,6 +123,9 @@ struct SimSwimlanes
 std::string render_swimlanes(
     SimSwimlanes const &lanes, NodeInventory const &inv);
 
+// The text render of an interval in microseconds.
+std::string format_microsec(double v);
+
 // ---- the timing pass  ----
 
 // Run-scoped, like the lane clocks and the registries: constructed at
@@ -136,7 +139,8 @@ std::string render_swimlanes(
 class TimingPass
 {
   public:
-    TimingPass(NodeInventory const &inv, DurationModel const &model);
+    TimingPass(NodeInventory const &inv, DurationModel const &model,
+        TileTable const *tiles = nullptr);
 
     // One plan's step: the folded owed sets per queue position — at
     // most one entry per op; a missing entry is the empty set; an owed
@@ -159,7 +163,8 @@ class TimingPass
     // The RUN makespan: the maximum over ALL lane clocks, untouched
     // lanes included — live at any step, the last simulate's run
     // makespan of the stats surface.
-    std::uint64_t run_makespan() const;
+    double run_makespan() const;
+    double run_makespan_rmse() const;
 
     // The whole run trace so far, plans concatenated in issue order.
     std::vector<SimTraceRecord> const &trace() const;
@@ -173,14 +178,20 @@ class TimingPass
   private:
     NodeInventory const *inv_;
     DurationModel const *model_;
-    std::vector<std::uint64_t> lane_clock_; // run-absolute; zero at
-                                            // cold start
+    TileTable const *tiles_ = nullptr; // when set, COPYs move the
+                                       // occupied span, not the class
+    std::vector<double> lane_clock_; // run-absolute µs; zero at cold start
     std::vector<bool> touched_;             // the monotone union since
                                             // cold start
-    std::unordered_map<OpRef, std::uint64_t> owed_end_;
+    std::unordered_map<OpRef, double> owed_end_;
+    std::unordered_map<OpRef, LaneId> owed_end_lane_;
     std::vector<SimTraceRecord> trace_;
     std::uint64_t last_plan_seq_ = 0;
     bool have_plan_ = false;
+    //! Sticky: some simulated op had non-finite variance.
+    bool infinite_rmse_ = false;
+    //! Sum of squared per-op modeled rmse over the whole run.
+    double run_variance_ = 0.0;
 };
 
 // The one-shot entry: the run's plans in issue order, each plan's
@@ -193,6 +204,7 @@ class TimingPass
 RunTiming simulate_run(std::vector<Plan> const &plans,
     NodeInventory const &inv, DurationModel const &model,
     std::vector<std::vector<std::vector<OpRef>>> const &owed_sets,
-    std::function<std::vector<OpRef>(std::size_t)> live_refs = {});
+    std::function<std::vector<OpRef>(std::size_t)> live_refs = {},
+    TileTable const *tiles = nullptr);
 
 } // namespace nnhaul

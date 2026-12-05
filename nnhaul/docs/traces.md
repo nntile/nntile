@@ -74,10 +74,9 @@ Chrome Trace Event JSON: one object with a `traceEvents` array and a
 `metadata` block, pretty-printed (humans scan it, the tools parse
 it). Intervals are `X` (complete) events — exactly one per
 instrumented op. `pid` is always 1; `tid` is lane + 1; `ts` is
-integer microseconds (whole-us floor against the first stamp, so the
-emitted minimum is exactly 0); `dur` is fractional microseconds
-written with three decimals — the exact nanosecond split, no
-rounding (`3.257`, not `3`).
+fractional microseconds relative to the first stamp (so the emitted
+minimum is exactly 0); `dur` is fractional microseconds
+written with three decimals, rounded to that precision (`3.257`).
 
 Two kinds of `M` metadata events open the array: one `process_name`
 (`nnhaul`) and one `thread_name` per lane of the inventory, in lane
@@ -189,8 +188,8 @@ complete the picture:
 The clock rule is the issue-position stamp rule, in user
 terms:
 
-- **A stamp is one host-clock read** (`std::chrono::steady_clock`, ns
-  domain) taken at the op's lane-ISSUE position — the instant the op
+- **A stamp is one host-clock read** (`std::chrono::steady_clock`,
+  microseconds as double) taken at the op's lane-ISSUE position — the instant the op
   is submitted into its lane. The submission into the lane IS in the
   lane's order by construction (one issue order per lane,
   non-blocking submission), so the read is AT the lane position
@@ -227,8 +226,8 @@ terms:
   instrumented position whose stamp pair did not land is a loud
   stamp-fidelity census, never a silent gap.
 
-The dump's `ts` values are whole-us floors of the ns reads against
-the first stamp; `dur` keeps the exact ns.
+The dump's `ts` and `dur` values are fractional microseconds
+(double) on the same steady clock.
 
 ## What the trace does not contain
 

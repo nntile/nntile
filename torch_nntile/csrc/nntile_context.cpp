@@ -12,6 +12,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <cstdlib>
+#include <string>
 
 #include <nntile/context.hh>
 #include <nntile/defs.h>
@@ -38,6 +39,7 @@ struct ContextConfig
     int ncuda = 0;
     int verbose = 0;
     bool cpu_fallback = false;
+    bool simulate = false;
     std::size_t cpu_cap_bytes = 0;
     std::size_t cuda_cap_bytes_each = 0;
 };
@@ -46,6 +48,12 @@ std::mutex g_context_mutex;
 std::unique_ptr<nntile::Context> g_context;
 ContextConfig g_context_config;
 bool g_context_config_locked = false;
+// init_context(simulate=True) sets NNHAUL_SIMULATE for the process; keep
+// the previous value so shutdown_context() can put it back instead of
+// leaving a later engine in simulation mode.
+bool g_simulate_env_owned = false;
+bool g_simulate_env_had_value = false;
+std::string g_simulate_env_previous;
 
 void create_context_locked()
 {
@@ -54,6 +62,13 @@ void create_context_locked()
         return;
     }
     g_context_config_locked = true;
+    // The context is created lazily, so the environment could have been
+    // changed between init_context(simulate=True) and this point. The
+    // stored request is authoritative.
+    if (g_context_config.simulate)
+    {
+        setenv("NNHAUL_SIMULATE", "1", 1);
+    }
     g_context = std::make_unique<nntile::Context>(
         g_context_config.ncuda,
         g_context_config.verbose,
@@ -68,7 +83,8 @@ void init_context(
     int verbose,
     bool cpu_fallback,
     std::size_t cpu_cap_bytes,
-    std::size_t cuda_cap_bytes_each)
+    std::size_t cuda_cap_bytes_each,
+    bool simulate)
 {
     std::lock_guard<std::mutex> lock(g_context_mutex);
     if (g_context != nullptr)
@@ -103,9 +119,26 @@ void init_context(
     g_context_config.ncuda = ncuda;
     g_context_config.verbose = verbose;
     g_context_config.cpu_fallback = cpu_fallback;
+    g_context_config.simulate = simulate;
     g_context_config.cpu_cap_bytes = cpu_cap_bytes;
     g_context_config.cuda_cap_bytes_each = cuda_cap_bytes_each;
     g_context_config_locked = true;
+    // The whole-program simulation switch. Set the process knob here;
+    // Context and nnhaul::init read it, which keeps libtorch_nntile free
+    // of the newer nntile symbols (the wheel's load order).
+    if (simulate)
+    {
+        // Do not clobber a user's NNHAUL_SIMULATE=1 when simulate=False:
+        // the env knob is the documented whole-program opt-in.
+        char const *prev = std::getenv("NNHAUL_SIMULATE");
+        g_simulate_env_had_value = prev != nullptr;
+        if (prev != nullptr)
+        {
+            g_simulate_env_previous = prev;
+        }
+        g_simulate_env_owned = true;
+        setenv("NNHAUL_SIMULATE", "1", 1);
+    }
 }
 
 bool is_cpu_fallback_enabled()
@@ -141,12 +174,26 @@ void shutdown_context()
 {
     shutdown_recorder();
     std::lock_guard<std::mutex> lock(g_context_mutex);
-    if (g_context == nullptr)
+    if (g_context != nullptr)
     {
-        return;
+        g_context->shutdown();
+        g_context.reset();
     }
-    g_context->shutdown();
-    g_context.reset();
+    if (g_simulate_env_owned)
+    {
+        if (g_simulate_env_had_value)
+        {
+            setenv("NNHAUL_SIMULATE", g_simulate_env_previous.c_str(), 1);
+        }
+        else
+        {
+            unsetenv("NNHAUL_SIMULATE");
+        }
+        g_simulate_env_owned = false;
+    }
+    // The stored request is runtime-scoped: a context recreated after
+    // shutdown must not silently re-enter simulation mode.
+    g_context_config.simulate = false;
 }
 
 } // namespace torch_nntile

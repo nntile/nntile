@@ -11,8 +11,8 @@
  * packing, make_link/make_unlink/make_copy/make_tile_op — each setting
  * exactly its kind's fields — operator== for PlanOp and EntryBinding,
  * tile_chunk_count, the tile and executability tables
- *, DurationModel's carries/d_ns/copy_ns (a miss throws
- * duration-model-miss, never serviced), and lane_of_op
+ *, DurationModel's carries/d (a miss is expected mean 0 with
+ * infinite rmse), and lane_of_op
  * . No planning, no execution, no device access.
  *
  * @version 2.0.0
@@ -26,6 +26,7 @@
 
 #include <algorithm>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -279,38 +280,25 @@ std::uint64_t task_node_key(TaskId t, NodeId n)
 
 bool DurationModel::carries(TaskId t, NodeId n) const
 {
-    return task_node_ns.find(task_node_key(t, n)) != task_node_ns.end();
+    return task_node.find(task_node_key(t, n)) != task_node.end();
 }
 
 bool DurationModel::carries_channel(LaneId chan) const
 {
     std::size_t const at = static_cast<std::size_t>(chan);
-    return at < channel_bytes_per_ns.size() && channel_bytes_per_ns[at] != 0;
+    return at < channel_bytes_per_us.size() && channel_bytes_per_us[at] != 0;
 }
 
-std::uint64_t DurationModel::d_ns(TaskId t, NodeId n) const
+double DurationModel::d(TaskId t, NodeId n) const
 {
-    auto it = task_node_ns.find(task_node_key(t, n));
-    if (it == task_node_ns.end())
+    auto it = task_node.find(task_node_key(t, n));
+    if (it == task_node.end())
     {
-        // Simulate mode's census, never serviced ; the
-        // timing pass checks carries() first — this is the belt.
-        throw std::runtime_error("duration-model-miss");
+        return 0.0; // unmodeled: expected mean 0, infinite rmse
     }
     return it->second;
 }
 
-std::uint64_t DurationModel::copy_ns(LaneId chan) const
-{
-    if (!carries_channel(chan))
-    {
-        // As d_ns: a channel lane the model does not carry (out of
-        // range, or a zero rate — no entry) is duration-model-miss.
-        throw std::runtime_error("duration-model-miss");
-    }
-    return static_cast<std::uint64_t>(chunk_class_bytes()) /
-        channel_bytes_per_ns[static_cast<std::size_t>(chan)];
-}
 
 // ---- the lane mapping  ----
 

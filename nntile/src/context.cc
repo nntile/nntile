@@ -86,8 +86,10 @@ Context::Context(
             "NNTile on NNHaul supports one CUDA worker: the chunked tile "
             "transport is single-device. Run one process per GPU (ncuda=1).");
     }
+    bool const simulate = ::nnhaul::simulation_requested();
     if (cuda_cap_bytes_each == 0
-        && std::getenv("NNHAUL_LIMIT_CUDA_MEM") == nullptr)
+        && std::getenv("NNHAUL_LIMIT_CUDA_MEM") == nullptr
+        && !simulate)
     {
         cudaError_t const dev_err = cudaSetDevice(0);
         if (dev_err != cudaSuccess)
@@ -163,11 +165,25 @@ Context::Context(
         }
     }
 #endif
-    ::nnhaul::init(
-        0,
-        ncuda,
-        cpu_cap_bytes,
-        cuda_cap_bytes_each);
+    // Pin the mode we decided above, so a concurrent setter cannot make
+    // the engine disagree with the CUDA-probe decision.
+    bool const prior_pin = ::nnhaul::simulation_mode_pinned();
+    ::nnhaul::set_simulation_mode(simulate);
+    try
+    {
+        ::nnhaul::init(
+            0,
+            ncuda,
+            cpu_cap_bytes,
+            cuda_cap_bytes_each);
+    }
+    catch (...)
+    {
+        // Restore the raw pre-pin request: a failed init must not turn
+        // an env-only NNHAUL_SIMULATE into a sticky programmatic flag.
+        ::nnhaul::set_simulation_mode(prior_pin);
+        throw;
+    }
 #ifdef NNTILE_USE_CUDA
     // CUDA codelets take this worker when insert has no worker hint.
     ::nnhaul::set_default_cuda_worker(0);

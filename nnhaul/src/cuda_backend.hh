@@ -25,7 +25,7 @@
  * NOTHING here names logical chunks, tiles, plans, or scheduling —
  * lanes, bytes, and registrations only; every plan concept is the
  * engine plane's. Nothing is allocated after construction but the one
- * self-freeing gate box per wait_host_flag() enqueue and the stamp
+ * stamp
  * provision's growth to its working set (recycled at the harvests, never
  * shrunk) — the same harness-fact discipline as the host lane's
  * unbounded FIFO.
@@ -38,7 +38,6 @@
 #pragma once
 
 #include "backend.hh"
-#include "host_worker.hh" // wait_host_flag's seam
 
 #include <nnhaul/defs.h>
 
@@ -48,6 +47,7 @@
 #include <cstdint>
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -170,6 +170,8 @@ class CudaEventPool final : public EventPool
 // the op's own census, per the interface seam). Not a lane itself and
 // not part of backend.hh's surface — the composition root of the
 // three public realizations below; it names no plan concept.
+class CudaProfilePump;
+
 class CudaLaneOps
 {
   public:
@@ -255,6 +257,13 @@ class CudaLaneOps
     // defect, loud.
     StampFact stamp_read(EventHandle before, EventHandle after);
 
+    // ---- the per-stream cost pump (profiling only) ----
+    void profile_stream_stop();
+    void profile_stream_flush();
+    void profile_stream_task(std::string const *key, NodeId node);
+    void profile_stream_copy(std::string const *key, std::uint64_t bytes);
+    void profile_stream_boundary();
+
     // The lane's whole tail joined — queue close and run end
     // only; a faulted op's async failure is delivered HERE, the
     // detection point, with a census naming the device lane. The
@@ -265,38 +274,34 @@ class CudaLaneOps
     // past the fault inside this stream's order.
     void barrier();
 
-    // The DEVICE-lane-waits-host-mint mechanism, an implemented but
-    // unused alternative: a cudaLaunchHostFunc on this lane's stream
-    // blocking on the host worker's mint flag. NOT the default —
-    // empirically it wedges the driver under pipelined submission on
-    // this stack (the DeferralBridge's comment carries the finding) —
-    // kept as an option. HAZARD: if the host lane faults so the mint
-    // never fires, this lane's barrier waits forever.
-    void wait_host_flag(HostWorkerLane &host, EventHandle host_e);
-
 
     cudaStream_t stream() const { return stream_; }
     int ordinal() const { return ordinal_; }
 
   private:
+    void ensure_profile_pump_();
     int ordinal_;
     CudaEventPool *events_; // unowning; the engine's member order rules
     cudaStream_t stream_ = nullptr;
 
     // The stamp provision (the stamp mechanism, the device-lane
-    // realization): the issue positions' clock reads, steady ns, 0 =
+    // realization): the issue positions; clock reads, steady microseconds, 0 =
     // not written (yet). Empty until the first stamp — an untraced
     // run allocates nothing here. The reads come from the submitting
     // thread (the engine thread direct, or the bridge's waiter in
     // the same order); the pair read runs on the engine thread at
     // the close — the barriers order every written slot before it.
-    std::vector<std::uint64_t> stamp_values_;
+    std::vector<double> stamp_values_;
     std::vector<bool> stamp_leased_; // the lease bitmap, provision bits
     std::vector<EventHandle> stamp_free_;
+    // Per-stream host-clock profiling consumer; samples are approximate
+    // (completion observation cadence), never device timestamps.
+
     // The provision is read/written by the engine thread (acquire/release,
     // pair reads) and by the bridge waiter thread (stamp records). Growth
     // must not reallocate under a waiter's in-flight record.
     mutable std::mutex stamp_mu_;
+    std::unique_ptr<CudaProfilePump> profile_pump_;
 };
 
 // ---- the device node's execution lane and arena ----
@@ -340,11 +345,6 @@ class CudaExecLane final : public ExecLane
 
     // ENSURE wrapper for the init-time preallocation ask.
     std::size_t grow(std::size_t n);
-
-    // The contiguous span from chunk `chunk` to its
-    // SEGMENT's end, in bytes — merged copies must stay inside one
-    // allocation.
-    std::size_t contig_bytes(ChunkId chunk) const;
 
     bool hard_capped() const { return hard_capped_; }
     std::size_t limit_chunks() const { return limit_; }
@@ -417,14 +417,22 @@ class CudaExecLane final : public ExecLane
     {
         return ops_.stamp_read(before, after);
     }
-    void barrier() override { ops_.barrier(); }
-
-    // The device-waits-host-mint gate (CudaLaneOps's
-    // mechanism, this lane's stream).
-    void wait_host_flag(HostWorkerLane &host, EventHandle host_e)
+    void profile_stream_stop() override { ops_.profile_stream_stop(); }
+    void profile_stream_flush() override { ops_.profile_stream_flush(); }
+    void profile_stream_task(std::string const *key, NodeId node) override
     {
-        ops_.wait_host_flag(host, host_e);
+        ops_.profile_stream_task(key, node);
     }
+    void profile_stream_copy(std::string const *key,
+        std::uint64_t bytes) override
+    {
+        ops_.profile_stream_copy(key, bytes);
+    }
+    void profile_stream_boundary() override
+    {
+        ops_.profile_stream_boundary();
+    }
+    void barrier() override { ops_.barrier(); }
 
 
     // The SOFT-CEILING precedence for this device's arena growth, in
@@ -501,11 +509,9 @@ class CudaHostChannel final : public TransferChannel
     // submission; never silently clipped.
     void copy(void const *src, void *dst, std::size_t nbytes) override;
 
-    // ONE cudaMemcpyAsync for a merged run of contiguous
-    // occupied spans (the executor's COPY-run realization): the byte
-    // count is the run's SUM — over one class, never a per-chunk count
-    // — and the same kind by the pair's direction. Zero bytes, or a
-    // submission failure, is loud at submission.
+    // ONE cudaMemcpyAsync for one planned COPY's chunk span
+    // (1..chunk_class_bytes); the kind comes from the pair's direction.
+    // Zero bytes, or a submission failure, is loud at submission.
     void copy_run(
         void const *src, void *dst, std::size_t nbytes) override;
 
@@ -533,6 +539,21 @@ class CudaHostChannel final : public TransferChannel
     StampFact stamp_read(EventHandle before, EventHandle after) override
     {
         return ops_.stamp_read(before, after);
+    }
+    void profile_stream_stop() override { ops_.profile_stream_stop(); }
+    void profile_stream_flush() override { ops_.profile_stream_flush(); }
+    void profile_stream_task(std::string const *key, NodeId node) override
+    {
+        ops_.profile_stream_task(key, node);
+    }
+    void profile_stream_copy(std::string const *key,
+        std::uint64_t bytes) override
+    {
+        ops_.profile_stream_copy(key, bytes);
+    }
+    void profile_stream_boundary() override
+    {
+        ops_.profile_stream_boundary();
     }
     void barrier() override { ops_.barrier(); }
 
@@ -575,10 +596,10 @@ class CudaPeerChannel final : public TransferChannel
     // loud at submission; never silently clipped.
     void copy(void const *src, void *dst, std::size_t nbytes) override;
 
-    // ONE cudaMemcpyPeerAsync for a merged run of
-    // contiguous occupied spans: the run's byte SUM, over the probed
-    // pair, on the destination device's stream. Zero bytes, or a
-    // submission failure, is loud at submission.
+    // ONE cudaMemcpyPeerAsync for one planned COPY's chunk span
+    // (1..chunk_class_bytes), over the probed pair, on the destination
+    // device's stream. Zero bytes, or a submission failure, is loud at
+    // submission.
     void copy_run(
         void const *src, void *dst, std::size_t nbytes) override;
 
@@ -606,6 +627,21 @@ class CudaPeerChannel final : public TransferChannel
     StampFact stamp_read(EventHandle before, EventHandle after) override
     {
         return ops_.stamp_read(before, after);
+    }
+    void profile_stream_stop() override { ops_.profile_stream_stop(); }
+    void profile_stream_flush() override { ops_.profile_stream_flush(); }
+    void profile_stream_task(std::string const *key, NodeId node) override
+    {
+        ops_.profile_stream_task(key, node);
+    }
+    void profile_stream_copy(std::string const *key,
+        std::uint64_t bytes) override
+    {
+        ops_.profile_stream_copy(key, bytes);
+    }
+    void profile_stream_boundary() override
+    {
+        ops_.profile_stream_boundary();
     }
     void barrier() override { ops_.barrier(); }
 

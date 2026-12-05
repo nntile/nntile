@@ -183,6 +183,7 @@ def init_context(
     verbose: int = 0,
     *,
     cpu_fallback: bool = False,
+    simulate: bool = False,
     account_id: str | None = None,
 ) -> None:
     """Configure NNHaul workers, or connect to nntile-server.
@@ -202,6 +203,10 @@ def init_context(
     ``cpu_fallback`` must stay False: unregistered aten ops raise
     instead of silently copying nntile tensors to CPU. Move data only
     with ``.to("nntile")`` / ``.to("cpu")``.
+
+    ``simulate=True`` (or ``NNHAUL_SIMULATE=1``) starts NNHaul in
+    simulate-only mode: plans are built, checked, derived and timed with
+    no CUDA device. Read the estimate with :func:`simulation_result`.
     """
     socket = os.environ.get("NNTILE_SERVER_SOCKET", "").strip()
     if socket:
@@ -215,6 +220,7 @@ def init_context(
         ncuda,
         verbose,
         cpu_fallback,
+        simulate,
     )
     _register_shutdown_atexit()
 
@@ -308,6 +314,47 @@ def wait() -> None:
 
 
 wait_for_all = wait
+
+
+def clear_profile() -> None:
+    """Reset the global cost profile."""
+    _C.clear_profile()
+
+
+def save_profile(path: str) -> None:
+    """Save the global cost profile (editable text)."""
+    _C.save_profile(path)
+
+
+def load_profile(path: str) -> None:
+    """Load the global cost profile."""
+    _C.load_profile(path)
+
+
+def profile_text() -> str:
+    """Read the global cost profile as editable text."""
+    return _C.profile_text()
+
+
+def ensure_context() -> None:
+    """Create the lazy nntile context (normally on the first op)."""
+    _C.ensure_context()
+
+
+def is_simulated() -> bool:
+    """Whether the current NNHaul runtime is simulate-only."""
+    return _C.is_simulated()
+
+
+def simulation_result() -> dict:
+    """Estimated time and swimlanes of a simulate-only run.
+
+    Only meaningful when :func:`init_context` was called with
+    ``simulate=True`` (or ``NNHAUL_SIMULATE=1``). Returns a dict with
+    ``run_makespan``, per-plan ``plans``, per-op ``trace``, lane rows
+    (worker/bus direction) and the full/touched swimlane text.
+    """
+    return _C.simulation_result()
 
 
 def shutdown_context() -> None:
@@ -423,6 +470,13 @@ __all__ = [
     "built_with_cuda",
     "BUILT_WITH_CUDA",
     "init_context",
+    "simulation_result",
+    "is_simulated",
+    "ensure_context",
+    "clear_profile",
+    "save_profile",
+    "load_profile",
+    "profile_text",
     "execute",
     "local_compiler_enabled",
     "join_predecessor",

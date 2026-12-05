@@ -22,7 +22,10 @@
 
 // SPDX-License-Identifier: MIT
 
+#include "clock.hh"
 #include "host_worker.hh"
+
+#include <nnhaul/profile.hh>
 
 #include <chrono>
 #include <cstdint>
@@ -34,13 +37,21 @@
 namespace
 {
 // The breakdown meters' clock (diagnosis only, never control flow):
-// steady nanoseconds, local to this vendor-free file.
-std::uint64_t now_ns_local()
+// steady MICROSECONDS, local to this vendor-free file.
+double now_us_local()
 {
-    return static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch())
-            .count());
+    return nnhaul::steady_microsec();
+}
+
+// C++17 has no atomic<double>::fetch_add; the meters are relaxed
+// diagnostics, so a CAS loop is enough.
+void add_relaxed(std::atomic<double> &a, double v)
+{
+    double old = a.load(std::memory_order_relaxed);
+    while (!a.compare_exchange_weak(old, old + v,
+        std::memory_order_relaxed))
+    {
+    }
 }
 } // namespace
 
@@ -217,6 +228,7 @@ void HostWorkerLane::push_(Item const &it)
 void HostWorkerLane::require_event_(
     EventHandle e, char const *act) const
 {
+    std::lock_guard<std::mutex> lock(mu_);
     if (static_cast<std::size_t>(e) >= provision_)
     {
         // A submission error the lane refuses (the first detection
@@ -237,6 +249,19 @@ void HostWorkerLane::launch(
     it.kind = Item::Kind::Launch;
     it.task = task;
     it.addrs = addrs;
+    push_(it);
+}
+
+void HostWorkerLane::launch_timed(
+    TaskId task, NodeId node, void *const *addrs,
+    std::string const *key)
+{
+    Item it;
+    it.kind = Item::Kind::Launch;
+    it.task = task;
+    it.node = node;
+    it.addrs = addrs;
+    it.profile_key = key;
     push_(it);
 }
 
@@ -324,11 +349,11 @@ EventHandle HostWorkerLane::stamp_acquire()
         // The growth batch: the provision grows to the working set
         // (the un-retired plans' stamps) and recycles at the
         // harvests — the FIFO's own harness-fact discipline. Zero is
-        // "not written (yet)": steady ns since epoch is far past it.
+        // "not written (yet)": steady microseconds since epoch is far past it.
         constexpr std::size_t kBatch = 256;
         std::size_t const base = stamp_values_.size();
         stamp_values_.resize(base + kBatch, 0);
-        stamp_leased_.resize(base + kBatch, true);
+        stamp_leased_.resize(base + kBatch, false);
         for (std::size_t i = 0; i < kBatch; ++i)
         {
             stamp_free_.push_back(static_cast<EventHandle>(base + i));
@@ -407,8 +432,8 @@ StampFact HostWorkerLane::stamp_read(EventHandle before, EventHandle after)
             "position , a barrier defect");
     }
     StampFact fact;
-    fact.start_ns = stamp_values_[b];
-    fact.end_ns = stamp_values_[a];
+    fact.start = stamp_values_[b];
+    fact.end = stamp_values_[a];
     return fact;
 }
 
@@ -437,11 +462,6 @@ void HostWorkerLane::barrier()
 
 // ---- the seam  ----
 
-std::atomic<std::uint32_t> *HostWorkerLane::flag(EventHandle e)
-{
-    require_event_(e, "flag");
-    return &flags_[e];
-}
 
 void HostWorkerLane::set_flag(EventHandle e)
 {
@@ -535,7 +555,8 @@ void HostEventPool::join(EventHandle e)
 
 void HostWorkerLane::serve_launch_(Item const &it)
 {
-    std::uint64_t const t0 = now_ns_local();
+    double const t0 = now_us_local();
+    bool failed = false;
     try
     {
         if (!resolve_)
@@ -548,19 +569,34 @@ void HostWorkerLane::serve_launch_(Item const &it)
     }
     catch (std::exception const &ex)
     {
+        failed = true;
         std::lock_guard<std::mutex> lock(mu_);
         set_fault_locked_("host-lane fault at a Launch of task " +
             std::to_string(it.task) + ": " + ex.what());
     }
     catch (...)
     {
+        failed = true;
         std::lock_guard<std::mutex> lock(mu_);
         set_fault_locked_("host-lane fault at a Launch of task " +
             std::to_string(it.task) + ": an unknown fault");
     }
-    launch_busy_ns_.fetch_add(
-        now_ns_local() - t0, std::memory_order_relaxed);
+    double const dt = now_us_local() - t0;
+    add_relaxed(launch_busy_, dt);
     launch_count_.fetch_add(1, std::memory_order_relaxed);
+    if (!failed && it.profile_key != nullptr && dt != 0)
+    {
+        try
+        {
+            Profile::global().add_task_sample(
+                *it.profile_key + "@node=" + std::to_string(it.node),
+                dt);
+        }
+        catch (...)
+        {
+            // Profiling is diagnostic.
+        }
+    }
 }
 
 void HostWorkerLane::serve_()
@@ -640,10 +676,12 @@ void HostWorkerLane::serve_()
             // non-blocking.
             cv_state_.wait(lock, [this, &it] {
                 return teardown_ ||
+                    faulted_.load(std::memory_order_acquire) ||
                     flags_[it.event].load(std::memory_order_acquire) !=
                         0u;
             });
-            if (flags_[it.event].load(std::memory_order_acquire) == 0u)
+            if (flags_[it.event].load(std::memory_order_acquire) == 0u &&
+                !faulted_.load(std::memory_order_acquire))
             {
                 set_fault_locked_(
                     "host-lane teardown with a gate on event " +
@@ -664,14 +702,10 @@ void HostWorkerLane::serve_()
             // written into the leased slot. The close's barrier
             // orders it before the pair read; mu_ guards against a
             // successor plan's concurrent lease/release.
-            std::uint64_t const ns =
-                static_cast<std::uint64_t>(
-                    std::chrono::duration_cast<std::chrono::nanoseconds>(
-                        std::chrono::steady_clock::now()
-                            .time_since_epoch())
-                        .count());
+            double const stamp_us =
+                steady_microsec();
             std::lock_guard<std::mutex> lock(mu_);
-            stamp_values_[static_cast<std::size_t>(it.event)] = ns;
+            stamp_values_[static_cast<std::size_t>(it.event)] = stamp_us;
             break;
         }
         case Item::Kind::Barrier:
@@ -697,12 +731,9 @@ void HostWorkerLane::serve_()
 
 namespace
 {
-std::uint64_t bridge_now_ns()
+double bridge_now_us()
 {
-    return static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch())
-            .count());
+    return nnhaul::steady_microsec();
 }
 }
 
@@ -723,8 +754,10 @@ DeferralBridge::DeferralBridge(HostWorkerLane &host) : host_(&host)
     // Fix: the predicate reads faulted() via a cached atomic the hook
     // publishes — see host_faulted_ below.
     host.set_fault_notifier([this]() {
-        std::lock_guard<std::mutex> lock(mu_);
-        host_faulted_ = true;
+        // No bridge mu_ here: the notifier runs under the lane mutex,
+        // and the engine takes bridge mu_ before lane mu_. The atomic
+        // store plus notify preserves the lock order.
+        host_faulted_.store(true, std::memory_order_release);
         cv_recorded_.notify_all();
     });
 }
@@ -756,6 +789,9 @@ DeferralBridge::~DeferralBridge()
             kv.second->waiter.join();
         }
     }
+    // The notifier captures this bridge; a later host-lane fault must
+    // not call into a destroyed bridge.
+    host_->set_fault_notifier(std::function<void()>{});
 }
 
 DeferralBridge::LaneState *DeferralBridge::lane_state_(LaneId lane)
@@ -1022,17 +1058,17 @@ void DeferralBridge::serve_(LaneId lane, LaneState *st)
         }
 
 
-        std::uint64_t const t0 = bridge_now_ns();
-        std::uint64_t parked_ns = 0;
+        double const t0 = bridge_now_us();
+        double parked = 0.0;
         bool surfaced = false;
         std::string fault_text;
         if (step.kind == Step::Kind::Gate)
         {
             gates_parked_.fetch_add(1, std::memory_order_relaxed);
-            std::uint64_t const p0 = bridge_now_ns();
+            double const p0 = bridge_now_us();
             bool const released =
                 !host_->wait_flag(step.gate, stop_flag_);
-            parked_ns = bridge_now_ns() - p0;
+            parked = bridge_now_us() - p0;
             if (released)
             {
                 if (stop_flag_.load(std::memory_order_acquire))
@@ -1054,13 +1090,13 @@ void DeferralBridge::serve_(LaneId lane, LaneState *st)
             // step's body — the stream wait's enqueue — with the same
             // refusal handling a plain call has.
             record_waits_.fetch_add(1, std::memory_order_relaxed);
-            std::uint64_t const p0 = bridge_now_ns();
+            double const p0 = bridge_now_us();
             {
                 std::unique_lock<std::mutex> lock(mu_);
                 cv_recorded_.wait(lock, [this, &step] {
                     return stop_flag_.load(std::memory_order_acquire) ||
                         recorded_.count(step.mint) != 0 || any_faulted_ ||
-                        host_faulted_;
+                        host_faulted_.load(std::memory_order_acquire);
                 });
                 if (recorded_.count(step.mint) == 0)
                 {
@@ -1076,7 +1112,7 @@ void DeferralBridge::serve_(LaneId lane, LaneState *st)
                     // the host worker — its fault means the record
                     // never lands. faulted() is a join-time census
                     // fact, never an event query.
-                    fault_text = host_faulted_
+                    fault_text = host_faulted_.load(std::memory_order_acquire)
                         ? "a recorded-wait released by a HOST-lane "
                           "fault (the awaited mint's record twin never "
                           "fired)"
@@ -1085,7 +1121,7 @@ void DeferralBridge::serve_(LaneId lane, LaneState *st)
                           "mint's record stood queued)";
                 }
             }
-            parked_ns = bridge_now_ns() - p0;
+            parked = bridge_now_us() - p0;
             if (!surfaced)
             {
                 try
@@ -1115,11 +1151,11 @@ void DeferralBridge::serve_(LaneId lane, LaneState *st)
                     ex.what();
             }
         }
-        waiter_busy_ns_.fetch_add(
-            bridge_now_ns() - t0 - parked_ns, std::memory_order_relaxed);
-        waiter_parked_ns_.fetch_add(parked_ns, std::memory_order_relaxed);
+        add_relaxed(waiter_busy_, bridge_now_us() - t0 - parked);
+        add_relaxed(waiter_parked_, parked);
         waiter_steps_.fetch_add(1, std::memory_order_relaxed);
 
+        bool publish_fault = false;
         {
             std::lock_guard<std::mutex> lock(st->mu);
             st->executing = false;
@@ -1127,13 +1163,27 @@ void DeferralBridge::serve_(LaneId lane, LaneState *st)
             {
                 st->faulted = true;
                 st->fault_tag = step.tag;
-                st->fault_text = std::move(fault_text);
+                st->fault_text = fault_text;
+                publish_fault = true;
             }
             if (!surfaced)
             {
                 st->steps.pop_front();
             }
             st->cv_done.notify_all();
+        }
+        if (publish_fault)
+        {
+            // Outside st->mu: the bridge mu_ -> lane mu_ order is the
+            // engine's (lane_trailing/idle), never invert it here.
+            std::lock_guard<std::mutex> bridge_lock(mu_);
+            if (!any_faulted_)
+            {
+                any_faulted_ = true;
+                fault_tag_ = step.tag;
+                fault_text_ = fault_text;
+            }
+            cv_recorded_.notify_all();
         }
         if (surfaced)
         {
