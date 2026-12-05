@@ -187,20 +187,20 @@ CudaEventPool::CudaEventPool(int ordinal, std::size_t provision)
       events_(provision_, cudaEvent_t{}),
       used_((provision_ + 63u) / 64u, 0u)
 {
-    cudaError_t err = cudaSetDevice(ordinal_);
-    if (err != cudaSuccess)
-    {
-        throw std::runtime_error(std::string("cuda event pool: ") +
-            "cudaSetDevice(" + std::to_string(ordinal_) +
-            "): " + cudaGetErrorString(err));
-    }
+    CudaDeviceGuard const guard(ordinal_);
     for (std::size_t i = 0; i < provision_; ++i)
     {
         // cudaEventDisableTiming — no timing is ever read; the
         // events exist to be recorded and waited, nothing else.
-        err = cudaEventCreateWithFlags(&events_[i], cudaEventDisableTiming);
+        cudaError_t err =
+            cudaEventCreateWithFlags(&events_[i], cudaEventDisableTiming);
         if (err != cudaSuccess)
         {
+            for (std::size_t j = 0; j < i; ++j)
+            {
+                (void) cudaEventDestroy(events_[j]);
+                events_[j] = nullptr;
+            }
             throw std::runtime_error(
                 "cuda event pool: cudaEventCreateWithFlags(#" +
                 std::to_string(i) + " of the provision " +
@@ -1050,14 +1050,27 @@ CudaExecLane::CudaExecLane(int ordinal, std::size_t limit_chunks,
             " chunks — raise the limit or lower the preallocation");
     }
     std::size_t const ask = initial;
-    if (ask > 0 && grow(ask) < ask) // partial delivery is a fault too
-
+    try
     {
-        throw std::runtime_error(
-            "cuda exec lane (device " + std::to_string(ordinal) +
-            "): the explicit preallocation of " + std::to_string(ask) +
-            " chunks failed (the device backed " +
-            std::to_string(chunks_.size()) + ")");
+        if (ask > 0 && grow(ask) < ask) // partial delivery is a fault
+        {
+            throw std::runtime_error(
+                "cuda exec lane (device " + std::to_string(ordinal) +
+                "): the explicit preallocation of " + std::to_string(ask) +
+                " chunks failed (the device backed " +
+                std::to_string(chunks_.size()) + ")");
+        }
+    }
+    catch (...)
+    {
+        (void) cudaSetDevice(ops_.ordinal());
+        for (Segment const &seg : segments_)
+        {
+            (void) cudaFree(seg.base);
+        }
+        segments_.clear();
+        chunks_.clear();
+        throw;
     }
 }
 

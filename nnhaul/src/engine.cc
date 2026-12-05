@@ -4695,6 +4695,15 @@ void engine_note_batch(RuntimeState &R, Plan const &plan,
 
 RuntimeState::~RuntimeState()
 {
+    if (host_mint_stream != nullptr)
+    {
+        if (!ordinals.empty())
+        {
+            (void) cudaSetDevice(ordinals.at(0));
+        }
+        (void) cudaStreamDestroy(host_mint_stream);
+        host_mint_stream = nullptr;
+    }
     // Stop the per-stream cost pumps before any key storage, executor,
     // or lane is destroyed. Idempotent with the normal shutdown path.
     for (auto &lane : exec_lanes)

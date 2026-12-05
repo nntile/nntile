@@ -148,13 +148,26 @@ HostPool::HostPool(std::size_t limit_blocks, std::size_t initial_blocks)
             " blocks — raise the limit or lower the preallocation");
     }
     std::size_t const ask = initial_blocks;
-    if (ask > 0 && grow(ask) < ask) // partial delivery is a fault too
-
+    try
     {
-        HostPoolStats const stats = this->stats();
-        throw std::runtime_error(
-            std::string("host pool: the explicit preallocation of ") +
-            std::to_string(ask) + " blocks failed (" + stats.str() + ")");
+        if (ask > 0 && grow(ask) < ask) // partial delivery is a fault
+        {
+            HostPoolStats const stats = this->stats();
+            throw std::runtime_error(
+                std::string("host pool: the explicit preallocation of ") +
+                std::to_string(ask) + " blocks failed (" +
+                stats.str() + ")");
+        }
+    }
+    catch (...)
+    {
+        for (Segment &seg : segments_)
+        {
+            (void) cudaFreeHost(seg.base);
+        }
+        segments_.clear();
+        blocks_.clear();
+        throw;
     }
 }
 
