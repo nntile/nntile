@@ -481,9 +481,6 @@ struct Fx
         }
         ex = std::make_unique<PlanExecutor>(inv, execs, &host, chans,
             pools, std::move(addr),
-            std::vector<ChunkContig>{
-                [](ChunkId) { return chunk_class_bytes(); },
-                [](ChunkId) { return chunk_class_bytes(); }},
             &bridge, &pool,
             [this](EventHandle e) {
                 cudaError_t const err =

@@ -145,15 +145,6 @@ namespace nnhaul
 // node's pinned pool address (HostPool::addr); a COPY's endpoints
 // resolve through these, never through a vendor type here.
 using ChunkAddresser = std::function<void *(ChunkId)>;
-// The chunk's CONTIGUOUS EXTENT in bytes from its base — the span of
-// the ONE allocation the chunk lives in (a copy may not cross an
-// allocation boundary on the device: cudaMemcpyAsync rejects ranges
-// spanning two allocations even when they are address-adjacent). The
-// segmented pools report the chunk's remaining span to its SEGMENT's
-// end — the COPY-run merge judges each extension against the RUN HEAD's
-// span, so a run fuses exactly as far as the head's own allocation
-// reaches.
-using ChunkContig = std::function<std::size_t(ChunkId)>;
 
 // ---- the execution-time census error  ----
 
@@ -205,7 +196,6 @@ class PlanExecutor
         std::vector<TransferChannel *> channels,
         std::vector<EventPool *> device_pools,
         std::vector<ChunkAddresser> addr,
-        std::vector<ChunkContig> contig,
         DeferralBridge *bridge,
         EventPool *host_mint_pool,
         std::function<void(EventHandle)> host_mint_record,
@@ -493,26 +483,19 @@ class PlanExecutor
 
     // ---- the COPY-run realization ----
     //
-    // The backend realizes consecutive same-lane COPY ops whose src
-    // AND dst spans are ADDRESS-CONTIGUOUS as ONE driver call (the
-    // chan lane's copy_run): the plan's queue, the issue log, the
-    // per-op stamps and trace events, and every op's byte accounting
-    // stay untouched — only the stream submission merges.
-    // A lane's OPEN run absorbs, in queue order: the member COPYs'
-    // spans (address-checked), the member ops' own cudaStreamWaitEvent
-    // steps (submitted inline — the merged bytes ride behind EVERY
-    // member's waits, a superset of the unmerged gating that adds only
-    // backward edges, never a cycle: waits name strictly earlier ops
-    // under enqueue-before-derive), the tracer's stamps (a
-    // host clock read, zero CUDA API), and the members' mint records
-    // (DEFERRED to the run's close, in issue order, still after the
-    // merged bytes). Everything else that steps the lane — a notify,
-    // a wait resolving a DEFERRED mint of the run, a
-    // non-contiguous successor COPY, the plan's issue end — CLOSES the
-    // run first (its bytes precede whatever orders them). The
-    // mint-capture rule is preserved exactly: a consumer resolving a
-    // member's mint flushes the owner's run BEFORE the wait's call, so
-    // the record's call still strictly precedes (issue_wait's hook).
+    // Profiling is always on, so consecutive same-lane COPY ops are
+    // never fused: each transfer owns its stream position and its
+    // completion event. A COPY still opens one run and is flushed at
+    // the dispatch (the chan lane's copy_run), which keeps the plan's
+    // queue, issue log, stamps, trace events and byte accounting in
+    // issue order. The run also carries the member op's own
+    // cudaStreamWaitEvent steps and the tracer's stamps; the member's
+    // mint record is DEFERRED to the flush, in issue order, still after
+    // the bytes. Everything that steps the lane — a notify, a wait
+    // resolving the DEFERRED mint, or the plan's issue end — closes the
+    // run first. The mint-capture rule is preserved exactly: a consumer
+    // resolving the mint flushes the owner's run BEFORE the wait's call,
+    // so the record's call still strictly precedes (issue_wait's hook).
     void flush_copy_run_(LaneId lane);
     void flush_all_copy_runs_();
 
@@ -529,15 +512,13 @@ class PlanExecutor
     {
         bool open = false;
         OpRef tag = 0; // the leader's ref (the flush step's census tag)
-        void const *src = nullptr; // the run's base span
+        void const *src = nullptr; // the transfer's span
         void *dst = nullptr;
-        // The run's OPENING chunks, both endpoints: the allocation
-        // bound is judged from the run's HEAD, never the member being
-        // appended — contig_ counts the span to the segment's end from
-        // a chunk, and only the head's count covers the whole run.
+        // The transfer's chunks at both endpoints (diagnosis: the next
+        // COPY's placement gap is measured from this span).
         ChunkId src_chunk = 0;
         ChunkId dst_chunk = 0;
-        std::size_t nbytes = 0; // the summed occupied spans
+        std::size_t nbytes = 0; // the occupied span
         std::size_t ops = 0;    // planned COPY ops realized by the run
         std::vector<std::pair<OpRef, EventHandle>> mints; // deferred
                                                           // records, in
@@ -545,11 +526,9 @@ class PlanExecutor
     };
     std::vector<CopyRun> copy_runs_; // indexed by LaneId
 
-    // diagnosis counters (NNHAUL_COPY_RUNS prints them per plan):
-    // planned COPY ops realized in runs and the driver calls they
-    // saved. Never control flow.
+    // diagnosis counter (NNHAUL_COPY_RUNS prints it per plan): planned
+    // COPY ops realized in runs. Never control flow.
     std::uint64_t copy_run_ops_ = 0;
-    std::uint64_t copy_run_calls_saved_ = 0;
 
     // The per-COPY executor-path diagnosis (NNHAUL_COPY_BREAKDOWN,
     // diagnosis only, never control flow): the wait center split into
@@ -672,20 +651,19 @@ class PlanExecutor
     };
     std::vector<RecEpochRow> rec_epoch_rows_; // indexed by plan_seq
 
-    // The break census (NNHAUL_COPY_RUNS, diagnosis only): for
+    // The placement census (NNHAUL_COPY_RUNS, diagnosis only): for
     // every COPY, the channel's direction — 0 d2h (device src, host
-    // dst), 1 h2d (host src, device dst), 2 d2d — and, for the ones
-    // that failed to extend the lane's OPEN run, which endpoint gapped
-    // (src alone / dst alone / both) plus each gapped endpoint's
-    // signed distance in class blocks (a histogram; unaligned
-    // distances — a tail span's end — counted apart). A fresh open
-    // after a closer (run.open == false at the dispatch) counts as a
-    // reopen, not a break: closers are order facts, not address gaps.
-    // Never control flow; counted only when the diagnosis is armed.
+    // dst), 1 h2d (host src, device dst), 2 d2d — and which endpoint
+    // gapped from the preceding COPY span (src alone / dst alone /
+    // both) plus each gapped endpoint's signed distance in class
+    // blocks (a histogram; unaligned distances — a tail span's end —
+    // counted apart). A fresh open after a closer (run.open == false
+    // at the dispatch) counts as a reopen, not a break: closers are
+    // order facts, not address gaps. Never control flow; counted only
+    // when the diagnosis is armed.
     struct CopyRunDiag
     {
-        std::uint64_t ops[3] = {0, 0, 0};    // COPY ops by direction
-        std::uint64_t merged[3] = {0, 0, 0}; // joined an open run
+        std::uint64_t ops[3] = {0, 0, 0}; // COPY ops by direction
         std::uint64_t broke_src[3] = {0, 0, 0};
         std::uint64_t broke_dst[3] = {0, 0, 0};
         std::uint64_t broke_both[3] = {0, 0, 0};
@@ -722,15 +700,12 @@ class PlanExecutor
     std::vector<LaneSlot> lanes_; // indexed by LaneId, lane_count()
     LaneId host_exec_lane_ = kNoLane;
     std::vector<ChunkAddresser> addr_; // indexed by NodeId
-    std::vector<ChunkContig> contig_;  // per node
 
     // The run-scoped state this executor owns (the ownership decision
     // of the file comment): the one dependency pass with its dependency
     // state, the one registry, the applied table.
     Derivation derivation_;
-    //! Profiling: COPY fusion is disabled so every transfer owns its
-    //! stream position; no per-op barrier is used.
-    bool profile_mode_ = false;
+    //! The TILE_OP profile-key resolver; no per-op barrier is used.
     std::function<std::string const *(TaskId)> profile_key_resolver_;
     std::vector<std::string> profile_lane_names_;
     EventRegistry registry_;

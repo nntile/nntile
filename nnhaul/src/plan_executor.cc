@@ -118,7 +118,6 @@ PlanExecutor::PlanExecutor(NodeInventory const &inv,
     std::vector<TransferChannel *> channels,
     std::vector<EventPool *> device_pools,
     std::vector<ChunkAddresser> addr,
-    std::vector<ChunkContig> contig,
     DeferralBridge *bridge,
     EventPool *host_mint_pool,
     std::function<void(EventHandle)> host_mint_record,
@@ -130,9 +129,7 @@ PlanExecutor::PlanExecutor(NodeInventory const &inv,
     tracer_(tracer),
     tiles_(&tiles),
     addr_(std::move(addr)),
-    contig_(std::move(contig)),
     derivation_(inv),
-    profile_mode_(profile_enabled()),
     registry_()
 {
     // The gate-diagnosis flag (NNHAUL_GATE_TRACE): the gate histogram.
@@ -225,13 +222,6 @@ PlanExecutor::PlanExecutor(NodeInventory const &inv,
             "order)");
     }
 
-    if (contig_.size() != n)
-    {
-        throw std::runtime_error("plan executor: contig has " +
-            std::to_string(contig_.size()) +
-            " entries, the inventory has " + std::to_string(n) +
-            " nodes — one contiguous-extent surface per node");
-    }
     if (addr_.size() != n)
     {
         throw std::runtime_error("plan executor: addr has " +
@@ -767,12 +757,11 @@ void PlanExecutor::submit_(LaneId lane, OpRef tag, std::function<void()> fn,
 {
     // Every lane step that orders the stream closes an open COPY
     // run of THIS lane first: the run's bytes must precede whatever
-    // orders or observes them. The absorbable steps — the member ops'
-    // own stream waits (the merged bytes ride behind every member's
-    // waits) and the tracer's stamps (a host clock read, zero CUDA
-    // API) — pass closes_copy_run=false; everything else keeps the
-    // default. The flush itself goes through the bridge directly, so
-    // this hook never recurses.
+    // orders or observes them. The COPY's own stream waits and the
+    // tracer's stamps (a host clock read, zero CUDA API) pass
+    // closes_copy_run=false; everything else keeps the default. The
+    // flush itself goes through the bridge directly, so this hook never
+    // recurses.
     if (closes_copy_run)
     {
         flush_copy_run_(lane);
@@ -798,15 +787,13 @@ void PlanExecutor::flush_copy_run_(LaneId lane)
         return;
     }
     run.open = false;
-    // ONE driver call for the whole run, then the members' deferred
-    // mint records in issue order — both through the bridge, so a
-    // trailing lane keeps the single issue order exactly as the
-    // unmerged submits would have ridden it. The mint-capture rule
-    // holds a fortiori: the records' calls trail the merged bytes on
-    // the same stream, and every consumer of a member's mint was
-    // issued behind the run in queue order (waits name strictly
-    // earlier ops) — issue_wait's flush hook guarantees the record's
-    // call precedes any resolving wait's call anyway.
+    // The transfer's ONE driver call, then its deferred mint record —
+    // both through the bridge, so a trailing lane keeps the single
+    // issue order. The mint-capture rule holds: the record's call
+    // trails the bytes on the same stream, and every consumer of the
+    // mint was issued behind the run in queue order (waits name
+    // strictly earlier ops) — issue_wait's flush hook guarantees the
+    // record's call precedes any resolving wait's call anyway.
     TransferChannel *const chan = lanes_[lane].chan;
     void const *const src = run.src;
     void *const dst = run.dst;
@@ -819,7 +806,7 @@ void PlanExecutor::flush_copy_run_(LaneId lane)
         });
     if (copy_diag_on_)
     {
-        // The direct path (lane not trailing) ran the merged
+        // The direct path (lane not trailing) ran the
         // cudaMemcpyAsync inline; a trailing lane deferred it — the
         // number below is the SUBMIT cost either way, the engine-
         // thread driver call in the common case.
@@ -830,11 +817,10 @@ void PlanExecutor::flush_copy_run_(LaneId lane)
     double const t_mrec0 = copy_diag_on_ ? now_us_local() : 0;
     for (std::pair<OpRef, EventHandle> const &m : run.mints)
     {
-        // the deferred member's epoch stamp, AT THE FLUSH's
-        // submit call — the record's true stream position (the run
-        // closes before any later record-bearing step on this lane,
-        // so members land in issue order here, exactly where the
-        // unmerged record stood relative to other records).
+        // the deferred mint's epoch stamp, AT THE FLUSH's submit
+        // call — the record's true stream position (the run closes
+        // before any later record-bearing step on this lane, so the
+        // record lands in issue order).
         stamp_rec_(m.first, lane);
         bridge_->submit(lane, m.first,
             [this, lane, handle = m.second, ref = m.first] {
@@ -847,7 +833,6 @@ void PlanExecutor::flush_copy_run_(LaneId lane)
         copy_diag_.mrec_n += run.mints.size();
     }
     copy_run_ops_ += run.ops;
-    copy_run_calls_saved_ += run.ops - 1u;
     run.mints.clear();
     run.ops = 0;
     run.nbytes = 0;
@@ -1222,7 +1207,7 @@ void PlanExecutor::issue_wait(
             }
         }
     }
-    if (profile_mode_ && consumer != host_exec_lane_)
+    if (consumer != host_exec_lane_)
     {
         // The wait itself is not a cost, but its end is the boundary the
         // following task's duration starts from.
@@ -1263,22 +1248,15 @@ void PlanExecutor::issue_work(
         void *dst = addr_[op.u.copy.dst.node](op.u.copy.dst.chunk);
         std::size_t const nbytes =
             tile_chunk_span(tiles_->nbytes(op.u.copy.tile), op.u.copy.index);
-        // The COPY-run realization: this op's
-        // span JOINS the lane's open run when BOTH endpoints extend it
-        // address-exactly (src == run.src + run.nbytes AND dst ==
-        // run.dst + run.nbytes — a tail span is never followed by a
-        // contiguous address, so interior members are whole-class by
-        // arithmetic, never assumption); otherwise the open run
-        // flushes and this op opens the next. NOTHING submits here:
-        // the run flushes at the lane's next stream-ordering step, at
-        // a wait resolving one of its deferred mints, or at the
-        // plan's issue end — the merged bytes then ride behind every
-        // member's own waits (absorbed inline above) in the same
-        // stream order the per-op submits would have produced.
-        // On a failed extension of an OPEN run the break census
+        // Each COPY owns one run and is flushed at its dispatch below;
+        // no two COPYs are fused, so every transfer keeps its own
+        // stream position and completion event. Nothing submits here:
+        // the run's bytes and deferred mint record go through the
+        // flush (at the dispatch, a wait resolving the mint, or the
+        // plan's issue end), preserving issue order. The placement
+        // census compares this span with the lane's previous COPY and
         // records which endpoint gapped and by how many class blocks
-        // (diagnosis only, NNHAUL_COPY_RUNS) — the placement lever's
-        // measurement, never control flow.
+        // (diagnosis only, NNHAUL_COPY_RUNS) — never control flow.
         CopyRun &run = copy_runs_[lane];
         unsigned const diag_dir =
             inv_->is_host(op.u.copy.dst.node)
@@ -1288,34 +1266,6 @@ void PlanExecutor::issue_work(
         {
             ++copy_run_diag_.ops[diag_dir];
         }
-        // The extension must ALSO stay inside BOTH
-        // endpoints' allocations, judged from the RUN'S HEAD: a
-        // driver copy may not span two allocations even when they are
-        // address-adjacent (invalid argument). contig_
-        // reports the one allocation's remaining span from a chunk's
-        // base — only the head's span covers the whole extended run
-        // (the current member's span would both miss a head in the
-        // previous segment and under-count a mid-segment run).
-        bool const in_alloc =
-            !run.open ||
-            (run.nbytes + nbytes <=
-                 contig_[op.u.copy.src.node](run.src_chunk) &&
-                run.nbytes + nbytes <=
-                    contig_[op.u.copy.dst.node](run.dst_chunk));
-        if (!profile_mode_ && run.open && in_alloc
-            && static_cast<char const *>(run.src) + run.nbytes
-                == static_cast<char const *>(src)
-            && static_cast<char *>(run.dst) + run.nbytes
-                == static_cast<char *>(dst))
-        {
-            run.nbytes += nbytes;
-            run.ops += 1;
-            if (copy_run_diag_on_)
-            {
-                ++copy_run_diag_.merged[diag_dir];
-            }
-        }
-        else
         {
             if (copy_run_diag_on_ && run.open)
             {
@@ -1438,20 +1388,15 @@ void PlanExecutor::issue_work(
     }
 }
 
-// ---- COPY fusion: why the memcpy batch exists and the kernel arm does not
+// ---- COPY realization: one driver call per planned COPY
 //
-// Same-lane COPY runs may realize as one descriptor launch. Three arms
-// were evaluated: a one-launch chunked copy kernel over a per-channel
-// device pointer ring, an N-call memcpy
-// batch, and the unfused path. On a saturated card the device copy kernel
-// steals compute SMs and regresses visibly on a saturated card; the
-// memcpy batch stays within noise of unfused and cuts driver-lock
-// contention. Consecutive same-lane COPY ops whose spans are
-// address-contiguous at BOTH endpoints merge into ONE cudaMemcpyAsync:
-// plan content, op order, the issue log, per-op stamps, trace events and
-// every byte accounting are untouched; waits absorb, mints defer, and the
-// run flushes at the lane's next ordering step (plan_executor.hh carries
-// the soundness argument). No device copy kernel exists in this tree.
+// Profiling is always on, and a fused run would hide the individual
+// completion boundaries, so same-lane COPY ops are never merged: each
+// one submits its own cudaMemcpyAsync, with its own stream position and
+// completion event. The run object is only the per-COPY issuance unit
+// (bytes and the deferred mint record); plan content, op order, the
+// issue log, per-op stamps, trace events and every byte accounting are
+// unchanged. No device copy kernel exists in this tree.
 
 // ---- the pass, act one: ISSUE (execute(plan P) through the
 //      issue loop — everything but the queue close) ----
@@ -1950,7 +1895,7 @@ std::size_t PlanExecutor::issue(Plan const &plan)
             }
 
             // The dispatch.
-            if (profile_mode_ && lane != host_exec_lane_ &&
+            if (lane != host_exec_lane_ &&
                 plan_first_op[static_cast<std::size_t>(lane)] != 0)
             {
                 // A plan-start boundary: the next task's delta begins at
@@ -1961,24 +1906,21 @@ std::size_t PlanExecutor::issue(Plan const &plan)
                 plan_first_op[static_cast<std::size_t>(lane)] = 0;
             }
             std::string const *task_profile_key = nullptr;
-            if (profile_mode_ && op.kind == PlanOpKind::TileOp &&
+            if (op.kind == PlanOpKind::TileOp &&
                 profile_key_resolver_)
             {
                 task_profile_key =
                     profile_key_resolver_(op.u.tile_op.task);
             }
             issue_work(plan, p, op, task_profile_key);
-            if (profile_mode_)
+            // No COPY-run fusion: each COPY has its own stream
+            // position and its own event.
+            if (op.kind == PlanOpKind::Copy)
             {
-                // Profiling: no COPY-run fusion, so each COPY has its
-                // own stream position and its own event.
-                if (op.kind == PlanOpKind::Copy)
-                {
-                    flush_copy_run_(lane);
-                }
+                flush_copy_run_(lane);
             }
 
-            if (profile_mode_ && lane != host_exec_lane_)
+            if (lane != host_exec_lane_)
             {
                 if (op.kind == PlanOpKind::TileOp)
                 {
@@ -2199,12 +2141,11 @@ std::size_t PlanExecutor::issue(Plan const &plan)
     if (copy_run_diag_on_ && copy_run_ops_ != 0)
     {
         std::fprintf(stderr,
-            "[nnhaul-copy-runs] seq=%llu run_ops=%llu calls_saved=%llu\n",
+            "[nnhaul-copy-runs] seq=%llu run_ops=%llu\n",
             static_cast<unsigned long long>(plan.plan_seq),
-            static_cast<unsigned long long>(copy_run_ops_),
-            static_cast<unsigned long long>(copy_run_calls_saved_));
-        // The break census line: per direction (d2h/h2d/d2d),
-        // ops/merged/src-broke/dst-broke/both-broke/reopened, then the
+            static_cast<unsigned long long>(copy_run_ops_));
+        // The placement census line: per direction (d2h/h2d/d2d),
+        // ops/src-broke/dst-broke/both-broke/reopened, then the
         // gapped endpoints' signed class-block distances (top four by
         // count; "u" = unaligned tail ends, expected). Names the side
         // a placement fix must make contiguous.
@@ -2218,12 +2159,10 @@ std::size_t PlanExecutor::issue(Plan const &plan)
                 continue;
             }
             std::fprintf(stderr,
-                " %s ops=%llu mg=%llu s=%llu d=%llu b=%llu sa=%llu "
+                " %s ops=%llu s=%llu d=%llu b=%llu sa=%llu "
                 "da=%llu re=%llu",
                 kDirName[d],
                 static_cast<unsigned long long>(copy_run_diag_.ops[d]),
-                static_cast<unsigned long long>(
-                    copy_run_diag_.merged[d]),
                 static_cast<unsigned long long>(
                     copy_run_diag_.broke_src[d]),
                 static_cast<unsigned long long>(
@@ -2272,7 +2211,6 @@ std::size_t PlanExecutor::issue(Plan const &plan)
             copy_run_diag_.dst_unaligned);
         std::fprintf(stderr, "\n");
         copy_run_ops_ = 0;
-        copy_run_calls_saved_ = 0;
         copy_run_diag_ = CopyRunDiag{};
     }
 

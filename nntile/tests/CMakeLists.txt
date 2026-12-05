@@ -96,7 +96,7 @@ function(add_test_set)
         message(STATUS "Adding 1 test ${_args_TARGET_NAME}")
         add_test(NAME ${_args_TARGET_NAME} COMMAND ${exec_cmd})
         set_tests_properties(${_args_TARGET_NAME} PROPERTIES ENVIRONMENT
-            "NNHAUL_PROFILE_PATH=0;NNHAUL_SIMULATE=0")
+            "NNHAUL_PROFILE_PATH=${CMAKE_CURRENT_BINARY_DIR}/${_args_TARGET_NAME}.profile;NNHAUL_SIMULATE=0")
         # Add labels to test if they are actually provided
         if(DEFINED _args_LABELS)
             set_tests_properties(${_args_TARGET_NAME} PROPERTIES LABELS
@@ -111,7 +111,7 @@ function(add_test_set)
         add_test(NAME ${_args_TARGET_NAME} COMMAND ${exec_cmd}
             ${_args_ARGS})
         set_tests_properties(${_args_TARGET_NAME} PROPERTIES ENVIRONMENT
-            "NNHAUL_PROFILE_PATH=0;NNHAUL_SIMULATE=0")
+            "NNHAUL_PROFILE_PATH=${CMAKE_CURRENT_BINARY_DIR}/${_args_TARGET_NAME}.profile;NNHAUL_SIMULATE=0")
         # Add labels to test if they are actually provided
         if(DEFINED _args_LABELS)
             set_tests_properties(${_args_TARGET_NAME} PROPERTIES LABELS
@@ -129,7 +129,7 @@ function(add_test_set)
             add_test(NAME ${_args_TARGET_NAME}_${i} COMMAND ${exec_cmd}
                 ${current_ARGS})
             set_tests_properties(${_args_TARGET_NAME}_${i} PROPERTIES
-                ENVIRONMENT "NNHAUL_PROFILE_PATH=0;NNHAUL_SIMULATE=0")
+                ENVIRONMENT "NNHAUL_PROFILE_PATH=${CMAKE_CURRENT_BINARY_DIR}/${_args_TARGET_NAME}_${i}.profile;NNHAUL_SIMULATE=0")
             # Add labels to test if they are actually provided
             if(DEFINED _args_LABELS)
                 set_tests_properties(${_args_TARGET_NAME}_${i} PROPERTIES

@@ -33,6 +33,16 @@ void noop_body(void **, void *) noexcept
 {
 }
 
+// Profiling is always on; every test that does not name its own profile
+// still must stay away from $HOME/.nnhaul.
+char const *const kTestProfilePath =
+    "/tmp/nnhaul-test-simulate-scratch.profile";
+
+void reset_profile_path()
+{
+    setenv("NNHAUL_PROFILE_PATH", kTestProfilePath, 1);
+}
+
 
 void test_missing_model_is_zero_mean_infinite_rmse()
 {
@@ -601,7 +611,7 @@ void test_profile_only_drives_simulation()
         CHECK(nnhaul::simulation_result().run_makespan == 4);
     }
     nnhaul::shutdown();
-    setenv("NNHAUL_PROFILE_PATH", "0", 1);
+    reset_profile_path();
     std::remove(path);
 }
 
@@ -626,7 +636,7 @@ void test_profile_collects_execution()
         nnhaul::wait();
     }
     nnhaul::shutdown();
-    setenv("NNHAUL_PROFILE_PATH", "0", 1);
+    reset_profile_path();
     std::remove(path);
     bool found = false;
     bool timed = false;
@@ -671,7 +681,7 @@ void test_profile_collects_device_pump()
         nnhaul::wait();
     }
     nnhaul::shutdown();
-    setenv("NNHAUL_PROFILE_PATH", "0", 1);
+    reset_profile_path();
     std::remove(path);
     bool found = false;
     for (std::string const &key : nnhaul::profile_task_keys())
@@ -687,30 +697,6 @@ void test_profile_collects_device_pump()
     CHECK(found);
 }
 
-void test_profile_disabled_records_nothing()
-{
-    int devices = 0;
-    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0)
-    {
-        return;
-    }
-    auto &prof = nnhaul::Profile::global();
-    prof.clear();
-    prof.mark_env_loaded();
-    setenv("NNHAUL_PROFILE_PATH", "0", 1);
-    nnhaul::init(0, 1, 0, 0);
-    {
-        nnhaul::Handle h(1024);
-        nnhaul::Codelet w("off-collect", &noop_body, nullptr, nullptr);
-        nnhaul::insert(w, {{&h, nnhaul::Access::Write}}, nullptr, 0);
-        nnhaul::signal_graph_end();
-        nnhaul::wait();
-    }
-    nnhaul::shutdown();
-    CHECK(prof.task_count() == 0);
-    CHECK(prof.channel_count() == 0);
-}
-
 void test_profile_default_path()
 {
     char const *old_home = std::getenv("HOME");
@@ -722,13 +708,13 @@ void test_profile_default_path()
 
     unsetenv("NNHAUL_PROFILE_PATH");
     setenv("HOME", "/tmp/nnhaul-home", 1);
-    CHECK(nnhaul::profile_enabled());
     CHECK(nnhaul::profile_path() == "/tmp/nnhaul-home/.nnhaul");
     setenv("NNHAUL_PROFILE_PATH", "/tmp/custom.prof", 1);
-    CHECK(nnhaul::profile_enabled());
     CHECK(nnhaul::profile_path() == "/tmp/custom.prof");
+    // "0" is an ordinary file name; it does not disable collection.
     setenv("NNHAUL_PROFILE_PATH", "0", 1);
-    CHECK(!nnhaul::profile_enabled());
+    CHECK(nnhaul::profile_path() == "0");
+    reset_profile_path();
 
     if (had_home)
     {
@@ -1099,7 +1085,7 @@ void test_env_profile_malformed_and_untouched_save()
         threw = true;
     }
     CHECK(threw);
-    setenv("NNHAUL_PROFILE_PATH", "0", 1);
+    reset_profile_path();
     std::remove(bad);
 
     // A missing env path is an empty profile, and an untouched simulate
@@ -1113,7 +1099,7 @@ void test_env_profile_malformed_and_untouched_save()
     nnhaul::init_simulated(1, {}, 0, 0);
     CHECK(prof.task_count() == 0); // missing path starts empty
     nnhaul::shutdown();
-    setenv("NNHAUL_PROFILE_PATH", "0", 1);
+    reset_profile_path();
     CHECK(!std::ifstream(missing).good());
 
     // An edit during simulation is saved at shutdown.
@@ -1128,7 +1114,7 @@ void test_env_profile_malformed_and_untouched_save()
     nnhaul::init_simulated(1, {}, 0, 0);
     nnhaul::set_profile_task("task=9@node=0", 11);
     nnhaul::shutdown();
-    setenv("NNHAUL_PROFILE_PATH", "0", 1);
+    reset_profile_path();
     CHECK(nnhaul::Profile::global().task("task=9@node=0").has_value());
     {
         std::ifstream in(path);
@@ -1150,7 +1136,7 @@ void test_env_profile_malformed_and_untouched_save()
     setenv("NNHAUL_PROFILE_PATH", pre, 1);
     nnhaul::init_simulated(1, {}, 0, 0);
     nnhaul::shutdown();
-    setenv("NNHAUL_PROFILE_PATH", "0", 1);
+    reset_profile_path();
     {
         std::ifstream in(pre);
         std::string text((std::istreambuf_iterator<char>(in)),
@@ -1185,15 +1171,15 @@ void test_plan_simulator_exact_key_wins()
 
 int main()
 {
-    // Tests opt into profiling explicitly; never read/write $HOME/.nnhaul.
-    setenv("NNHAUL_PROFILE_PATH", "0", 1);
+    // Tests use a scratch profile, never the developer's $HOME/.nnhaul.
+    std::remove(kTestProfilePath);
+    reset_profile_path();
     test_whole_run_host_tasks();
     test_env_init_simulation();
     test_profile_roundtrip_and_precedence();
     test_profile_only_drives_simulation();
     test_profile_collects_execution();
     test_profile_collects_device_pump();
-    test_profile_disabled_records_nothing();
     test_profile_editing_and_strict_load();
     test_profile_default_path();
     test_env_profile_malformed_and_untouched_save();
@@ -1216,5 +1202,6 @@ int main()
     test_readwrite_refreshes();
     test_pending_acquire_flushes();
     test_shutdown_with_live_handles();
+    std::remove(kTestProfilePath);
     return g_checks_failed != 0 ? 1 : 0;
 }

@@ -1902,15 +1902,10 @@ void engine_init(int ncpu, int ncuda, std::size_t cpu_cap_bytes,
     {
         R.tracer->arm(*path);
     }
+    R.profile_path = profile_path();
+    if (!R.profile_path.empty())
     {
-        if (profile_enabled())
-        {
-            R.profile_path = profile_path();
-            if (!R.profile_path.empty())
-            {
-                reload_profile_from_env();
-            }
-        }
+        reload_profile_from_env();
     }
     {
         std::vector<ExecLane *> execs;
@@ -1933,24 +1928,14 @@ void engine_init(int ncpu, int ncuda, std::size_t cpu_cap_bytes,
             pools.push_back(p.get());
         }
         std::vector<ChunkAddresser> addr;
-        std::vector<ChunkContig> contig;
         addr.reserve(R.inv->node_count());
         for (std::size_t d = 0; d < R.exec_lanes.size(); ++d)
         {
             CudaExecLane *lane = R.exec_lanes[d].get();
             addr.push_back([lane](ChunkId c) { return lane->addr(c); });
-            // The chunk's SEGMENT extent: a merged copy
-            // may span the segment's VA-contiguous chunks, never
-            // past its allocation.
-            contig.push_back([lane](ChunkId c) {
-                return lane->contig_bytes(c);
-            });
         }
         HostPool *pool = R.host_pool.get();
         addr.push_back([pool](ChunkId c) { return pool->addr(c); });
-        contig.push_back([pool](ChunkId c) {
-            return pool->contig_bytes(c);
-        });
         // The twins' seam: a dedicated EMPTY stream
         // on device 0 — the host worker's record twin is a
         // cudaEventRecord on it AT the mint's FIFO position, so the
@@ -1979,7 +1964,7 @@ void engine_init(int ncpu, int ncuda, std::size_t cpu_cap_bytes,
         }
         R.executor = std::make_unique<PlanExecutor>(*R.inv,
             std::move(execs), R.host_lane.get(), std::move(chans),
-            std::move(pools), std::move(addr), std::move(contig),
+            std::move(pools), std::move(addr),
             R.bridge.get(),
             R.event_pools.at(0).get(),
             [&R](EventHandle e) {

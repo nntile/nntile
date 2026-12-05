@@ -337,11 +337,11 @@ init or at first use (never a silent substitution).
 - `NNHAUL_SIMULATE` — `1` starts the whole runtime in simulate-only
   mode. `NNHAUL_SIM_PEERS` (`all` / `none` / `a>b,c>d`) selects the virtual
   peer matrix for that path (see `docs/simulation.md`).
-- `NNHAUL_PROFILE_PATH` — profiling is on by default and persists to
-  `$HOME/.nnhaul`; a path overrides that file, `0` disables collection.
-  The file is loaded at init and saved at shutdown (a simulate-only run
-  saves only if the user edited it). The profile is the simulator's only
-  cost source; an unmodeled op has mean 0 and infinite rmse.
+- `NNHAUL_PROFILE_PATH` — profiling is always on and persists to
+  `$HOME/.nnhaul`; a path selects another file. The file is loaded at init
+  and saved at shutdown (a simulate-only run saves only if the user edited
+  it). The profile is the simulator's only cost source; an unmodeled op has
+  mean 0 and infinite rmse.
 - `NNHAUL_WORKSPACE_MB` — the per-device GEMM gather/scatter
   workspace (default 1024), allocated at init outside the chunk
   pools.

@@ -7,18 +7,25 @@
 
 from __future__ import annotations
 
+import atexit
+import itertools
 import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 # TensorGraph lowering is opt-in in the product; the test session always runs
 # with the local compiler so a bare ``pytest`` exercises the real graph path.
 os.environ.setdefault("NNTILE_ENABLE_LOCAL_COMPILER", "1")
 
-# Profiling is on by default and persists to $HOME/.nnhaul. The test
-# session must not load or overwrite a developer's profile; individual
-# tests opt in with an explicit temporary path.
-os.environ["NNHAUL_PROFILE_PATH"] = "0"
+# Profiling is always on and persists. The test session gets its own
+# temporary profile so it never loads or overwrites a developer's
+# $HOME/.nnhaul; individual tests may still opt into another path.
+_PROFILE_DIR = Path(tempfile.mkdtemp(prefix="nnhaul-profile-test-"))
+atexit.register(shutil.rmtree, _PROFILE_DIR, True)
+_PROFILE_SERIAL = itertools.count()
+os.environ["NNHAUL_PROFILE_PATH"] = str(_PROFILE_DIR / "session.profile")
 # An inherited whole-program simulation switch must not change the
 # session's real-context tests.
 os.environ.pop("NNHAUL_SIMULATE", None)
@@ -85,9 +92,11 @@ def subprocess_environ(**extra: str) -> dict[str, str]:
     env.pop("NNHAUL_LIMIT_CUDA_MEM", None)
     env.pop("NNHAUL_LIMIT_CPU_MEM", None)
     env.pop("NNHAUL_CHUNK_SIZE_MB", None)
-    # Children opt into profiling explicitly; otherwise keep tests from
-    # reading/writing the user's $HOME/.nnhaul.
-    env["NNHAUL_PROFILE_PATH"] = "0"
+    # Each child gets its own file so it never reads or writes the
+    # session's profile or the user's $HOME/.nnhaul.
+    env["NNHAUL_PROFILE_PATH"] = str(
+        _PROFILE_DIR / f"subprocess-{next(_PROFILE_SERIAL)}.profile"
+    )
     # A simulation switch inherited from the invoking shell must not turn
     # every child into a simulate-only run.
     env.pop("NNHAUL_SIMULATE", None)

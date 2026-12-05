@@ -92,7 +92,8 @@ def check_workload(workload, stem, root):
     with tempfile.TemporaryDirectory() as tmp_name:
         tmp = Path(tmp_name)
         env = dict(os.environ, NNHAUL_TEST_KEEP_TRACE="1",
-                   NNHAUL_PROFILE_PATH="0", NNHAUL_SIMULATE="0")
+                   NNHAUL_PROFILE_PATH=str(tmp / "profile.txt"),
+                   NNHAUL_SIMULATE="0")
         proc = run([workload], cwd=tmp, env=env)
         if proc.returncode != 0:
             fail(f"{workload.name} exited {proc.returncode};"

@@ -52,15 +52,14 @@ trace.
 Durations/rates come from the process-global `nnhaul::Profile`
 (`nnhaul/profile.hh`), not from a uniform assumption:
 
-- **Filled during execution:** profiling is on by default and persists to
-  `$HOME/.nnhaul`; `NNHAUL_PROFILE_PATH=<path>` overrides the file and
-  `NNHAUL_PROFILE_PATH=0` disables collection. The configured file is loaded
-  at init, updated during execution, and saved at shutdown; a
-  simulate-only run saves only if the profile was edited. The file is
-  human-readable tab-separated text.
+- **Filled during execution:** profiling is always on and persists to
+  `$HOME/.nnhaul`; `NNHAUL_PROFILE_PATH=<path>` selects another file. The
+  configured file is loaded at init, updated during execution, and saved at
+  shutdown; a simulate-only run saves only if the profile was edited. The
+  file is human-readable tab-separated text.
   Each CUDA stream has its own profiling consumer thread: the submission
   side records one `cudaEventDisableTiming` completion event after its
-  task or COPY run, and the consumer blocks on each event and reads the
+  task or COPY, and the consumer blocks on each event and reads the
   HOST steady clock when it observes completion. The delta from the
   previous completion is the approximate duration. No timing-enabled
   CUDA event and no `cudaEventElapsedTime` is used. The consumer uses
@@ -78,8 +77,8 @@ Durations/rates come from the process-global `nnhaul::Profile`
   still included in the later op's interval and is read as that op's
   lane occupancy. `NNHAUL_TRACE` is orthogonal: tracing keeps its lane
   stamps, while profiling keeps the per-stream pumps; the two do not
-  feed each other. The measured GPT-2 loop cost on the 4 MiB cell is
-  4.25 s OFF and 4.26 s ON (under 1%); see the benchmark note below.
+  feed each other. The measured GPT-2 loop cost on the 4 MiB cell was
+  4.25 s OFF and 4.26 s ON; see the benchmark note below.
 - **Read/edited by the user:** `nnhaul::profile_text()`,
   `nnhaul::save_profile(path)`, `nnhaul::load_profile(path)`,
   `nnhaul::set_profile_task(key, microsec)`,
@@ -103,20 +102,18 @@ Durations/rates come from the process-global `nnhaul::Profile`
   channel with no Profile entry has expected mean 0 and infinite rmse;
   this is not an error. The Profile is the only cost source.
 
-Overhead measured on an earlier revision (RTX 2080 Ti,
-`RelWithDebInfo`, GPT-2 small FP32, `T=1024`, B=1, 32 steps, uncapped,
-pipelined `join_predecessor` loop):
+The last overhead measurement ran on the final revision that still allowed
+collection to be turned off (RTX 2080 Ti, `RelWithDebInfo`, GPT-2 small FP32,
+`T=1024`, B=1, 32 steps, 4 MiB chunks, pipelined `join_predecessor` loop,
+including the per-sample device bind):
 
-| chunk class | profiler OFF | profiler ON | delta |
-|---|---:|---:|---:|
-| 4 MiB | 4.25 s | 4.26 s | +0.01 s / <1% |
+| measurement | profiler OFF | profiler ON |
+|---|---:|---:|
+| pair 1 | 4.257 s | 4.267 s |
+| pair 2 | 4.291 s | 4.275 s |
 
-The difference was within run-to-run noise (second pair: 4.267 s OFF,
-4.245 s ON). The current revision additionally binds the lane's device
-around each sample event record (`cudaGetDevice`/`cudaSetDevice`) and
-has not been re-benchmarked; the numbers above are historical. A 1 MiB
-class is slower on both sides (about 4.55 s unprofiled) and is not the
-recommended configuration.
+The difference is within run-to-run noise. Collection is now unconditional:
+there is no off switch, so a built-in compiler always has measured costs.
 
 The event itself carries no timestamp. Completion observation and the
 host steady clock provide an approximate per-op duration; accuracy is

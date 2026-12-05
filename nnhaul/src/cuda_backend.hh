@@ -296,7 +296,7 @@ class CudaLaneOps
     std::vector<EventHandle> stamp_free_;
     // Per-stream host-clock profiling consumer; samples are approximate
     // (completion observation cadence), never device timestamps.
-    bool pump_enabled_ = false;
+
     // The provision is read/written by the engine thread (acquire/release,
     // pair reads) and by the bridge waiter thread (stamp records). Growth
     // must not reallocate under a waiter's in-flight record.

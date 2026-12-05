@@ -675,9 +675,8 @@ CudaLaneOps::CudaLaneOps(int ordinal, CudaEventPool &events)
     : ordinal_(ordinal), events_(&events)
 {
     // The per-stream pump owns profiling; the trace keeps host-clock
-    // stamps. A pump setup failure disables profiling instead of
-    // failing init.
-    pump_enabled_ = profile_enabled();
+    // stamps. Profiling is always on, so a pump setup failure is an
+    // error, never a silent downgrade.
     // The engine's init made the contexts current;
     // this binding is idempotent and keeps the lane self-contained.
     cudaError_t err = cudaSetDevice(ordinal_);
@@ -702,7 +701,7 @@ CudaLaneOps::CudaLaneOps(int ordinal, CudaEventPool &events)
 
 void CudaLaneOps::ensure_profile_pump_()
 {
-    if (!pump_enabled_ || profile_pump_ != nullptr)
+    if (profile_pump_ != nullptr)
     {
         return;
     }
@@ -713,10 +712,9 @@ void CudaLaneOps::ensure_profile_pump_()
     }
     catch (std::exception const &e)
     {
-        std::fprintf(stderr,
-            "[nnhaul] cuda backend (device %d): profiling disabled: "
-            "%s\n", ordinal_, e.what());
-        pump_enabled_ = false;
+        throw std::runtime_error(
+            "cuda backend: profiling pump on device " +
+            std::to_string(ordinal_) + " failed: " + e.what());
     }
 }
 

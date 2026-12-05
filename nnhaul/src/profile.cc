@@ -595,7 +595,7 @@ char const *profile_env_value()
 char const *explicit_env_profile_path()
 {
     char const *path = profile_env_value();
-    if (path == nullptr || *path == '\0' || std::string(path) == "0")
+    if (path == nullptr || *path == '\0')
     {
         return nullptr;
     }
@@ -632,12 +632,6 @@ bool env_profile_apply(std::string const &path, bool warn_missing)
 }
 } // namespace
 
-bool profile_enabled()
-{
-    char const *path = profile_env_value();
-    return path == nullptr || *path == '\0' || std::string(path) != "0";
-}
-
 bool profile_path_is_explicit()
 {
     return explicit_env_profile_path() != nullptr;
@@ -660,7 +654,7 @@ std::string profile_path()
 void load_profile_from_env_once()
 {
     std::lock_guard<std::mutex> lock(g_env_mutex);
-    if (g_env_once_done || !profile_enabled())
+    if (g_env_once_done)
     {
         return;
     }
@@ -676,10 +670,6 @@ void load_profile_from_env_once()
 void reload_profile_from_env()
 {
     std::lock_guard<std::mutex> lock(g_env_mutex);
-    if (!profile_enabled())
-    {
-        return;
-    }
     std::string const path = profile_path();
     if (path.empty())
     {

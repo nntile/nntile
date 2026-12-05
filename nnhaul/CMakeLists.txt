@@ -274,10 +274,10 @@ if(NNHAUL_BUILD_TESTS)
         add_test(NAME ${_nnhaul_test_target} COMMAND ${_nnhaul_test_target})
         set_tests_properties(${_nnhaul_test_target} PROPERTIES
             TIMEOUT 60
-            # Profiling is on by default and persists to $HOME/.nnhaul;
-            # tests must never load or overwrite a developer's profile,
+            # Profiling is always on and persists; tests get their own
+            # file so they never load or overwrite a developer's profile,
             # and an inherited simulation switch must not change them.
-            ENVIRONMENT "NNHAUL_PROFILE_PATH=0;NNHAUL_SIMULATE=0;NNHAUL_SIM_PEERS=all")
+            ENVIRONMENT "NNHAUL_PROFILE_PATH=${CMAKE_CURRENT_BINARY_DIR}/${_nnhaul_test_target}.profile;NNHAUL_SIMULATE=0;NNHAUL_SIM_PEERS=all")
     endfunction()
 
     # The unit suites over the engine's own types.
@@ -353,7 +353,7 @@ if(NNHAUL_BUILD_TESTS)
             COMMAND $<TARGET_FILE:nnhaul_engine_smoke>)
         set_tests_properties(nnhaul_engine_external_planner PROPERTIES
             TIMEOUT 60
-            ENVIRONMENT "NNHAUL_PLANNER=$<TARGET_FILE:nnhaul_example_greedy_planner>;NNHAUL_PROFILE_PATH=0;NNHAUL_SIMULATE=0")
+            ENVIRONMENT "NNHAUL_PLANNER=$<TARGET_FILE:nnhaul_example_greedy_planner>;NNHAUL_PROFILE_PATH=${CMAKE_CURRENT_BINARY_DIR}/nnhaul_engine_external_planner.profile;NNHAUL_SIMULATE=0")
     endif()
     nnhaul_test(pipeline_depth2 tests/test_pipeline_depth2.cc)
     nnhaul_test(cross_batch_survival tests/test_cross_batch_survival.cc)
@@ -377,7 +377,7 @@ if(NNHAUL_BUILD_TESTS)
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/trace_analyzer_test.py
         )
         set_tests_properties(trace_analyzer PROPERTIES TIMEOUT 60
-            ENVIRONMENT "NNHAUL_PROFILE_PATH=0;NNHAUL_SIMULATE=0")
+            ENVIRONMENT "NNHAUL_PROFILE_PATH=${CMAKE_CURRENT_BINARY_DIR}/trace_analyzer.profile;NNHAUL_SIMULATE=0")
         add_test(
             NAME trace_pipeline
             COMMAND ${NNHAUL_PYTHON3}
@@ -386,7 +386,7 @@ if(NNHAUL_BUILD_TESTS)
                 ${CMAKE_CURRENT_SOURCE_DIR}
         )
         set_tests_properties(trace_pipeline PROPERTIES TIMEOUT 120
-            ENVIRONMENT "NNHAUL_PROFILE_PATH=0;NNHAUL_SIMULATE=0")
+            ENVIRONMENT "NNHAUL_PROFILE_PATH=${CMAKE_CURRENT_BINARY_DIR}/trace_pipeline.profile;NNHAUL_SIMULATE=0")
     endif()
 
 endif()

@@ -74,9 +74,9 @@ class ChannelCost
  * executor-measured exact key wins over the wildcard. Channel keys are the inventory's lane names
  * (`chan(a,b)`).
  *
- * Collection is enabled unless NNHAUL_PROFILE_PATH is set to exactly "0";
- * when it names a path the profile is loaded at init and saved at shutdown
- * (a simulate-only run saves only if the user changed it).
+ * Collection is always enabled; NNHAUL_PROFILE_PATH selects the file loaded
+ * at init and saved at shutdown (a simulate-only run saves only if the user
+ * changed it).
  */
 class Profile
 {
@@ -137,12 +137,10 @@ class Profile
 void clear_profile();
 void save_profile(std::string const &path);
 void load_profile(std::string const &path);
-//! Profiling is on unless NNHAUL_PROFILE_PATH=0.
-bool profile_enabled();
 //! $HOME/.nnhaul by default; NNHAUL_PROFILE_PATH=<path> overrides it.
 //! Empty when HOME is unset and no explicit path is given.
 std::string profile_path();
-//! True when NNHAUL_PROFILE_PATH names an explicit file (not 0/default).
+//! True when NNHAUL_PROFILE_PATH names an explicit file.
 bool profile_path_is_explicit();
 //! Load NNHAUL_PROFILE_PATH once, before the first PlanSimulator use, unless
 //! the user already edited/loaded/cleared the Profile.

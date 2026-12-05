@@ -182,15 +182,10 @@ void engine_init_simulated(int ncuda,
         matrix = peer;
     }
 
+    R.profile_path = profile_path();
+    if (!R.profile_path.empty())
     {
-        if (profile_enabled())
-        {
-            R.profile_path = profile_path();
-            if (!R.profile_path.empty())
-            {
-                reload_profile_from_env();
-            }
-        }
+        reload_profile_from_env();
     }
     R.profile_generation = Profile::global().generation();
     R.simulated_mode = true;
