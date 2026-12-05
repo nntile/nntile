@@ -580,10 +580,7 @@ class CudaProfilePump
                     // A loss marker: re-baseline the host clock and
                     // publish nothing; the next real completion starts
                     // a fresh interval.
-                    last_completion = std::chrono::duration<double,
-                        std::micro>(
-                        std::chrono::steady_clock::now().time_since_epoch())
-                        .count();
+                    last_completion = steady_microsec();
                     if (last_slot != kNoSlot)
                     {
                         free_.push_back(last_slot);

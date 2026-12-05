@@ -4695,6 +4695,34 @@ void engine_note_batch(RuntimeState &R, Plan const &plan,
 
 RuntimeState::~RuntimeState()
 {
+    // A failed init never reaches engine_shutdown: release the
+    // per-device fixed resources here too (idempotent with shutdown,
+    // which nulls every field).
+    for (DeviceFacts &f : dev)
+    {
+        (void) cudaSetDevice(f.ordinal);
+        if (f.cublas != nullptr)
+        {
+            (void) cublasSetStream(f.cublas, nullptr);
+            cublasDestroy(f.cublas);
+            f.cublas = nullptr;
+        }
+        if (f.cublas_workspace != nullptr)
+        {
+            (void) cudaFree(f.cublas_workspace);
+            f.cublas_workspace = nullptr;
+        }
+        if (f.workspace != nullptr)
+        {
+            (void) cudaFree(f.workspace);
+            f.workspace = nullptr;
+        }
+        if (f.copy_desc != nullptr)
+        {
+            (void) cudaFree(f.copy_desc);
+            f.copy_desc = nullptr;
+        }
+    }
     if (host_mint_stream != nullptr)
     {
         if (!ordinals.empty())
