@@ -12,8 +12,9 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Upgrading to NNTile 2.0
 
-NNTile 2.0 is a breaking release. There is one backend (NNHaul, CUDA-only),
-one CUDA worker per process, and no disk out-of-core path.
+NNTile 2.0 is a breaking release. There is one backend (NNHaul), one
+compute worker per process (CUDA is the one device kind that executes), and
+no disk out-of-core path.
 
 ## Context / init_context arguments were removed
 
@@ -46,7 +47,7 @@ on the compiler to catch this:
   pass `ncuda` as the first argument.
 - Drop `ooc`, `ooc_path`, `ooc_size`; disk OOC is gone.
 - `init_context` accepts `ncuda`, `verbose`, and the keyword-only
-  `cpu_fallback`/`account_id`.
+  `cpu_fallback`/`simulate`/`account_id`.
 
 The Python signature no longer accepts `ncpu`/`ooc_*` keywords at all, so
 keyword callers get a `TypeError`. C++ keyword-less callers must be audited
@@ -125,8 +126,20 @@ simulated runtime keeps no body and refuses nothing.
   families (see `docs/unused-code.md`).
 - The logger service and `log_scalar` ops.
 - The 1.x distributed runtime and the CPU/macOS backends.
-- The 1.x CPU product configure and the `USE_CUDA` switch. (The tree does
-  build without a CUDA toolkit again, as the core only: the `core` presets
-  and `NNTILE_ENABLE_CUDA=OFF` build no device kind and no CPU product.)
+- The 1.x CPU product configure and the `USE_CUDA` switch. (The tree
+  builds without a CUDA toolkit again: the `core` presets and
+  `NNTILE_ENABLE_CUDA=OFF` build no device kind, and the torch products
+  over such a build are the simulation wheel, below.)
+
+## For a machine without a GPU: the simulation wheel
+
+The 1.x CPU wheels executed on the CPU; 2.0 has no wheel that does. What
+installs on a machine without CUDA is the simulation wheel,
+`torch_nntile-2.0.0+sim`, built from the same source without CUDA against
+CPU-only torch. It records and compiles the same graphs, and its runtime
+plans and times them from the cost profile at `NNHAUL_PROFILE_PATH`
+without executing anything: `torch_nntile.simulation_result()` holds the
+estimate. The CUDA wheel has the same simulation, started there by
+`init_context(simulate=True)`, so a workload can be simulated on either.
 
 The full retained/deleted inventory is in `docs/unused-code.md`.

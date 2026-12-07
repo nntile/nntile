@@ -18,11 +18,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "torch_nntile"
-version = "2.0.0"
+# setup.py reads the version from TORCH_NNTILE_WHEEL_VERSION: 2.0.0 for
+# the CUDA wheel, 2.0.0+sim for the simulation wheel built from this
+# source without CUDA.
+dynamic = ["dependencies", "version"]
 description = "PyTorch device=nntile (PrivateUse1) backed by PyTorch autograd and libnntile"
 readme = "README.md"
 requires-python = ">=3.12"
-dynamic = ["dependencies"]
 
 [project.scripts]
 nntile-executiond = "torch_nntile.executiond:main"
@@ -54,12 +56,19 @@ addopts = "-m 'not slow'"
 pythonpath = []
 markers = [
     "slow: slow tests (deselect with '-m \"not slow\"')",
+    "sim: simulate-only mode, valid in every build and on every runner (select with '-m \"sim\"')",
 ]
 
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["torch_nntile*"]
 
+# Two wheels from this one source, told apart by NNTILE_WHEEL_VARIANT,
+# which the job passes in: cuda (the default, the matrix entry as today)
+# and sim (built without CUDA, against CPU-only torch, version 2.0.0+sim).
+# The scripts under tools/ read the variant; the variables the manylinux
+# override sets for CUDA stay what they are for the cuda wheel and are
+# not read by the sim one.
 [tool.cibuildwheel]
 build = "cp312-*"
 skip = "*-musllinux* *-win* *-macosx*"
@@ -70,9 +79,11 @@ before-build = [
     "python -m pip install 'setuptools>=61,<82' wheel ninja numpy",
     "python -m pip install 'torch==2.9.1' 'torchvision==0.24.1'",
 ]
-test-command = "python {package}/tools/smoke_test_wheel.py"
+# The wrapper runs the smoke test and, for the sim wheel, the sim tests
+# against the checked-in cost profile.
+test-command = "bash {package}/tools/test_wheel.sh {package}"
 # nn.model.__init__ imports gpt2_minimal, which needs GPT2Config.
-test-requires = ["transformers<4.53"]
+test-requires = ["transformers<4.53", "pytest>=8.2", "numpy>=1.21"]
 
 [tool.cibuildwheel.environment]
 TORCH_NNTILE_WHEEL = "1"

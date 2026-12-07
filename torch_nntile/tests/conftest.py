@@ -30,6 +30,16 @@ os.environ["NNHAUL_PROFILE_PATH"] = str(_PROFILE_DIR / "session.profile")
 # session's real-context tests.
 os.environ.pop("NNHAUL_SIMULATE", None)
 os.environ.pop("NNHAUL_SIM_PEERS", None)
+# The session's context is real (a CUDA device) unless NNTILE_TEST_MODE=sim,
+# which makes it simulated: the sim tests then run on a build and a runner
+# without CUDA. They create their own contexts or work in either mode, so
+# nothing else here depends on the mode.
+_TEST_MODE = os.environ.get("NNTILE_TEST_MODE", "")
+if _TEST_MODE not in ("", "real", "sim"):
+    raise ValueError(
+        f"NNTILE_TEST_MODE={_TEST_MODE!r}: expected 'sim', 'real' or "
+        "nothing (a real context)"
+    )
 
 # Layout is torch_nntile/torch_nntile/. Prefer the in-tree package only when a
 # built extension is present (editable / local build). Otherwise the project
@@ -149,12 +159,16 @@ def ensure_nntile_context(
     verbose: int = 0,
     cpu_fallback: bool = False,
 ) -> None:
-    """Initialize the NNHaul CUDA context before the first nntile op."""
+    """Initialize the NNHaul context before the first nntile op.
+
+    CUDA, or the simulated runtime when ``NNTILE_TEST_MODE=sim``.
+    """
     if not torch_nntile.is_context_initialized():
         torch_nntile.init_context(
             ncuda=ncuda,
             verbose=verbose,
             cpu_fallback=cpu_fallback,
+            simulate=_TEST_MODE == "sim",
         )
     if cpu_fallback and torch_nntile.is_cpu_fallback_enabled():
         return

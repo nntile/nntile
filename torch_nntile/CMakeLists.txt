@@ -92,24 +92,22 @@ endif()
 target_link_libraries(torch_nntile PUBLIC ${TORCH_LIBRARIES})
 set_property(TARGET torch_nntile PROPERTY CXX_STANDARD 17)
 
-# The torch products need a libnntile with the CUDA device kind until
-# the simulation wheel exists: every Python entry point starts a real
-# runtime. Against the in-tree library the tree's own switch decides;
-# against an installed prefix its package config reports the choice.
+# The torch products build over a libnntile with the CUDA device kind
+# or without one: with it the wheel runs on a device, without it the
+# wheel only simulates (the +sim variant; setup.py writes the same fact
+# into the package). Against the in-tree library the tree's own switch
+# decides; against an installed prefix its package config reports the
+# choice, and a prefix that does not say is refused.
 if(TARGET nntile)
-    if(NOT NNTILE_ENABLE_CUDA)
-        message(FATAL_ERROR
-            "The torch products need a libnntile with the CUDA device "
-            "kind, but NNTILE_ENABLE_CUDA is OFF. Build without them "
-            "(-DBUILD_LIBTORCH_NNTILE=OFF -DBUILD_TORCH_NNTILE=OFF, or "
-            "the core preset), or build with NNTILE_ENABLE_CUDA=ON.")
-    endif()
-elseif(DEFINED NNTILE_BUILT_WITH_CUDA AND NOT NNTILE_BUILT_WITH_CUDA)
+    set(TORCH_NNTILE_BUILT_WITH_CUDA ${NNTILE_ENABLE_CUDA})
+elseif(DEFINED NNTILE_BUILT_WITH_CUDA)
+    set(TORCH_NNTILE_BUILT_WITH_CUDA ${NNTILE_BUILT_WITH_CUDA})
+else()
     message(FATAL_ERROR
-        "libtorch_nntile links a libnntile built without the CUDA "
-        "device kind; the torch products need it")
+        "libtorch_nntile links a libnntile whose build did not say "
+        "whether it has the CUDA device kind: the installed package "
+        "config must set NNTILE_BUILT_WITH_CUDA")
 endif()
-set(TORCH_NNTILE_BUILT_WITH_CUDA ON)
 message(STATUS "libtorch_nntile CUDA: ${TORCH_NNTILE_BUILT_WITH_CUDA}")
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/TorchNntileWheel.cmake")

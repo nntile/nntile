@@ -14,7 +14,10 @@
 name: torch_nntile wheels
 
 # cibuildwheel packaging: before-all builds the libs, then builds the
-# Python wheel and runs tools/smoke_test_wheel.py.
+# Python wheel and runs tools/test_wheel.sh (the smoke test; for the
+# simulation wheel also the sim tests). Two matrix legs, two wheels from
+# the one source: `cuda` as before, and `sim`, built without CUDA against
+# CPU-only torch (version 2.0.0+sim).
 
 on:
   pull_request:
@@ -37,8 +40,6 @@ defaults:
 env:
   CIBUILDWHEEL_VERSION: "4.1.0"
   TORCH_VERSION: "2.9.1"
-  TORCH_CUDA_INDEX: "https://download.pytorch.org/whl/cu128"
-  TORCH_NNTILE_WHEEL_VERSION: "2.0.0"
   CMAKE_CUDA_ARCHITECTURES: "70;75;80;86;89;90"
   TORCH_CUDA_ARCH_LIST: "7.0;7.5;8.0;8.6;8.9;9.0"
   CMAKE_BUILD_PARALLEL_LEVEL: "4"
@@ -49,16 +50,27 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       github.event.action != 'closed' ||
       github.event.pull_request.merged == true
-    name: ${{ matrix.identifier }}
+    # The cuda leg keeps the check name it had; the sim leg is told
+    # apart by its suffix.
+    name: ${{ matrix.identifier }}${{ matrix.variant == 'sim' && ' (sim)' || '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
         include:
-          # NNTile 2.0 has one product: the CUDA NNHaul wheel.
           - os: ubuntu-24.04
             identifier: cp312-manylinux_x86_64
+            variant: cuda
+          # The simulation wheel needs no toolkit and no GPU: the same
+          # hosted runner, CPU-only torch from the CPU index.
+          - os: ubuntu-24.04
+            identifier: cp312-manylinux_x86_64
+            variant: sim
+    env:
+      NNTILE_WHEEL_VARIANT: ${{ matrix.variant }}
+      TORCH_CUDA_INDEX: ${{ matrix.variant == 'sim' && 'https://download.pytorch.org/whl/cpu' || 'https://download.pytorch.org/whl/cu128' }}
+      TORCH_NNTILE_WHEEL_VERSION: ${{ matrix.variant == 'sim' && '2.0.0+sim' || '2.0.0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: ${{ env.ACT != 'true' }}
@@ -86,7 +98,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           echo "CIBW_CONTAINER_ENGINE=docker; create_args: --volume ${TORCH_NNTILE_HOST_WORKSPACE}:/nntile-repo:ro" >> "${GITHUB_ENV}"
-          echo "CIBW_ENVIRONMENT_PASS_LINUX=NNTILE_SOURCE_DIR NNTILE_BUILD_DIR TORCH_VERSION TORCH_CUDA_INDEX CMAKE_CUDA_ARCHITECTURES TORCH_CUDA_ARCH_LIST TORCH_NNTILE_WHEEL_VERSION CUDA_HOME NVIDIA_CUBLAS_INCLUDE_PATH NVIDIA_CUBLAS_LIBRARY_PATH NVIDIA_CUDA_RUNTIME_INCLUDE_PATH NVIDIA_CUDA_RUNTIME_LIBRARY_PATH NVIDIA_CUDA_NVRTC_INCLUDE_PATH NVIDIA_CUDA_NVRTC_LIBRARY_PATH CUDA_nvrtc_LIBRARY NVIDIA_CUSOLVER_INCLUDE_PATH NVIDIA_CUSPARSE_INCLUDE_PATH NNTILE_CUDA_FROM_PIP NNTILE_ASSERT_PIP_CUDA CMAKE_LIBRARY_PATH CMAKE_INCLUDE_PATH CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH CMAKE_CUDA_COMPILER CMAKE_BUILD_PARALLEL_LEVEL TORCH_NNTILE_DISK_LOG" >> "${GITHUB_ENV}"
+          echo "CIBW_ENVIRONMENT_PASS_LINUX=NNTILE_SOURCE_DIR NNTILE_BUILD_DIR NNTILE_WHEEL_VARIANT TORCH_VERSION TORCH_CUDA_INDEX CMAKE_CUDA_ARCHITECTURES TORCH_CUDA_ARCH_LIST TORCH_NNTILE_WHEEL_VERSION CUDA_HOME NVIDIA_CUBLAS_INCLUDE_PATH NVIDIA_CUBLAS_LIBRARY_PATH NVIDIA_CUDA_RUNTIME_INCLUDE_PATH NVIDIA_CUDA_RUNTIME_LIBRARY_PATH NVIDIA_CUDA_NVRTC_INCLUDE_PATH NVIDIA_CUDA_NVRTC_LIBRARY_PATH CUDA_nvrtc_LIBRARY NVIDIA_CUSOLVER_INCLUDE_PATH NVIDIA_CUSPARSE_INCLUDE_PATH NNTILE_CUDA_FROM_PIP NNTILE_ASSERT_PIP_CUDA CMAKE_LIBRARY_PATH CMAKE_INCLUDE_PATH CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH CMAKE_CUDA_COMPILER CMAKE_BUILD_PARALLEL_LEVEL TORCH_NNTILE_DISK_LOG" >> "${GITHUB_ENV}"
           echo "NNTILE_SOURCE_DIR=/nntile-repo" >> "${GITHUB_ENV}"
           echo "NNTILE_BUILD_DIR=/tmp/nntile-build/torch_nntile_wheel" >> "${GITHUB_ENV}"
 
@@ -115,6 +127,6 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ env.ACT != 'true' }}
         with:
-          name: torch-nntile-wheel-${{ matrix.identifier }}
+          name: torch-nntile-wheel-${{ matrix.identifier }}${{ matrix.variant == 'sim' && '-sim' || '' }}
           path: wheelhouse/*.whl
           if-no-files-found: error

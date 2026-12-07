@@ -14,9 +14,10 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Unused and reference-only code in NNTile 2.0
 
-NNTile 2.0 is a breaking release: it is CUDA-only and NNHaul-only. Code that
-is no longer on the product path is either **deleted** or **explicitly marked**
-here with the reason it is retained. The rule is:
+NNTile 2.0 is a breaking release: it is NNHaul-only, and CUDA is the one
+device kind that executes. Code that is no longer on the product path is
+either **deleted** or **explicitly marked** here with the reason it is
+retained. The rule is:
 
 - **Delete** if it was 1.x-only and is *not* planned to return.
 - **Keep and mark** if it is test/reference code, an optional deployment path,
@@ -41,7 +42,7 @@ deleted with them.
 `nntile/include/nntile/kernel/*/cpu.hh` and `nntile/src/kernel/*/{cpu.cc,cpu.hh}`.
 
 - **Status:** compiled into `libnntile`, used by the kernel A/B tests and by
-  the CPU bodies of the NNHaul codelets, but NNHaul creates no CPU worker, so
+  the CPU bodies of the NNHaul codelets, but no CPU worker kind exists, so
   the product runtime never schedules them.
 - **Why kept:** reference implementations for the tests, and the basis for a
   future NNHaul CPU-worker enablement. Chunked CPU kernels are planned for

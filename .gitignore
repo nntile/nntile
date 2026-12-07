@@ -20,6 +20,7 @@ build-nnhaul/
 build-sandbox-sim/
 build-core/
 build-layered/
+build-sim/
 !docs/build
 .vscode
 __pycache__
