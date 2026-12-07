@@ -15,9 +15,10 @@
 
 NNTile 2.0 has one runtime, **NNHaul**. A device kind is a module: the
 tree ships one that executes, CUDA; a kind registers itself or is loaded
-from a library (`nnhaul/worker.hh`), and the engine runs whichever kinds a
-runtime names. Every tile is chunk-backed. There is no CPU worker kind in
-the tree yet, and no torch-native/ATen-on-nntile path.
+from a library (`nnhaul/worker.hh`), and the engine runs the kinds a
+runtime names: for now at most one real kind in a runtime, with kinds
+flagged test-only beside it. Every tile is chunk-backed. There is no CPU
+worker kind in the tree yet, and no torch-native/ATen-on-nntile path.
 
 The tree builds in three shapes:
 
@@ -29,12 +30,14 @@ The tree builds in three shapes:
   built over the core, for a machine without CUDA. It replays a workload
   from a cost profile and executes nothing.
 
-Vendor declarations live behind two header families. The public headers
-of the two libraries need no CUDA toolkit: a vendor include sits inside a
-`NNTILE_USE_CUDA` (nntile) or `NNHAUL_CUDA_BACKEND` (nnhaul) conditional.
-The vendor headers themselves, `nntile/cuda.hh` and `nnhaul/cuda.hh`, are
-included by CUDA sources only, and `tools/check_vendor_includes.py` (the
-invariants job) holds every include of them to its allowlist.
+Vendor declarations live behind header guards. The public headers of the
+two libraries need no CUDA toolkit, `nntile/cuda.hh` among them: a vendor
+include sits inside a `NNTILE_USE_CUDA` (nntile) or `NNHAUL_CUDA_BACKEND`
+(nnhaul) conditional. The exception is the engine's `nnhaul/cuda.hh`,
+which holds the toolkit's own headers. A source reaches a vendor header,
+that one included, only when the source exists for CUDA alone or the
+include sits inside a CUDA conditional; `tools/check_vendor_includes.py`
+(the invariants job) holds every include of the tree to that rule.
 
 ## Environment
 

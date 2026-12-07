@@ -583,12 +583,12 @@ def train_nntile(
     )
     if args.simulate:
         print(
-            "NNHaul workers: one CUDA worker, simulated: every plan is "
+            "NNHaul workers: one compute worker, simulated: every plan is "
             "built and timed, no kernel runs and no value is computed; "
             "the timing lines below are the simulation's own wall times"
         )
     else:
-        print("NNHaul workers: one CUDA worker")
+        print("NNHaul workers: one compute worker")
 
     epoch_batches_cpu = prepare_epoch_batches_cpu(
         sequences,

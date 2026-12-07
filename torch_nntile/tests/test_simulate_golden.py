@@ -145,7 +145,9 @@ def test_gpt2_smoke_simulated(tmp_path):
 
     # Completeness: no act went unpriced. A missing profile entry is
     # silent in the engine (mean 0, an infinite rmse); the report lists
-    # such acts, and only the golden file can allow any.
+    # such acts, and only the golden file can allow any, with a written
+    # reason. The list is exact: an allowed act that no longer occurs is
+    # stale, and the golden file is regenerated.
     allowed = {
         (act["lane"], act["kind"])
         for act in golden["allowed_unpriced_acts"]
@@ -158,9 +160,17 @@ def test_gpt2_smoke_simulated(tmp_path):
     assert not unexpected, (
         f"acts with no entry in the profile (modeled at zero): {unexpected}"
     )
-    assert math.isfinite(float(report["run_makespan_rmse"])), report[
-        "unpriced_acts"
-    ]
+    stale = allowed - {
+        (act["lane"], act["kind"]) for act in report["unpriced_acts"]
+    }
+    assert not stale, f"allowed acts that no longer occur: {sorted(stale)}"
+    if not allowed:
+        # With nothing allowed, every act was priced: a finite error. An
+        # allowed act is modeled at zero with an infinite error, which the
+        # run's error then carries.
+        assert math.isfinite(float(report["run_makespan_rmse"])), report[
+            "unpriced_acts"
+        ]
 
     # The golden makespan: the simulator is deterministic (it draws no
     # random number), so the same profile and the same plans give the

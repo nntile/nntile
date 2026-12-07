@@ -10,7 +10,6 @@
 # unpriced acts.
 #
 # @version 2.0.0
-# */
 # nnhaul profile 1
 # task	<key>	<mean_microsec>	<rmse_microsec>	<n>	<sum>	<hypot>
 task	codelet=nntile_add_fiber_fp32;shapes=1:256:r,1:16384:r,1:16384:w,@node=0	14.682466666673038	70.263321764505818	30	440.47400000019115	393.16062415253799

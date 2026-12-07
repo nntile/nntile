@@ -27,6 +27,8 @@ readme = "README.md"
 requires-python = ">=3.12"
 
 [project.scripts]
+# Both wheels carry it. A daemon started from the simulation wheel
+# refuses an execution-mode init: that build registers no device kind.
 nntile-executiond = "torch_nntile.executiond:main"
 
 [project.optional-dependencies]
@@ -106,9 +108,10 @@ before-build = [
     "python -m pip install --no-cache-dir 'setuptools>=61,<82' wheel ninja numpy",
     "bash {package}/tools/ensure_torch_cuda.sh",
 ]
-# Fresh test venv: one torch install (cu128 pulls nvidia-* transitively;
-# the simulation wheel takes CPU-only torch and no torchvision). The
-# wheel's install_requires name the same.
+# Fresh test venv, one torch install: the script runs there before the
+# wheel is (cu128 pulls nvidia-* transitively; the simulation wheel takes
+# CPU-only torch and no torchvision), and the wheel's install_requires
+# are then already satisfied.
 before-test = [
     "bash {package}/tools/ensure_torch_cuda.sh",
 ]

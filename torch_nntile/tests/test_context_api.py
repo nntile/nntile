@@ -29,7 +29,8 @@ def test_session_context_follows_the_test_mode():
     # first nntile op creates it: simulated when NNTILE_TEST_MODE=sim, in
     # a build that could start a real one as well. The simulated session
     # then plans the op in process. In a real session nothing is created
-    # here: the session's graph belongs to the tests that use it.
+    # here, since the session's graph belongs to the tests that use it:
+    # the test passes without skipping, as the GPU gate fails on a skip.
     if os.environ.get("NNTILE_TEST_MODE") != "sim":
         return
     with torch.no_grad():

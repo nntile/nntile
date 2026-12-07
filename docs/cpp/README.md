@@ -35,8 +35,10 @@ that future enablement; none exist yet.
 
 A build without a CUDA toolkit (`NNTILE_ENABLE_CUDA=OFF`) compiles the CPU
 kernels and the whole graph stack: every CUDA half sits behind
-`NNTILE_USE_CUDA`, and a CUDA source reaches a vendor header only through
-`nntile/cuda.hh`. `tools/check_vendor_includes.py` keeps it so.
+`NNTILE_USE_CUDA`, and a source reaches a vendor header, the engine's
+`nnhaul/cuda.hh` included, only when it exists for CUDA alone or the
+include sits inside a CUDA conditional. `tools/check_vendor_includes.py`
+keeps it so.
 
 ### nnhaul
 

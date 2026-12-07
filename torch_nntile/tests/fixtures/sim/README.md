@@ -16,10 +16,17 @@ the GPU model of its name, as the harvest step of `nnhaul.yml` saved it.
 `<gpu>.golden.json` is what `test_simulate_golden.py` compares that
 workload's simulation against: the plan count, the op counts by kind and
 by lane, the makespan, and the list of allowed unpriced acts (empty).
+`<gpu>.real.json` is what `torch_nntile/tools/trace_plan_stats.py` prints
+for the trace of that run, which the harvest step saves beside the
+profile: the real column of the table below. No test reads it.
 
-Refresh both by hand from a harvest artifact: copy the profile, add this
-header's equivalent as leading `#` lines, then run the test once with
-`NNTILE_UPDATE_SIM_GOLDEN=1` and review the golden file's diff.
+Refresh the profile and the golden by hand from a harvest artifact: copy
+the profile, add this header's equivalent as leading `#` lines, then run
+the test once with `NNTILE_UPDATE_SIM_GOLDEN=1` and review the golden
+file's diff. Run the tool on the harvest's trace for the `.real.json`.
+With one profile in the directory the test takes it; a profile of
+another GPU model goes beside it with its golden, and the test then takes
+the one `NNTILE_SIM_FIXTURE` names.
 
 ## What the simulation does not reproduce
 
