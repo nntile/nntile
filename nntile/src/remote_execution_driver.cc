@@ -15,7 +15,6 @@
 
 #include <nntile/remote_execution_driver.hh>
 
-#include <nntile/backend_workers.hh>
 #include <nntile/context.hh>
 #include <nntile/phase_session.hh>
 
@@ -1364,7 +1363,7 @@ void ExecutionDaemon::start()
 
         // CUDA is initialised last, after the listener is up and probed,
         // so a second daemon exits 3 without touching a context.
-        if(!g_backend_ready)
+        if(!context_initialized())
         {
             try
             {

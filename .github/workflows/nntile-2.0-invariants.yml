@@ -62,6 +62,8 @@ jobs:
             "accumulate_attn_output|accumulate_maxsumexp|accumulate_hypot|accumulate\.cc"
           check_absent "deleted torch_nntile branch trigger" -nE \
             "branches:.*torch_nntile([, ]|$)"
+          check_absent "deleted 1.x execution schedule" -nE \
+            "ExecutionSchedule|execution_schedule\.(cc|hh)|execution_worker|(install|has|set)_execution_schedule"
 
       - name: Kernel coverage
         shell: bash

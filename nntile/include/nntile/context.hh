@@ -74,4 +74,10 @@ public:
     void shutdown();
 };
 
+//! Whether a ``Context`` is initialized in this process
+/*! True from the end of a successful ``Context`` constructor until its
+ * ``shutdown()``: the engine is up and a second ``Context`` is rejected.
+ */
+bool context_initialized();
+
 } // namespace nntile

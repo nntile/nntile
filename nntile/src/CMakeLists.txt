@@ -304,7 +304,6 @@ set(GRAPH_TENSOR_LAYER_SRC
 )
 
 set(GRAPH_RUNTIME_SRC
-    "core/execution_schedule.cc"
     "runtime.cc"
     "phase_session.cc"
     "remote_execution_driver.cc"

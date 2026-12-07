@@ -88,7 +88,6 @@ set(TESTS_TILE_ROOT_CATCH2
     "chunked_staged_probe"
     "chunked_swap_conv_randn_ab"
     "add_mixed_tile"
-    "execution_schedule"
     "tile_graph"
     "execution_driver"
     "execution_daemon"

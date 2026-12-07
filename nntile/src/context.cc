@@ -12,8 +12,6 @@
 #include "nntile/defs.h"
 
 
-#include "nntile/backend_workers.hh"
-
 #include <cstdio>
 #include <dlfcn.h>
 #include <link.h>
@@ -28,27 +26,17 @@
 namespace nntile
 {
 
-int g_backend_ncuda = 0;
-bool g_backend_ready = false;
-
-std::vector<BackendWorker> backend_worker_list()
+namespace
 {
-    // libnnhaul is GPU-only: it creates exactly one CUDA worker and no
-    // CPU workers. Never advertise a CPU worker here -- the scheduler
-    // would assign tiles to it and the hint would then be remapped,
-    // which is exactly the phantom-CPU-worker bug this list prevents.
-    std::vector<BackendWorker> workers;
-    int const n = g_backend_ready ? g_backend_ncuda : 0;
-    if (n <= 0)
-    {
-        workers.push_back(BackendWorker{0, "cuda", 0});
-        return workers;
-    }
-    for (int i = 0; i < n; ++i)
-    {
-        workers.push_back(BackendWorker{i, "cuda", i});
-    }
-    return workers;
+
+//! Set by the ``Context`` constructor, cleared by ``Context::shutdown()``.
+bool g_context_initialized = false;
+
+} // namespace
+
+bool context_initialized()
+{
+    return g_context_initialized;
 }
 
 #ifdef NNTILE_USE_CUDA
@@ -68,7 +56,7 @@ Context::Context(
             "NNTile 2.0 runs on one CUDA device selected by "
             "CUDA_VISIBLE_DEVICES; NNHAUL_DEVICES is not supported");
     }
-    if (g_backend_ready)
+    if (g_context_initialized)
     {
         throw std::runtime_error("NNHaul is already initialized");
     }
@@ -151,15 +139,12 @@ Context::Context(
     // CUDA codelets take this worker when insert has no worker hint.
     ::nnhaul::set_default_cuda_worker(0);
 #endif
-    // No CPU worker exists in the runtime, so none may appear in the
-    // backend list or the schedule (see backend_worker_list above).
-    g_backend_ncuda = ncuda;
-    g_backend_ready = true;
+    g_context_initialized = true;
     initialized = 1;
     if (verbose > 0)
     {
         std::cout << "NNTile context is initialized (NNHaul: ncuda="
-                  << g_backend_ncuda << ")\n";
+                  << ncuda << ")\n";
     }
 }
 
@@ -180,8 +165,7 @@ void Context::shutdown()
         std::fprintf(stderr, "nntile: NNHaul teardown: %s\n", e.what());
     }
     ::nnhaul::shutdown();
-    g_backend_ready = false;
-    g_backend_ncuda = 0;
+    g_context_initialized = false;
     initialized = 0;
 }
 

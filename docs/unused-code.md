@@ -148,6 +148,14 @@ rather than marked:
   `compile_with_round_robin_schedule`, `build_tile_last_consumer_map`,
   `release_dead_tiles_after_op`, `queue_dead_tiles_after_op`,
   `flush_queued_dead_tiles`, `invalidate_initialized`) and their private state.
+- The 1.x static execution schedule: the schedule unit under `nntile/core`
+  and its logical-worker helper, the `Runtime` schedule API with its JSON
+  reader and writer, `nntile/include/nntile/backend_workers.hh`
+  (`backend_worker_list()` and the `g_backend_*` globals; the daemon reads
+  `nntile::context_initialized()` instead), and the
+  `tests_tile_execution_schedule` suite. It ran on both compile paths but
+  pinned nothing: NNTile 2.0 has one CUDA worker, and NNHaul's plan places
+  every task. The worker hint is now always "unspecified".
 - Zero-caller accessors: `TensorGraph::data_names`,
   `TileGraph::data_names`, `has_tiled_axis_group`, `num_untiled_groups`,
   `reset_phase_seal_cursor`, `TileNode::clear_tensor_info`,

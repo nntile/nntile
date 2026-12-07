@@ -29,14 +29,13 @@
 
 // NNTile headers
 #include <nntile/base_types.hh>
-#include <nntile/core/execution_schedule.hh>
 #include <nntile/defs.h>
 #include <nntile/dtype.hh>
+#include <nntile/tile/graph_decl.hh>
 #include <nntile/tensor/graph_data_node.hh>
 #include <nntile/tensor/tensor_ref.hh>
 #include <nntile/tensor/tensor_graph_tiling.hh>
 #include <nntile/tile/graph_data_node.hh>
-#include <nntile/tile/graph_decl.hh>
 #include <nntile/tile/lowering_context.hh>
 #include <nntile/core/tile.hh>
 
@@ -107,10 +106,10 @@ class Runtime
     //! contract as ``execute_range(0, execution_op_count())``.
     void execute();
 
-    //! Worker hint for tile op execution, or -1 for default placement.
-    //! Set by ``execute()`` / ``execute_range()`` from the static execution
-    //! schedule when one is installed.
-    int worker_hint() const noexcept { return worker_hint_; }
+    //! Placement hint for tile op execution: always -1 (no hint), so NNHaul
+    //! resolves the node of every task from the codelet's runnable set and
+    //! the engine's default worker.
+    int worker_hint() const noexcept { return -1; }
 
     //! Block until all tasks submitted by ``execute()`` / ``execute_range()``
     //! have finished. Last-consumer tile invalidation already ran during
@@ -195,36 +194,6 @@ class Runtime
         std::unordered_map<TensorGraph::TensorNode const *, bool> const
             &persisted_init);
 
-    ExecutionSchedule const &execution_schedule() const
-    {
-        return execution_schedule_;
-    }
-
-    bool has_execution_schedule() const
-    {
-        return !execution_schedule_.ops.empty();
-    }
-
-    //! After ``compile()``: install the affinity-batch schedule. An
-    //! explicit schedule already set wins.
-    void install_default_execution_schedule_if_missing();
-
-    //! After ``compile()``: build round-robin schedule from DCE order (does not
-    //! write a file; use ``generate_round_robin_execution_json`` for that).
-    ExecutionSchedule generate_round_robin_execution_schedule() const;
-
-    //! After ``compile()``: batch-slice affinity tile split (same JSON schema).
-    ExecutionSchedule generate_affinity_batch_execution_schedule() const;
-
-    //! Optional: pin workers during ``execute()`` (from generator or
-    //! ``load_execution_schedule_json``). Without a schedule, NNHaul chooses
-    //! workers at runtime.
-    void set_execution_schedule(ExecutionSchedule schedule);
-
-    void load_execution_schedule(std::string const &path);
-
-    void write_execution_schedule_json(std::string const &path) const;
-
   private:
 
     void allocate_missing_tiles();
@@ -248,9 +217,7 @@ class Runtime
     const TileGraph &graph_;
     //! Payloads live on ``TileNode::payload_`` (O(1) field access).
     std::vector<std::shared_ptr<OpNode>> execution_order_;
-    ExecutionSchedule execution_schedule_;
     bool compiled_ = false;
-    int worker_hint_ = -1;
     std::unordered_map<TensorGraph::TensorNode const *, bool> init_state_;
     std::unordered_map<const TileNode *, std::shared_ptr<void>> tile_adoption_;
     std::unordered_set<const TileNode *> live_tile_nodes_;
