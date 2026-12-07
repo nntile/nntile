@@ -67,29 +67,6 @@ std::size_t fallback_blocks()
 
 // ---- the aligned heap source ----
 
-void *HeapMemory::allocate(std::size_t bytes)
-{
-    // One over-aligned allocation, zeroed like a pinned segment: a
-    // block's first reader sees the same bytes from either source.
-    void *seg = nullptr;
-    try
-    {
-        seg = ::operator new(bytes, std::align_val_t{64});
-    }
-    catch (...)
-    {
-        return nullptr; // the ladder owns the decision
-    }
-    std::memset(seg, 0, bytes);
-    return seg;
-}
-
-bool HeapMemory::deallocate(void *ptr, std::size_t /*bytes*/) noexcept
-{
-    ::operator delete(ptr, std::align_val_t{64});
-    return true;
-}
-
 HostMemory &heap_memory()
 {
     static HeapMemory the_heap;

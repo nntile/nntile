@@ -30,8 +30,10 @@
 namespace nnhaul
 {
 
-// Device nodes 0..k-1 (ascending CUDA ordinal), host node k. A small
-// dense integer; range checks enforce the bound.
+// Device nodes 0..k-1 (ascending ordinal within their kind), host node
+// k. A small dense integer; range checks enforce the bound. Each device
+// node belongs to ONE kind ("cuda", or a further kind's name); the host
+// node's kind is "cpu".
 
 // A dense id over the run's lanes, static for the run.
 using LaneId = std::uint16_t;
@@ -63,6 +65,15 @@ inline bool env_flag_enabled(char const *name)
 class NodeInventory
 {
   public:
+    //! The id rule every inventory obeys, and the one owner of "at
+    //! least one device node": beside the host, 1..255 device nodes,
+    //! so that every NodeId fits its 8 bits. Throws Error naming `who`
+    //! asks ("node inventory" for a construction; an init names itself,
+    //! to refuse a worker description before any runtime exists). A
+    //! host alone carries no task until the CPU worker exists: the step
+    //! that lifts the lower bound.
+    static void check_device_count(std::size_t devices, char const *who);
+
     // The devices-plus-host inventory. `peer` carries the probed
     // device-device bits as a k*k row-major matrix over device NodeIds
     // (row = source i, column = destination j; the diagonal is
@@ -71,12 +82,15 @@ class NodeInventory
     // distinct endpoints, so no other pair can appear.
     // `pool_cardinalities` are the INITIAL chunks per
     // node (0 legal — preallocate nothing); `pool_limits` the soft
-    // ceilings per node in chunks (0 = unlimited, the default when
-    // omitted).
+    // (0 = unlimited, the default when omitted). `kinds` names the kind
+    // of each device node, in NodeId order (exactly k non-empty names);
+    // omitted, every device node is a CUDA node, the inventory of one
+    // kind that the run's lane names and profile keys were defined on.
     NodeInventory(std::size_t devices,
         std::vector<std::size_t> const &pool_cardinalities,
         std::vector<std::uint8_t> const &peer,
-        std::vector<std::size_t> const &pool_limits = {});
+        std::vector<std::size_t> const &pool_limits = {},
+        std::vector<std::string> const &kinds = {});
 
     std::size_t node_count() const { return n_; }          // k + 1
     std::size_t device_count() const { return n_ - 1; }    // k
@@ -86,6 +100,18 @@ class NodeInventory
     }
     bool is_device(NodeId n) const { return n + 1u < n_; }
     bool is_host(NodeId n) const { return n == host_id(); }
+
+    // The kind of one node, as the codelet API spells it: a device
+    // node's own, "cpu" for the host node. The reference is valid for
+    // the inventory's life.
+    std::string const &kind_of(NodeId n) const;
+    // The same kind as the diagnostic enum; Kind::Other for any kind
+    // beyond the two built-in names.
+    Kind kind_enum_of(NodeId n) const;
+    // The device nodes of one kind, ascending by NodeId.
+    std::vector<NodeId> devices_of_kind(std::string const &kind) const;
+    // Whether a device node of that kind exists.
+    bool has_device_kind(std::string const &kind) const;
 
     // Range predicates: the node is in the inventory and the chunk is
     // in that node's pool.
@@ -133,6 +159,7 @@ class NodeInventory
     std::size_t n_ = 0;                       // k + 1 nodes
     std::vector<std::size_t> cardinality_;    // per node
     std::vector<std::size_t> limit_;         // per node, 0 = unlimited
+    std::vector<std::string> kind_;          // per device node
     // n_ * n_ bits, row-major over NodeId: channel(a, b) = row a,
     // column b. No diagonal bit is ever set.
     std::vector<std::uint64_t> channel_;

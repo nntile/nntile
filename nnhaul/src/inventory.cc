@@ -22,33 +22,50 @@
 
 #include "inventory.hh"
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 
 namespace nnhaul
 {
 
-NodeInventory::NodeInventory(std::size_t devices,
-    std::vector<std::size_t> const &pool_cardinalities,
-    std::vector<std::uint8_t> const &peer,
-    std::vector<std::size_t> const &pool_limits)
+namespace
 {
-    // Loud construction: every bad input is a precise throw.
+
+// The host node's kind, and the kind of an inventory that names none.
+char const *const kHostKind = "cpu";
+char const *const kDefaultDeviceKind = "cuda";
+
+} // namespace
+
+void NodeInventory::check_device_count(std::size_t devices, char const *who)
+{
+    std::string const prefix = std::string(who) + ": ";
     if (devices == 0)
     {
-        throw std::runtime_error(
-            "node inventory: devices == 0, but the inventory always has "
-            "at least one device node beside the host ");
+        throw Error(
+            prefix + "devices == 0, but the inventory always has "
+            "at least one device node beside the host");
     }
     // The id scheme: device NodeIds 0..k-1 and the
     // host NodeId k must all be representable in the uint8_t NodeId, so
     // k <= 255; a larger inventory would truncate ids silently.
     if (devices > 255u)
     {
-        throw std::runtime_error("node inventory: devices = " +
+        throw Error(prefix + "devices = " +
             std::to_string(devices) + ", but the host NodeId k must fit "
-            "the 8-bit NodeId, so at most 255 device nodes ");
+            "the 8-bit NodeId, so at most 255 device nodes");
     }
+}
+
+NodeInventory::NodeInventory(std::size_t devices,
+    std::vector<std::size_t> const &pool_cardinalities,
+    std::vector<std::uint8_t> const &peer,
+    std::vector<std::size_t> const &pool_limits,
+    std::vector<std::string> const &kinds)
+{
+    // Loud construction: every bad input is a precise throw.
+    check_device_count(devices, "node inventory");
 
     n_ = devices + 1;
 
@@ -81,6 +98,33 @@ NodeInventory::NodeInventory(std::size_t devices,
                 ") exceeds its limit (" + std::to_string(limit_[n]) +
                 ")");
         }
+    }
+
+    // One kind per device node. An inventory that names none is the
+    // one-kind CUDA inventory every runtime had before kinds existed.
+    if (kinds.empty())
+    {
+        kind_.assign(devices, kDefaultDeviceKind);
+    }
+    else
+    {
+        if (kinds.size() != devices)
+        {
+            throw std::runtime_error("node inventory: kinds has " +
+                std::to_string(kinds.size()) + " entries, but the "
+                "inventory has k = " + std::to_string(devices) +
+                " device nodes ");
+        }
+        for (std::string const &kind : kinds)
+        {
+            if (kind.empty())
+            {
+                throw std::runtime_error(
+                    "node inventory: a device node's kind is an empty "
+                    "name ");
+            }
+        }
+        kind_ = kinds;
     }
 
     if (peer.size() != devices * devices)
@@ -310,6 +354,47 @@ std::string NodeInventory::lane_name(LaneId l) const
     // families by construction. Loud if ever reached anyway.
     throw std::runtime_error("node inventory: lane " + std::to_string(l) +
         " is neither an execution nor a transfer lane");
+}
+
+// ---- the kinds ----
+
+std::string const &NodeInventory::kind_of(NodeId n) const
+{
+    static std::string const host_kind(kHostKind);
+    return is_device(n) ? kind_[n] : host_kind;
+}
+
+Kind NodeInventory::kind_enum_of(NodeId n) const
+{
+    std::string const &kind = kind_of(n);
+    if (kind == kHostKind)
+    {
+        return Kind::Cpu;
+    }
+    if (kind == kDefaultDeviceKind)
+    {
+        return Kind::Cuda;
+    }
+    return Kind::Other;
+}
+
+std::vector<NodeId> NodeInventory::devices_of_kind(
+    std::string const &kind) const
+{
+    std::vector<NodeId> out;
+    for (std::size_t d = 0; d < device_count(); ++d)
+    {
+        if (kind_[d] == kind)
+        {
+            out.push_back(static_cast<NodeId>(d));
+        }
+    }
+    return out;
+}
+
+bool NodeInventory::has_device_kind(std::string const &kind) const
+{
+    return std::find(kind_.begin(), kind_.end(), kind) != kind_.end();
 }
 
 } // namespace nnhaul

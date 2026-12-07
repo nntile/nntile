@@ -98,14 +98,11 @@ void init_context(
         throw std::runtime_error(
             "torch_nntile context configuration is already locked");
     }
-    if (ncuda > 1)
-    {
-        // The chunked transport is single-device; reject before locking
-        // the configuration so a corrected init_context(ncuda=1) can
-        // still be called in the same process.
-        throw std::runtime_error(
-            "torch_nntile on NNHaul supports one CUDA worker (ncuda<=1)");
-    }
+    // The single-worker limit is the library's to state: its one owner
+    // is nntile::Context::validate_compute_worker_count. Reject before
+    // locking the configuration so a corrected init_context(ncuda=1)
+    // can still be called in the same process.
+    ::nntile::Context::validate_compute_worker_count(ncuda);
     if (cpu_fallback)
     {
         // The 1.x opt-in ran unregistered aten operators through the CPU

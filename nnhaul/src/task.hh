@@ -41,6 +41,7 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <new>
 #include <optional>
@@ -53,66 +54,130 @@ namespace nnhaul
 
 // The plan-time TaskId IS the codelet identity: the Codelet
 // constructor assigns the dense id, and registration resolves identity
-// -> executable per node — every CUDA body loaded in each device
-// node's context, each CPU body the host node's executable. One task
-// symbol, two implementations.
+// -> executable per node — the body of the node's kind loaded or bound
+// for that node, the CPU body the host node's executable. One task
+// symbol, one body per kind it runs on.
 inline TaskId task_id_of(Codelet const &codelet)
 {
     return codelet.id();
 }
 
-// The runnable-node set derived MECHANICALLY from the codelet's bodies
-// over the inventory — every CUDA device node iff the codelet has a
-// CUDA body, the host node iff it has a CPU body. Ascending by NodeId,
-// so the lowest runnable node is nodes.front(). This is the fact the
-// engine renders into the ExecutabilityTable at registration; a
-// codelet with neither body returns the empty set (runnable nowhere —
-// every TILE_OP naming it is the check-time fault task-not-runnable).
-inline std::vector<NodeId> runnable_nodes_of(
-    Codelet const &codelet, NodeInventory const &inv)
+// ---- the kinds a codelet runs on ----
+
+// The body bound for a kind: the constructor's slot for "cpu" and
+// "cuda", the set_body() body for a further kind; null when none is
+// bound. Defined beside the codelets' kind table (src/api.cc).
+Codelet::Kernel codelet_body(Codelet const &codelet,
+    std::string const &kind);
+
+// The kinds a codelet supports, in the order default_node_of() walks
+// them: "cuda", then "cpu", then the further kinds in the order they
+// were declared. A kind is in the list when has_body() or
+// supports_kind() says so. Defined beside the kind table (src/api.cc).
+std::vector<std::string> supported_kinds_of(Codelet const &codelet);
+
+// What a plan's placement is checked against. A simulated runtime has
+// no bodies to run: it checks the DECLARED kinds, so a build without a
+// kind's bodies plans and times exactly as a build with them. An
+// executing runtime needs the body: it checks the kinds that have one.
+enum class Runnability
 {
+    Declared,
+    Executable
+};
+
+// The runnable-node set of a codelet over the inventory under one
+// rule — every device node whose kind the codelet is runnable on under
+// the rule, and the host node when the codelet is runnable on "cpu".
+// Ascending by NodeId, so the lowest runnable node is nodes.front().
+// This is the fact the engine renders into the ExecutabilityTable at
+// registration; a codelet that is runnable on no kind returns the
+// empty set (every TILE_OP naming it is the check-time fault
+// task-not-runnable).
+inline std::vector<NodeId> runnable_nodes_of(Codelet const &codelet,
+    NodeInventory const &inv, Runnability rule)
+{
+    bool (Codelet::*runnable_on)(const char *) const =
+        rule == Runnability::Executable ? &Codelet::has_body
+                                        : &Codelet::supports_kind;
     std::vector<NodeId> nodes;
-    if (codelet.has_cuda())
+    for (std::size_t d = 0; d < inv.device_count(); ++d)
     {
-        nodes.reserve(inv.device_count() + 1);
-        for (std::size_t d = 0; d < inv.device_count(); ++d)
+        if ((codelet.*runnable_on)(inv.kind_of(static_cast<NodeId>(d)).c_str()))
         {
             nodes.push_back(static_cast<NodeId>(d));
         }
     }
-    if (codelet.has_cpu())
+    if ((codelet.*runnable_on)(kind_cpu))
     {
         nodes.push_back(inv.host_id());
     }
     return nodes;
 }
 
-// The worker_unspecified default — the lowest-numbered node of the
-// codelet's runnable set with the engine's setter state applied (a
-// CUDA-body codelet resolves to the device-class default, absent the
-// setter device node 0; a CPU-only codelet to the host).
-// A pure function of (codelet bodies, inventory, setter state),
-// evaluated ONCE at submit and recorded with the task. Nullopt when
-// the codelet has neither body: no runnable node exists to name, the
+// The default node of each kind, as the engine's setter state fixes
+// it: the CUDA kind's is set_default_cuda_worker's, the CPU kind's the
+// host node, a further kind's whatever set_default_worker named for it
+// (absent that, the kind's lowest node). The further kinds' table is
+// the engine's own, borrowed with the mutex that guards it — an insert
+// reads it without the runtime's lock, and only for a codelet that has
+// neither a CUDA nor a CPU body.
+struct KindDefaults
+{
+    NodeId cuda_node = 0;
+    NodeId cpu_node = 0;
+    std::map<std::string, NodeId> const *other = nullptr;
+    std::mutex *other_mu = nullptr;
+};
+
+// The worker_unspecified default: the default node of the FIRST kind,
+// in the walk order of supported_kinds_of(), that the codelet supports
+// AND that has a node in the inventory. A pure function of (the
+// codelet's kinds, the inventory, the setter state), evaluated ONCE at
+// submit and recorded with the task. Nullopt when no kind the codelet
+// supports has a node here: no runnable node exists to name, the
 // caller defect insert reports loudly.
 inline std::optional<NodeId> default_node_of(Codelet const &codelet,
-    NodeInventory const &inv,
-    NodeId default_cuda_node,
-    NodeId default_cpu_node)
+    NodeInventory const &inv, KindDefaults const &defaults)
 {
-    if (codelet.has_cuda())
+    // The walk's first two steps where the constructor's slots settle
+    // them without the walk's table lookups. A bound CUDA body answers
+    // at once. The CPU body answers at once only when the walk could
+    // not reach a CUDA node first: with a CUDA node in the inventory
+    // and no bound CUDA body, "cuda" may still be DECLARED — a build
+    // without the bodies hands every NNTile codelet that shape — and
+    // the walk's order puts it before "cpu".
+    if (codelet.has_cuda() && inv.has_device_kind(kind_cuda))
     {
-        return default_cuda_node;
+        return defaults.cuda_node;
     }
-    if (codelet.has_cpu())
+    if (codelet.has_cpu() && !inv.has_device_kind(kind_cuda))
     {
-        return default_cpu_node;
+        return defaults.cpu_node;
     }
-    // inv is deliberately unused: the setter defaults arrive already
-    // validated, and the remaining corner — a resolution naming an id
-    // the inventory cannot hold (k = 0, a stale id) — is insert's
-    // caller-defect range check 0..k, the engine insert seam.
-    (void) inv;
+    for (std::string const &kind : supported_kinds_of(codelet))
+    {
+        if (kind == kind_cuda)
+        {
+            if (inv.has_device_kind(kind_cuda))
+            {
+                return defaults.cuda_node;
+            }
+            continue;
+        }
+        if (kind == kind_cpu)
+        {
+            return defaults.cpu_node; // the host node always exists
+        }
+        std::vector<NodeId> const nodes = inv.devices_of_kind(kind);
+        if (nodes.empty())
+        {
+            continue;
+        }
+        std::lock_guard<std::mutex> const lock(*defaults.other_mu);
+        auto const set = defaults.other->find(kind);
+        return set != defaults.other->end() ? set->second : nodes.front();
+    }
     return std::nullopt;
 }
 
@@ -285,6 +350,9 @@ inline std::uint64_t footprint_of(Codelet &codelet, Task::Buf const *bufs,
     mix_u32(hash, codelet.id());
     // The diagnostic kind label the key has always mixed (Cuda = 1);
     // value kept for key stability.
+    // The kind the footprint mixes is the CONSTANT Kind::Cuda, never
+    // the kind of a node: no profile key may depend on which kinds a
+    // build or an inventory has.
     mix_u32(hash, static_cast<std::uint32_t>(Kind::Cuda));
     if (codelet.footprint_ != nullptr)
     {

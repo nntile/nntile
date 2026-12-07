@@ -282,6 +282,32 @@ void check_before_init_is_loud()
               std::string::npos);
     }
     CHECK(threw);
+
+    // The accessors of the worker kinds: the setter and kind_of are
+    // loud, and the predicate is simply false.
+    for (int which = 0; which < 2; ++which)
+    {
+        threw = false;
+        try
+        {
+            if (which == 0)
+            {
+                nnhaul::set_default_worker("cuda", 0);
+            }
+            else
+            {
+                (void) nnhaul::kind_of(0);
+            }
+        }
+        catch (nnhaul::Error const &err)
+        {
+            threw = true;
+            CHECK(std::string(err.what()).find("before nnhaul::init") !=
+                  std::string::npos);
+        }
+        CHECK(threw);
+    }
+    CHECK(!nnhaul::is_compute_node(0));
 }
 
 } // namespace

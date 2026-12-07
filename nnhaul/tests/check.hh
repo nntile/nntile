@@ -59,3 +59,19 @@ class GpuRuntimeGuard
     GpuRuntimeGuard(GpuRuntimeGuard const &) = delete;
     GpuRuntimeGuard &operator=(GpuRuntimeGuard const &) = delete;
 };
+
+//! A runtime over a worker description, for the tests that name their
+//! kinds (a test kind needs no device).
+class WorkersRuntimeGuard
+{
+  public:
+    explicit WorkersRuntimeGuard(nnhaul::Workers const &workers)
+    {
+        nnhaul::init(workers);
+    }
+
+    ~WorkersRuntimeGuard() { nnhaul::shutdown(); }
+
+    WorkersRuntimeGuard(WorkersRuntimeGuard const &) = delete;
+    WorkersRuntimeGuard &operator=(WorkersRuntimeGuard const &) = delete;
+};

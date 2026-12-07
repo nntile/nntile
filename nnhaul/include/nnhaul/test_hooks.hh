@@ -38,6 +38,7 @@ namespace nnhaul
 struct NodePoolStats
 {
     bool host = false;             //!< True for the host node's entry.
+    std::string kind;              //!< The node's kind, as kind_of() spells it.
     std::size_t pool_bytes = 0;    //!< The carve, grown at planning time.
     std::uint64_t pool_blocks = 0; //!< pool_bytes / the chunk class.
     std::uint64_t free_blocks = 0; //!< The binding table's free count.
@@ -118,6 +119,7 @@ struct TaskView
     std::uint64_t submit_seq = 0;  //!< Submission sequence number.
     WorkerId worker = worker_unspecified; //!< The resolved node id.
     Kind kind = Kind::Cuda;        //!< The node's class (diagnostic).
+    std::string kind_name;         //!< The node's kind, as kind_of() spells it.
     std::uint64_t footprint = 0;   //!< The diagnostic history key.
     TaskPhase phase = TaskPhase::Submitted; //!< Current phase.
     std::string codelet;           //!< Codelet diagnostic name.
@@ -166,6 +168,11 @@ WorkerId current_worker();
 /*! The compute kind inside a codelet body (the running node's
  * class); Kind::Cpu outside. */
 Kind current_kind();
+
+/*! The name of the compute kind inside a codelet body (the running
+ * node's kind, as kind_of() spells it); "cpu" outside. The pointer is
+ * valid until shutdown(). */
+const char *current_kind_name();
 
 /*! Kernel launches since init (the per-node launch counter's sum). */
 std::uint64_t kernel_launches();

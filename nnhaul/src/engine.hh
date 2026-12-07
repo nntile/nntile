@@ -321,15 +321,19 @@ struct RuntimeState
     //      process exit's act — so this declaration order carries NO
     //      teardown meaning. It serves INIT's exception unwinding only:
     //      a partially built runtime destroys whatever exists, the
-    //      kind's resources before the lanes whose streams they hold,
+    //      kinds' resources before the lanes whose streams they hold,
     //      bridge before the host lane it parks on, lanes before the
     //      pools their streams bind. The host-mint twin's stream is the
     //      recorder's (the kind's), held by the executor: it goes with
     //      the executor, after the host worker stopped and before the
-    //      event pools.
+    //      event pools. The kinds themselves (node_kind) are the
+    //      registry's and outlive every runtime.
 
-    std::unique_ptr<WorkerBackend> kind; // the device kind of this run
-    std::vector<std::string> device_names; // probed, one per device node
+    // Each device node's kind, in execute mode: borrowed from the
+    // worker registry, which outlives the runtime. Empty in simulate
+    // mode, where nothing executes.
+    std::vector<WorkerBackend *> node_kind;
+    std::vector<std::string> device_names; // probed or declared, one per device node
     std::vector<std::uint8_t> peer_bits;   // the probed matrix
     std::unique_ptr<NodeInventory> inv;    // the run's static inventory
     std::vector<std::unique_ptr<EventPool>> event_pools; // step 7
@@ -415,6 +419,10 @@ struct RuntimeState
 
     NodeId default_cuda_node = 0; // the default device setter state
     NodeId default_cpu_node = 0;  // the host node (set at init)
+    // The setter state of each further kind's default node. It has its
+    // own mutex: an insert reads the table without holding R's.
+    std::map<std::string, NodeId> default_other_nodes;
+    std::mutex default_other_mu;
 
     // The pipeline : the seed IS the
     // predecessor's PREDICTED exit fold — advanced at the ISSUE (the
@@ -523,6 +531,9 @@ struct RuntimeState
     // under the mutex when NNHAUL_ISSUE_BREAKDOWN is set. Off by
     // default; never control flow.
     std::unordered_map<std::uint32_t, std::string> codelet_names;
+    // The codelets whose symbols were interned, by codelet id: the
+    // fault census asks them what they support.
+    std::unordered_map<std::uint32_t, Codelet *> codelet_objects;
     std::unordered_map<TaskId, std::string const *> symbol_name;
     std::atomic<bool> body_breakdown_{false};
     std::mutex body_mu;
@@ -551,20 +562,30 @@ std::string profile_sanitize(std::string name);
 //! Validate NNHAUL_CHUNK_SIZE_MB as a catchable init fault.
 void validate_chunk_env();
 
-void engine_init(int ncpu, int ncuda, std::size_t cpu_cap_bytes,
-    std::size_t cuda_cap_bytes_each);
+// The nine init steps over the inventory `workers` describes, each
+// loud on failure; throws nnhaul::Error. `kinds` is resolve_workers()
+// over the same description: the kind of each spec, in order. A
+// simulate-only request goes to engine_init_simulated instead.
+void engine_init(const Workers &workers,
+    std::vector<WorkerBackend *> const &kinds);
 
 // The simulate-only counterpart of engine_init: a virtual inventory, no
-// backends, no CUDA call. Defined in src/simulate.cc.
-void engine_init_simulated(int ncuda,
-    std::vector<std::uint8_t> const &peer,
-    std::size_t cpu_cap_bytes,
-    std::size_t cuda_cap_bytes_each);
+// backends, no CUDA call. Defined in src/simulate.cc. The description
+// was validated before the runtime existed; `peer` is empty (every
+// pair within a kind) or the k*k matrix.
+void engine_init_simulated(const Workers &workers,
+    std::vector<std::uint8_t> const &peer);
+
+// The default node of each kind over the inventory just built: what
+// worker_unspecified resolves to, before any setter.
+void engine_set_default_nodes(RuntimeState &R);
 
 // The process-wide switch set_simulation_mode() consults at init.
 bool simulation_mode_requested();
-// The NNHAUL_SIM_PEERS matrix (empty = all), for the env-driven init path.
-std::vector<std::uint8_t> engine_sim_peer_matrix(int ncuda);
+// The NNHAUL_SIM_PEERS matrix (absent or "all" = every pair), for the
+// env-driven init path; a bit between devices of different kinds is 0.
+std::vector<std::uint8_t> engine_sim_peer_matrix(
+    std::vector<std::string> const &kinds);
 // The final join (every un-retired batch), the trace dump,
 // then resource release in reverse init order. Never throws.
 void engine_shutdown();
@@ -671,20 +692,20 @@ void engine_retire_ops(RuntimeState &R,
 void engine_register_batch(RuntimeState &R, Task *first,
     std::vector<TaskId> &symbols);
 
-// The CUDA kind, the one device kind this tree has; defined in
-// src/cuda_backend.cc and linked only when the kind is built
-// (NNHAUL_CUDA_BACKEND).
-std::unique_ptr<WorkerBackend> make_cuda_worker_backend();
+// The census detail of a task-not-runnable fault (empty for every
+// other fault): the codelet, the kind of the node, and the build fact.
+std::string engine_fault_detail(RuntimeState const &R,
+    CheckResult const &verdict);
 
 // The device launch body factory (the LaunchFn the engine registers
 // per (symbol, node)): the vendor-free half of the TLS facts, the
 // Buffer views from the symbol's shapes, the launch counter, the
-// codelet's CUDA body run through the kind's launcher.
-// `body_name` is the breakdown histogram's stable codelet-name node
-// (null when unknown — the histogram bucket "?").
+// codelet's body for the node's kind (`kernel`, non-null) run through
+// the kind's launcher. `body_name` is the breakdown histogram's stable
+// codelet-name node (null when unknown — the histogram bucket "?").
 LaunchFn engine_device_body(RuntimeState &R, NodeId node,
-    Codelet &codelet, void const *cl_data, std::size_t cl_size,
-    std::vector<BufShape> shapes,
+    Codelet::Kernel kernel, void const *cl_data,
+    std::size_t cl_size, std::vector<BufShape> shapes,
     std::string const *body_name = nullptr);
 
 // The host lane's resolver (set once at init): the FIFO's Launch items

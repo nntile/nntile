@@ -150,6 +150,8 @@ add_library(nnhaul ${NNHAUL_LIBRARY_TYPE}
     src/plan_executor.cc
     src/lru_planner.cc
     src/planner_api.cc
+    src/plugin_load.cc
+    src/worker_api.cc
     src/engine.cc
     src/api.cc
     src/profile.cc
@@ -215,18 +217,21 @@ endif()
 # because only nnhaul's own sources read it.
 target_compile_definitions(nnhaul PRIVATE NNHAUL_VERSION="${PROJECT_VERSION}")
 # Whether the CUDA device kind is linked into this library: defined
-# when it is. The engine asks for the kind directly and refuses execute
-# mode without it.
+# when it is. The worker registry then registers the kind at its first
+# use, and execute mode without any registered kind is refused.
 if(NNHAUL_ENABLE_CUDA)
     target_compile_definitions(nnhaul PRIVATE NNHAUL_CUDA_BACKEND=1)
 endif()
 
 if(NNHAUL_ENABLE_CUDA)
-    # The CUDA device kind: one object target, the only unit of the
+    # The CUDA device kind: one object target, the only part of the
     # library that includes a vendor header, its objects archived into
-    # libnnhaul. It builds with the library's own settings (the include
+    # libnnhaul — the kind itself and its registration in the worker
+    # registry. It builds with the library's own settings (the include
     # directories are the directory's).
-    add_library(nnhaul_cuda_backend OBJECT src/cuda_backend.cc)
+    add_library(nnhaul_cuda_backend OBJECT
+        src/cuda_backend.cc
+        src/cuda_backend_reg.cc)
     set_target_properties(nnhaul_cuda_backend PROPERTIES
         POSITION_INDEPENDENT_CODE ON)
     target_compile_definitions(nnhaul_cuda_backend PRIVATE
@@ -404,6 +409,77 @@ if(NNHAUL_BUILD_TESTS)
     target_compile_definitions(nnhaul_planner_version PRIVATE
         NNHAUL_BAD_PLANNER="$<TARGET_FILE:nnhaul_test_bad_planner>")
     add_dependencies(nnhaul_planner_version nnhaul_test_bad_planner)
+
+    # The worker registry and the NNHAUL_WORKERS loader: the checks
+    # over kinds the tests define themselves, and three refusal
+    # modules — another API version, a missing entry point, a create
+    # that returns no worker.
+    nnhaul_test(worker_registry tests/test_worker_registry.cc tier0)
+    nnhaul_test(worker_version tests/test_worker_version.cc tier0)
+    function(nnhaul_bad_worker fault number)
+        add_library(nnhaul_test_bad_worker_${fault} SHARED
+            tests/bad_worker.cc)
+        target_link_libraries(nnhaul_test_bad_worker_${fault} PRIVATE nnhaul)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(nnhaul_test_bad_worker_${fault} PRIVATE
+                -Wall -Wextra -Werror -Wpedantic)
+        endif()
+        target_compile_definitions(nnhaul_test_bad_worker_${fault} PRIVATE
+            NNHAUL_BAD_WORKER_FAULT=${number})
+        set_target_properties(nnhaul_test_bad_worker_${fault} PROPERTIES
+            OUTPUT_NAME "bad_worker_${fault}" PREFIX "")
+        add_dependencies(nnhaul_worker_version nnhaul_test_bad_worker_${fault})
+    endfunction()
+    nnhaul_bad_worker(version 1)
+    nnhaul_bad_worker(exports 2)
+    nnhaul_bad_worker(null 3)
+    target_compile_definitions(nnhaul_worker_version PRIVATE
+        NNHAUL_BAD_WORKER_VERSION="$<TARGET_FILE:nnhaul_test_bad_worker_version>"
+        NNHAUL_BAD_WORKER_EXPORTS="$<TARGET_FILE:nnhaul_test_bad_worker_exports>"
+        NNHAUL_BAD_WORKER_NULL="$<TARGET_FILE:nnhaul_test_bad_worker_null>"
+        NNHAUL_NO_SUCH_WORKER="$<TARGET_FILE_DIR:nnhaul_test_bad_worker_null>/no_such_worker.so")
+
+    # The null kind: a device kind without hardware (a host worker lane
+    # per device node), the test double that proves a kind registers
+    # and runs without the engine knowing it. One module serves two
+    # tests: linked directly by the one that registers it in the
+    # process, and loaded through NNHAUL_WORKERS by the other.
+    add_library(nnhaul_test_null_worker SHARED tests/null_backend.cc)
+    target_link_libraries(nnhaul_test_null_worker PRIVATE nnhaul)
+    target_include_directories(nnhaul_test_null_worker PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    set_target_properties(nnhaul_test_null_worker PROPERTIES
+        OUTPUT_NAME "null_worker" PREFIX "")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(nnhaul_test_null_worker PRIVATE
+            -Wall -Wextra -Werror -Wpedantic)
+    endif()
+    # Execute mode with no device anywhere. With the CUDA kind the same
+    # binary adds the runtime of two kinds, one CUDA node beside one
+    # null node, which needs the GPU runner.
+    if(NNHAUL_ENABLE_CUDA)
+        nnhaul_test(null_backend tests/test_null_backend.cc tier3)
+        target_compile_definitions(nnhaul_null_backend PRIVATE
+            NNHAUL_CUDA_BACKEND=1)
+    else()
+        nnhaul_test(null_backend tests/test_null_backend.cc tier1)
+    endif()
+    target_link_libraries(nnhaul_null_backend PRIVATE nnhaul_test_null_worker)
+    add_dependencies(nnhaul_null_backend nnhaul_test_null_worker)
+    # The same kind, loaded from the module by the knob.
+    nnhaul_test(worker_plugin tests/test_worker_plugin.cc tier1)
+    target_compile_definitions(nnhaul_worker_plugin PRIVATE
+        NNHAUL_NULL_WORKER="$<TARGET_FILE:nnhaul_test_null_worker>"
+        NNHAUL_NO_SUCH_WORKER="$<TARGET_FILE_DIR:nnhaul_test_null_worker>/no_such_worker.so")
+    add_dependencies(nnhaul_worker_plugin nnhaul_test_null_worker)
+    if(NNHAUL_LIBRARY_TYPE STREQUAL "STATIC")
+        # The null kind uses the engine's own classes, so against the
+        # static archive its module carries a second copy of the engine,
+        # and the loader's identity check refuses it: the suite asserts
+        # that refusal instead of loading the module.
+        target_compile_definitions(nnhaul_worker_plugin PRIVATE
+            NNHAUL_STATIC_HOST=1)
+    endif()
 
     if(TARGET nnhaul_example_greedy_planner)
         nnhaul_test(planner_plugin tests/test_planner_plugin.cc)

@@ -755,7 +755,8 @@ class CudaWorkerBackend final : public WorkerBackend
     std::unique_ptr<HostMemory> make_host_memory() override;
 };
 
-// The CUDA kind, the one this build links; defined in src/cuda_backend.cc.
+// The CUDA kind, the one this build links; defined in src/cuda_backend.cc,
+// and registered in the worker registry by src/cuda_backend_reg.cc.
 std::unique_ptr<WorkerBackend> make_cuda_worker_backend();
 
 } // namespace nnhaul

@@ -76,6 +76,43 @@ does not include `nnhaul/cuda.hh` fails to compile ("`cuda_stream` is not a
 member of `nnhaul`"). `tools/check_vendor_includes.py` keeps the vendor
 headers inside an explicit allowlist.
 
+## Worker kinds: a codelet supports kinds and binds a body for each
+
+A device kind implements the provider interface of `nnhaul/worker.hh`
+and registers itself with `nnhaul::register_worker()`, or is loaded from a
+library by `NNHAUL_WORKERS`. The CUDA kind is registered by a build that has
+it. A runtime's device nodes are described by kind:
+
+```cpp
+// before: the CUDA count alone
+nnhaul::init(0, ncuda, cpu_cap_bytes, cuda_cap_bytes_each);
+
+// now: the same inventory, by kind (the form above is kept)
+nnhaul::Workers workers;
+workers.devices.push_back(
+    nnhaul::WorkerSpec{nnhaul::kind_cuda, ncuda, cuda_cap_bytes_each, ""});
+workers.host_cap_bytes = cpu_cap_bytes;
+nnhaul::init(workers);
+```
+
+`nntile::Context` takes the same description (`Context(workers, verbose)`;
+`Context(ncuda, ...)` is kept). One spec per kind, and at most one real kind
+per runtime for now.
+
+A codelet's constructor binds the CPU and the CUDA bodies as before. A
+further kind's body is bound by `Codelet::set_body(kind, body)`, and a kind
+a build has no bodies for is declared by `Codelet::declare_kind(kind)`:
+plans are checked against the kinds a codelet supports, execution against
+the kinds it has a body for.
+
+- `nnhaul::Kind` gains `Other`, for any kind beyond the two built-in names.
+  A `switch` over it needs the new value or a `default`; the kind's name is
+  in `TaskView::kind_name` and from `nnhaul::current_kind_name()`.
+- `NodePoolStats` gains `kind`; `nnhaul::kind_of(node)`,
+  `nnhaul::is_compute_node(node)` and `nnhaul::set_default_worker(kind,
+  node)` are new. Both structs and the enum changed layout: rebuild every
+  reader of `nnhaul/test_hooks.hh` and of `Kind`.
+
 ## Other removals
 
 - `NNTILE_DISABLED_KERNELS`, kernel-family scopes, and the seven deleted

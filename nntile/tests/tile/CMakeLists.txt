@@ -93,6 +93,8 @@ set(TESTS_TILE_ROOT_CATCH2
     "execution_daemon"
     "remote_execution_driver"
     "phase_session"
+    "simulate_graph"
+    "context_workers"
 )
 
 
@@ -111,10 +113,14 @@ foreach(test IN LISTS TESTS_TILE_CATCH2)
 endforeach()
 
 foreach(test IN LISTS TESTS_TILE_ROOT_CATCH2)
-    # The wire framing only: tier0, the libraries and no runtime.
+    # The wire framing only: tier0, the libraries and no runtime. The
+    # simulated graph and the context over a worker description: tier1,
+    # a runtime without hardware.
     set(_tile_labels "")
     if(test STREQUAL "remote_execution_driver")
         set(_tile_labels "tier0")
+    elseif(test STREQUAL "simulate_graph" OR test STREQUAL "context_workers")
+        set(_tile_labels "tier1")
     endif()
     add_test_set(TARGET_NAME tests_tile_${test}
         EXEC_NAME test_${test}

@@ -20,6 +20,8 @@
 #include <nntile/defs.h>
 
 // Third-party headers
+#include <nnhaul/nnhaul.hh>
+
 // Other NNTile headers
 
 namespace nntile
@@ -44,7 +46,7 @@ public:
     // std::unordered_map<std::string, Index> default_tile_size;
 
     //! Constructor of the context
-    /*! The only way to initialize the context is to call this constructor.
+    /*! A context is initialized by this constructor or the one below.
     * @param[in] ncuda: only one CUDA worker exists. Values <= 0 select it;
     *      values > 1 are rejected. Select the GPU with
     *      ``CUDA_VISIBLE_DEVICES``; ``NNHAUL_DEVICES`` is rejected.
@@ -59,6 +61,26 @@ public:
         std::size_t cpu_cap_bytes=0,
         std::size_t cuda_cap_bytes_each=0
     );
+
+    //! Constructor of the context over a worker description
+    /*! The same runtime as the constructor above, over the device nodes
+    * ``workers`` describes (NNHaul's ``init(const Workers&)``): their
+    * kinds, caps and names. The description names exactly one compute
+    * worker, whatever its kind; ``NNHAUL_DEVICES`` is rejected.
+    * @param[in] workers: the device nodes of the runtime
+    * @param[in] verbose: whether verbose output is enabled
+    */
+    Context(const ::nnhaul::Workers &workers, int verbose=0);
+
+    //! The one owner of the "exactly one compute worker" limit
+    /*! Throws std::runtime_error for ``n`` above 1; a value at or below
+    * 0 selects the one default worker. NNTile 2.0 places every task of a
+    * process on one compute worker: the chunked tile transport is
+    * single-device, and no placement of a graph over several workers
+    * exists. Lifted when multi-worker placement arrives.
+    * @param[in] n: compute workers a caller asks for
+    */
+    static void validate_compute_worker_count(int n);
 
     //! Destructor of the context
     ~Context()

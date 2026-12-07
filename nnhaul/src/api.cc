@@ -22,6 +22,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "engine.hh"
+#include "worker_api.hh"
 #include <nnhaul/profile.hh>
 
 #include <algorithm>
@@ -31,6 +32,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -227,6 +229,217 @@ std::uint32_t Codelet::id() const { return id_; }
 bool Codelet::has_cuda() const { return cuda_ != nullptr; }
 bool Codelet::has_cpu() const { return cpu_ != nullptr; }
 std::string const &Codelet::name() const { return name_; }
+
+// ---- the codelets' kinds ----
+
+namespace
+{
+
+// What a codelet declares or binds beyond its two constructor slots,
+// keyed by the codelet's id. The Codelet's layout is unchanged: "cpu"
+// and "cuda" stay cpu_ and cuda_, and a further kind lives here. Ids
+// are never reused and a codelet outlives every task inserted with it,
+// so the process-wide table needs no removal.
+struct ExtraKinds
+{
+    std::vector<std::string> declared; // every declared kind, in order
+    std::vector<std::pair<std::string, Codelet::Kernel>> bodies;
+};
+
+std::mutex &kinds_mutex()
+{
+    static std::mutex mu;
+    return mu;
+}
+
+std::map<std::uint32_t, ExtraKinds> &kinds_table()
+{
+    static std::map<std::uint32_t, ExtraKinds> table;
+    return table;
+}
+
+void check_kind_name(char const *kind)
+{
+    if (kind == nullptr || *kind == '\0')
+    {
+        throw Error("nnhaul::Codelet: a kind is named by a non-empty "
+                    "string");
+    }
+}
+
+bool is_declared(ExtraKinds const &extra, std::string const &kind)
+{
+    return std::find(extra.declared.begin(), extra.declared.end(), kind)
+        != extra.declared.end();
+}
+
+} // namespace
+
+void Codelet::declare_kind(const char *kind)
+{
+    check_kind_name(kind);
+    std::lock_guard<std::mutex> lock(kinds_mutex());
+    ExtraKinds &extra = kinds_table()[id_];
+    if (!is_declared(extra, kind))
+    {
+        extra.declared.emplace_back(kind);
+    }
+}
+
+void Codelet::set_body(const char *kind, Kernel body)
+{
+    check_kind_name(kind);
+    std::string const name(kind);
+    if (name == kind_cpu || name == kind_cuda)
+    {
+        (name == kind_cuda ? cuda_ : cpu_) = body;
+        if (body == nullptr)
+        {
+            // Unbinding keeps the declaration the binding implied, as
+            // it does for a further kind.
+            std::lock_guard<std::mutex> lock(kinds_mutex());
+            ExtraKinds &extra = kinds_table()[id_];
+            if (!is_declared(extra, name))
+            {
+                extra.declared.emplace_back(name);
+            }
+        }
+        return;
+    }
+    std::lock_guard<std::mutex> lock(kinds_mutex());
+    ExtraKinds &extra = kinds_table()[id_];
+    for (auto it = extra.bodies.begin(); it != extra.bodies.end(); ++it)
+    {
+        if (it->first == name)
+        {
+            // A null body unbinds; the declaration stays.
+            if (body == nullptr)
+            {
+                extra.bodies.erase(it);
+            }
+            else
+            {
+                it->second = body;
+            }
+            return;
+        }
+    }
+    if (!is_declared(extra, name))
+    {
+        extra.declared.emplace_back(name);
+    }
+    if (body != nullptr)
+    {
+        extra.bodies.emplace_back(name, body);
+    }
+}
+
+bool Codelet::has_body(const char *kind) const
+{
+    check_kind_name(kind);
+    std::string const name(kind);
+    if (name == kind_cpu)
+    {
+        return cpu_ != nullptr;
+    }
+    if (name == kind_cuda)
+    {
+        return cuda_ != nullptr;
+    }
+    std::lock_guard<std::mutex> lock(kinds_mutex());
+    auto const &table = kinds_table();
+    auto const it = table.find(id_);
+    if (it == table.end())
+    {
+        return false;
+    }
+    for (auto const &bound : it->second.bodies)
+    {
+        if (bound.first == name)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Codelet::supports_kind(const char *kind) const
+{
+    if (has_body(kind))
+    {
+        return true;
+    }
+    std::lock_guard<std::mutex> lock(kinds_mutex());
+    auto const &table = kinds_table();
+    auto const it = table.find(id_);
+    return it != table.end() && is_declared(it->second, std::string(kind));
+}
+
+Codelet::Kernel codelet_body(Codelet const &codelet,
+    std::string const &kind)
+{
+    if (kind == kind_cpu)
+    {
+        return codelet.cpu_;
+    }
+    if (kind == kind_cuda)
+    {
+        return codelet.cuda_;
+    }
+    std::lock_guard<std::mutex> lock(kinds_mutex());
+    auto const &table = kinds_table();
+    auto const it = table.find(codelet.id());
+    if (it == table.end())
+    {
+        return nullptr;
+    }
+    for (auto const &bound : it->second.bodies)
+    {
+        if (bound.first == kind)
+        {
+            return bound.second;
+        }
+    }
+    return nullptr;
+}
+
+std::vector<std::string> supported_kinds_of(Codelet const &codelet)
+{
+    std::vector<std::string> out;
+    auto push = [&out](char const *kind) {
+        if (std::find(out.begin(), out.end(), std::string(kind))
+            == out.end())
+        {
+            out.emplace_back(kind);
+        }
+    };
+    std::lock_guard<std::mutex> lock(kinds_mutex());
+    auto const &table = kinds_table();
+    auto const it = table.find(codelet.id());
+    ExtraKinds const *extra = it == table.end() ? nullptr : &it->second;
+    bool const cuda_declared =
+        extra != nullptr && is_declared(*extra, std::string(kind_cuda));
+    bool const cpu_declared =
+        extra != nullptr && is_declared(*extra, std::string(kind_cpu));
+    // The fixed walk order: cuda, then cpu, then the further kinds in
+    // the order they were declared.
+    if (codelet.cuda_ != nullptr || cuda_declared)
+    {
+        push(kind_cuda);
+    }
+    if (codelet.cpu_ != nullptr || cpu_declared)
+    {
+        push(kind_cpu);
+    }
+    if (extra != nullptr)
+    {
+        for (std::string const &kind : extra->declared)
+        {
+            push(kind.c_str());
+        }
+    }
+    return out;
+}
 
 // ---- Handle ----
 
@@ -522,17 +735,20 @@ void insert(Codelet &codelet,
     }
     else
     {
-        // The lowest-numbered node of the codelet's
-        // runnable set, with the engine's setter state — evaluated
-        // once at submit and recorded with the task. A codelet with
-        // neither body has no runnable node: a loud caller defect.
-        std::optional<NodeId> resolved = default_node_of(codelet,
-            *R->inv, R->default_cuda_node, R->default_cpu_node);
+        // The default node of the first supported kind, in the walk
+        // order, that has a node in the inventory, with the engine's
+        // setter state — evaluated once at submit and recorded with the
+        // task. A codelet with no kind the inventory has has no runnable
+        // node: a loud caller defect.
+        std::optional<NodeId> resolved = default_node_of(codelet, *R->inv,
+            KindDefaults{R->default_cuda_node, R->default_cpu_node,
+                &R->default_other_nodes, &R->default_other_mu});
         if (!resolved.has_value())
         {
             throw Error("codelet \"" + codelet.name() +
-                        "\" has neither a CUDA nor a CPU kernel body — "
-                        "runnable on no node (worker_unspecified cannot "
+                        "\" has neither a CUDA nor a CPU kernel body, "
+                        "nor a declared kind this runtime has a node of "
+                        "— runnable on no node (worker_unspecified cannot "
                         "resolve)");
         }
         node = *resolved;
@@ -695,6 +911,48 @@ int device_index()
 
 // ---- the workers and the setters  ----
 
+namespace
+{
+
+std::string nodes_list(std::vector<NodeId> const &nodes)
+{
+    std::string out;
+    for (NodeId n : nodes)
+    {
+        if (!out.empty())
+        {
+            out += ", ";
+        }
+        out += std::to_string(n);
+    }
+    return out.empty() ? "none" : out;
+}
+
+std::string kinds_list(NodeInventory const &inv)
+{
+    std::vector<std::string> kinds;
+    for (std::size_t d = 0; d < inv.device_count(); ++d)
+    {
+        std::string const &kind = inv.kind_of(static_cast<NodeId>(d));
+        if (std::find(kinds.begin(), kinds.end(), kind) == kinds.end())
+        {
+            kinds.push_back(kind);
+        }
+    }
+    std::string out;
+    for (std::string const &kind : kinds)
+    {
+        if (!out.empty())
+        {
+            out += ", ";
+        }
+        out += kind;
+    }
+    return out;
+}
+
+} // namespace
+
 WorkerId host_worker()
 {
     RuntimeState *R = rt.get();
@@ -720,6 +978,18 @@ void set_default_cuda_worker(WorkerId id)
                     "): must name a DEVICE node (0.." +
                     std::to_string(R->inv->device_count() - 1) + ")");
     }
+    // A device node of another kind is no CUDA default: it is the node
+    // a CUDA-body codelet resolves to, and it must be one that body
+    // runs on.
+    std::string const &kind = R->inv->kind_of(static_cast<NodeId>(id));
+    if (kind != kind_cuda)
+    {
+        throw Error("nnhaul::set_default_cuda_worker(" +
+                    std::to_string(id) + "): node " + std::to_string(id) +
+                    " is of kind \"" + kind + "\", not \"cuda\" — the "
+                    "CUDA default must name a CUDA node (cuda nodes: " +
+                    nodes_list(R->inv->devices_of_kind(kind_cuda)) + ")");
+    }
     std::lock_guard<std::mutex> lock(R->mu);
     R->default_cuda_node = static_cast<NodeId>(id);
 }
@@ -743,6 +1013,80 @@ void set_default_cpu_worker(WorkerId id)
     R->default_cpu_node = R->inv->host_id();
 }
 
+void set_default_worker(const char *kind, WorkerId id)
+{
+    RuntimeState *R = rt.get();
+    if (R == nullptr)
+    {
+        throw Error("nnhaul::set_default_worker before nnhaul::init");
+    }
+    if (kind == nullptr || *kind == '\0')
+    {
+        throw Error("nnhaul::set_default_worker: a kind is named by a "
+                    "non-empty string");
+    }
+    std::string const name(kind);
+    std::vector<NodeId> const nodes = name == kind_cpu
+        ? std::vector<NodeId>{R->inv->host_id()}
+        : R->inv->devices_of_kind(name);
+    if (nodes.empty())
+    {
+        throw Error("nnhaul::set_default_worker(\"" + name + "\", " +
+                    std::to_string(id) + "): the runtime has no node of "
+                    "that kind (its kinds: " + kinds_list(*R->inv) + ")");
+    }
+    if (id < 0
+        || std::find(nodes.begin(), nodes.end(),
+               static_cast<NodeId>(id)) == nodes.end())
+    {
+        throw Error("nnhaul::set_default_worker(\"" + name + "\", " +
+                    std::to_string(id) +
+                    "): must name a node of that kind (" + name +
+                    " nodes: " + nodes_list(nodes) + ")");
+    }
+    if (name == kind_cuda)
+    {
+        std::lock_guard<std::mutex> lock(R->mu);
+        R->default_cuda_node = static_cast<NodeId>(id);
+    }
+    else if (name == kind_cpu)
+    {
+        std::lock_guard<std::mutex> lock(R->mu);
+        R->default_cpu_node = static_cast<NodeId>(id);
+    }
+    else
+    {
+        // Its own mutex: an insert reads this table without R's.
+        std::lock_guard<std::mutex> lock(R->default_other_mu);
+        R->default_other_nodes[name] = static_cast<NodeId>(id);
+    }
+}
+
+const char *kind_of(WorkerId node)
+{
+    RuntimeState *R = rt.get();
+    if (R == nullptr)
+    {
+        throw Error("nnhaul::kind_of before nnhaul::init");
+    }
+    if (node < 0 || static_cast<std::size_t>(node) >= R->inv->node_count())
+    {
+        throw Error("nnhaul::kind_of(" + std::to_string(node) +
+                    "): no such node (the runtime has 0.." +
+                    std::to_string(R->inv->node_count() - 1) + ")");
+    }
+    return R->inv->kind_of(static_cast<NodeId>(node)).c_str();
+}
+
+bool is_compute_node(WorkerId node)
+{
+    RuntimeState *R = rt.get();
+    // A predicate: no runtime, or an id that names no node, is simply
+    // not a compute node.
+    return R != nullptr && node >= 0
+        && static_cast<std::size_t>(node) < R->inv->device_count();
+}
+
 const char *node_name(WorkerId id)
 {
     RuntimeState *R = rt.get();
@@ -760,16 +1104,15 @@ const char *node_name(WorkerId id)
     {
         return "host";
     }
-    // A simulated inventory probed nothing: it has no kind object and
-    // no device names, and its device nodes are CUDA nodes, as
-    // init_simulated documents them.
-    char const *const kind = R->kind != nullptr ? R->kind->name() : "cuda";
+    // A device's name is the probed one, else the one its spec
+    // declared (a simulated inventory probed nothing), else the name
+    // of its kind.
     std::size_t const index = static_cast<std::size_t>(id);
     if (index < R->device_names.size() && !R->device_names[index].empty())
     {
         return R->device_names[index].c_str();
     }
-    return kind;
+    return R->inv->kind_of(static_cast<NodeId>(id)).c_str();
 }
 
 // ---- the duration model's loading surface  ----
@@ -913,20 +1256,24 @@ namespace
 
 } // namespace
 
-void init(int ncpu,
-    int ncuda,
-    std::size_t cpu_cap_bytes,
-    std::size_t cuda_cap_bytes_each)
+void init(const Workers &workers)
 {
     std::lock_guard<std::mutex> api_lock(api_mu);
     if (rt != nullptr)
     {
         throw Error("nnhaul::init was already called");
     }
-    if (ncuda < 1)
+    // A malformed description, and — in execute mode — a kind that is
+    // not registered or two real kinds, are loud here, while nothing
+    // exists to unwind.
+    std::vector<WorkerBackend *> kinds;
+    if (simulation_mode_requested())
     {
-        throw Error("nnhaul::init needs at least one CUDA device "
-            "(ncuda >= 1): the host-only configuration is not supported");
+        validate_workers(workers, "nnhaul::init");
+    }
+    else
+    {
+        kinds = resolve_workers(workers);
     }
     // Validate/initialize the runtime chunk class first: one malformed
     // NNHAUL_CHUNK_SIZE_MB is a loud init fault, never a mid-run one.
@@ -935,13 +1282,38 @@ void init(int ncpu,
     rt = std::make_unique<RuntimeState>();
     try
     {
-        engine_init(ncpu, ncuda, cpu_cap_bytes, cuda_cap_bytes_each);
+        engine_init(workers, kinds);
     }
     catch (...)
     {
         rt.reset();
         throw;
     }
+}
+
+void init(int ncpu,
+    int ncuda,
+    std::size_t cpu_cap_bytes,
+    std::size_t cuda_cap_bytes_each)
+{
+    if (ncuda < 1)
+    {
+        throw Error("nnhaul::init needs at least one CUDA device "
+            "(ncuda >= 1): the host-only configuration is not supported");
+    }
+    // ncpu is a compatibility parameter — the host node
+    // exists exactly once — accepting exactly 0 or 1, else loud.
+    if (ncpu != 0 && ncpu != 1)
+    {
+        throw Error("nnhaul::init: ncpu of " + std::to_string(ncpu) +
+                    " is neither 0 nor 1 — the host node exists exactly "
+                    "once ");
+    }
+    Workers workers;
+    workers.devices.push_back(WorkerSpec{
+        kind_cuda, ncuda, cuda_cap_bytes_each, std::string()});
+    workers.host_cap_bytes = cpu_cap_bytes;
+    init(workers);
 }
 
 void shutdown()
@@ -999,6 +1371,7 @@ Stats stats()
             NodeId const node = static_cast<NodeId>(n);
             NodePoolStats p;
             p.host = inv.is_host(node);
+            p.kind = inv.kind_of(node);
             p.pool_blocks = inv.pool_cardinality(node);
             p.pool_bytes = p.pool_blocks * chunk_class_bytes();
             p.free_blocks = p.pool_blocks > bound[n]
@@ -1024,6 +1397,7 @@ Stats stats()
         NodeId const node = static_cast<NodeId>(n);
         NodePoolStats p;
         p.host = inv.is_host(node);
+        p.kind = inv.kind_of(node);
         p.pool_blocks = inv.pool_cardinality(node);
         p.pool_bytes = p.pool_blocks * chunk_class_bytes();
         p.free_blocks = R->executor != nullptr
@@ -1153,7 +1527,8 @@ std::vector<TaskView> tasks()
         TaskView v;
         v.submit_seq = t->submit_seq;
         v.worker = static_cast<WorkerId>(t->node);
-        v.kind = R->inv->is_host(t->node) ? Kind::Cpu : Kind::Cuda;
+        v.kind = R->inv->kind_enum_of(t->node);
+        v.kind_name = R->inv->kind_of(t->node);
         v.footprint = t->footprint;
         v.phase = TaskPhase::Submitted;
         v.codelet = t->codelet != nullptr ? t->codelet->name()
@@ -1185,11 +1560,24 @@ WorkerId current_worker()
 
 Kind current_kind()
 {
-    if (!tls.in_kernel)
+    RuntimeState *R = rt.get();
+    if (!tls.in_kernel || R == nullptr)
     {
         return Kind::Cpu;
     }
-    return tls.host_node ? Kind::Cpu : Kind::Cuda;
+    // The node's kind as the inventory states it — never inferred from
+    // the node's being a device node.
+    return R->inv->kind_enum_of(static_cast<NodeId>(tls.node));
+}
+
+const char *current_kind_name()
+{
+    RuntimeState *R = rt.get();
+    if (!tls.in_kernel || R == nullptr)
+    {
+        return kind_cpu;
+    }
+    return R->inv->kind_of(static_cast<NodeId>(tls.node)).c_str();
 }
 
 std::uint64_t kernel_launches()

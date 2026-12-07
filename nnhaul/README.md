@@ -87,6 +87,16 @@ There is no MPI, no distributed layer, no disk spill.
   `NNHAUL_DEVICES` selects k devices; peer-probed channels carry
   device-to-device COPYs directly, and pairs without a hardware path
   stage through the host.
+- **Worker kinds.** A device kind provides device nodes through the
+  provider interface of `nnhaul/worker.hh`. The CUDA kind is built in
+  when the build has it; `nnhaul::init(const Workers&)` describes the
+  device nodes by kind, and `NNHAUL_WORKERS` loads further kinds from
+  libraries. One spec per kind, and one real kind per runtime for now
+  (a kind flagged `test_only` may join it); devices of different kinds
+  exchange tiles through the host. A lane waits the events of its own
+  kind: the CUDA kind waits CUDA events only, so in a runtime of two
+  kinds every wait it would owe the other kind is a loud refusal,
+  never a wrong order.
 - **Pipelined batch execution.** `signal_graph_end()` closes and
   issues a batch without waiting, so the next batch's host-side graph
   build overlaps this batch's device work (depth 2).
@@ -338,6 +348,13 @@ init or at first use (never a silent substitution).
   head start above the limit is a loud init error, never clamped).
   NO preallocation by default (the rule); the growth episode still runs
   at the first demand, past the head start, to the wall.
+- `NNHAUL_WORKERS` — `:`-separated libraries, each exporting
+  `nnhaul_worker_api_version()` and `nnhaul_create_worker()` (the
+  provider interface of `nnhaul/worker.hh`), loaded once per process
+  by `init(const Workers&)` in execute mode. A library that fails the
+  API-version or the engine-identity check (the planner loader's
+  checks) is a loud init error. A simulated inventory needs names,
+  not libraries.
 - `NNHAUL_SIMULATE` — `1` starts the whole runtime in simulate-only
   mode. `NNHAUL_SIM_PEERS` (`all` / `none` / `a>b,c>d`) selects the virtual
   peer matrix for that path (see `docs/simulation.md`).

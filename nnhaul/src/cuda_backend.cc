@@ -718,10 +718,24 @@ void CudaLaneOps::wait_from(EventPool &pool, EventHandle e)
     // waits the source device's mint; resolving pool-relative indices
     // against the consumer's pool would wait an unrelated event.
     auto *cuda_pool = dynamic_cast<CudaEventPool *>(&pool);
+    if (cuda_pool == events_)
+    {
+        wait(e); // this lane's own pool
+        return;
+    }
     if (cuda_pool == nullptr)
     {
-        wait(e);
-        return;
+        // Another kind's pool: a handle of a provision this kind has no
+        // event for. Waiting "the same index" here would be an unrelated
+        // event of this lane — a silent wrong order — so the wait is
+        // refused: the CUDA kind waits CUDA events only, and a transfer
+        // from a device of another kind into a CUDA node is not
+        // supported until several real kinds share a runtime.
+        throw std::runtime_error(
+            "cuda backend: a lane on device " + std::to_string(ordinal_)
+            + " was asked to wait an event of another kind's pool — the "
+            "CUDA kind waits CUDA events only; a copy from a device of "
+            "another kind into a CUDA node is refused");
     }
     cudaError_t err = cudaStreamWaitEvent(stream_, cuda_pool->raw(e), 0);
     if (err != cudaSuccess)

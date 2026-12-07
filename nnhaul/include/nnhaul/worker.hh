@@ -11,7 +11,8 @@
  * things the engine needs from a kind to run device nodes — the probe,
  * the event pools, the execution lanes with their arenas, the transfer
  * channels, the per-device resources, the launcher that runs a codelet
- * body with them set, the host-mint twin, and the host node's memory.
+ * body with them set, the host-mint twin, and the host node's memory —
+ * and the registry a runtime's worker description draws its kinds from.
  * Everything here is vendor-free; a kind's own types and headers live
  * beside its realization (nnhaul/cuda.hh for the CUDA accessors).
  *
@@ -27,8 +28,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -38,7 +41,9 @@ namespace nnhaul
 // ---- what a kind hands the engine, and what the engine hands back ----
 
 /*! One device of the kind as the probe found it: the kind's own number
- * for it (a CUDA ordinal) and the name the driver reports for it. */
+ * for it (a CUDA ordinal) and the name the driver reports for it. A
+ * device with no name is reported through node_name() under the name
+ * its WorkerSpec declared, else under the kind's own. */
 struct DeviceSpec
 {
     int ordinal = 0;  //!< The kind's number of the device.
@@ -123,12 +128,35 @@ class HostMemory
 
 /*! Aligned heap memory: the source of a runtime whose device kind
  * does not need pinned pages. A segment is zeroed like a pinned one, so
- * a block's first reader sees the same bytes either way. */
+ * a block's first reader sees the same bytes either way. Defined here
+ * in full: it is the provider interface's own default (make_host_memory),
+ * so a kind that overrides nothing else needs no object of the engine,
+ * and a kind built as a module against a static engine carries none. */
 class HeapMemory final : public HostMemory
 {
   public:
-    void *allocate(std::size_t bytes) override;
-    bool deallocate(void *ptr, std::size_t bytes) noexcept override;
+    void *allocate(std::size_t bytes) override
+    {
+        // One over-aligned allocation, zeroed like a pinned segment: a
+        // block's first reader sees the same bytes from either source.
+        void *seg = nullptr;
+        try
+        {
+            seg = ::operator new(bytes, std::align_val_t{64});
+        }
+        catch (...)
+        {
+            return nullptr; // the ladder owns the decision
+        }
+        std::memset(seg, 0, bytes);
+        return seg;
+    }
+
+    bool deallocate(void *ptr, std::size_t /*bytes*/) noexcept override
+    {
+        ::operator delete(ptr, std::align_val_t{64});
+        return true;
+    }
 };
 
 /*! The process-wide heap source (it carries no state). */
@@ -138,9 +166,10 @@ HostMemory &heap_memory();
 
 /*! What the engine needs from a device kind. The engine calls the
  * probe operations once, in order (probe, probe_peers, enable_peers),
- * then asks for pools, lanes, channels, resources, the host memory and
- * the recorder once at init, and for a launcher per (task symbol,
- * node) when a symbol is first seen on that node. A realization throws
+ * then asks for pools, lanes, channels and resources once at init, for
+ * the host memory and the recorder once at init from the kind of
+ * device node 0 alone, and for a launcher per (task symbol, node) when
+ * a symbol is first seen on that node. A realization throws
  * std::runtime_error (or nnhaul::Error) on every failure; nothing is
  * silently skipped. */
 class WorkerBackend
@@ -148,16 +177,21 @@ class WorkerBackend
   public:
     virtual ~WorkerBackend() = default;
 
-    /*! The kind's name, "cuda". */
+    /*! The kind's name, as a WorkerSpec names it ("cuda" for the CUDA
+     * kind, nnhaul/nnhaul.hh). */
     virtual char const *name() const = 0;
 
     /*! True for a kind that exists for the tests only. It executes no
-     * product codelet and never stands in for a product kind. */
+     * product codelet and never stands in for a product kind. A
+     * runtime has at most one real kind; a kind flagged here may join
+     * it. */
     virtual bool test_only() const { return false; }
 
     // 1 probe
-    /*! The `count` devices the run uses, in ascending NodeId order.
-     * The selection is the kind's (NNHAUL_DEVICES for CUDA). */
+    /*! The `count` devices the run uses, in ascending NodeId order:
+     * node d of the inventory is the d-th one. Asked once per runtime,
+     * with the count of the one WorkerSpec that names the kind. The
+     * selection is the kind's (NNHAUL_DEVICES for CUDA). */
     virtual std::vector<DeviceSpec> probe(int count) = 0;
     /*! Whether each device can copy straight into each other one: k*k
      * row-major bits, bit[i*k + j] set iff source i reaches
@@ -204,16 +238,43 @@ class WorkerBackend
     /*! Records an event of `pool` at once on the calling thread (the
      * host worker's) position, so a device lane can wait a mint of the
      * host lane. The returned function owns every resource it needs
-     * and may be copied; the resources go when the last copy does. */
+     * and may be copied; the resources go when the last copy does.
+     * Asked of the kind of device node 0 alone: the host-mint twins
+     * are its family's, and a lane waits them natively only within its
+     * own kind. */
     virtual std::function<void(EventHandle)> make_host_mint_recorder(
         DeviceSpec const &device, EventPool &pool) = 0;
     /*! Where the host pool's segments come from while the kind is in
      * use: page-locked pages when the kind copies them by DMA, aligned
-     * heap otherwise. */
+     * heap otherwise. Asked of the kind of device node 0 alone. */
     virtual std::unique_ptr<HostMemory> make_host_memory()
     {
         return std::make_unique<HeapMemory>();
     }
 };
+
+// ---- the registry of device kinds ----
+
+/*! The version of the interface above that a kind was built against.
+ * A kind loaded from a library reports it (load_worker). */
+inline constexpr std::uint32_t kWorkerApiVersion = 1;
+
+/*! Registers a kind, so that a Workers description may name it. The
+ * in-tree CUDA kind registers itself when the build has it; a kind
+ * defined in a process calls this once, before any init. The kind is
+ * borrowed: it must outlive every runtime. A second kind of the same
+ * name is a loud nnhaul::Error. */
+void register_worker(WorkerBackend &kind);
+
+/*! Loads a kind from a shared library — what init() does for every
+ * path NNHAUL_WORKERS lists (":"-separated). The library must export
+ *   extern "C" std::uint32_t nnhaul_worker_api_version();
+ *   extern "C" nnhaul::WorkerBackend* nnhaul_create_worker();
+ * report kWorkerApiVersion, and share this engine's build (the checks
+ * are the planner loader's). One load and one create per path per
+ * process; the handle stays open, and the kind lives as long as the
+ * process, registered under its name. Every failure is a loud
+ * nnhaul::Error naming NNHAUL_WORKERS, the path and the cause. */
+WorkerBackend &load_worker(const char *path);
 
 } // namespace nnhaul

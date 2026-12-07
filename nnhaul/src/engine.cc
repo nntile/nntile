@@ -906,6 +906,7 @@ void run_plan(RuntimeState &R, Plan &plan,
             verdict.census.has_value()
                 ? "check-time census: " + census_text(*verdict.census)
                 : "check-time census: " + verdict.fault;
+        msg += engine_fault_detail(R, verdict);
         std::fprintf(stderr, "nnhaul: %s\n", msg.c_str());
         R.set_error(msg);
         throw Error(msg);
@@ -1206,8 +1207,14 @@ TaskId engine_intern_symbol(RuntimeState &R, Codelet &codelet,
     }
     R.symbol_of.emplace(std::move(key), id);
     // The executability row and the duration key map the SYMBOL (one
-    // row per symbol family, not per instance).
-    R.runnable.add(id, runnable_nodes_of(codelet, *R.inv));
+    // row per symbol family, not per instance). A simulated runtime
+    // checks plans against the kinds the codelet DECLARES, an executing
+    // one against the kinds it has a BODY for: the same codelet plans
+    // the same in a build without a kind's bodies and in a build with
+    // them.
+    R.runnable.add(id, runnable_nodes_of(codelet, *R.inv,
+        R.simulated_mode ? Runnability::Declared
+                         : Runnability::Executable));
     R.task_codelet.emplace(id, codelet.id());
     {
         std::string key = "codelet=" + profile_sanitize(codelet.name()) +
@@ -1223,6 +1230,7 @@ TaskId engine_intern_symbol(RuntimeState &R, Codelet &codelet,
     {
         std::lock_guard<std::mutex> lock(R.body_mu);
         R.codelet_names.emplace(codelet.id(), codelet.name());
+        R.codelet_objects.emplace(codelet.id(), &codelet);
     }
     if (!sym_hex.empty())
     {
@@ -1291,7 +1299,17 @@ void engine_ensure_symbol_registered(RuntimeState &R, TaskId symbol,
             body_name = it->second;
         }
     }
-    auto body = engine_device_body(R, node, codelet, cl_data, cl_size,
+    // The body of the node's kind. A symbol with none — the codelet
+    // declares the kind but this build binds no body for it — is
+    // registered nowhere: the plan check refuses its TILE_OPs before
+    // anything could launch.
+    Codelet::Kernel const kernel =
+        codelet_body(codelet, R.inv->kind_of(node));
+    if (kernel == nullptr)
+    {
+        return;
+    }
+    auto body = engine_device_body(R, node, kernel, cl_data, cl_size,
         shapes, body_name);
     if (R.executor != nullptr &&
         R.executor->deferral_trailing(
@@ -1313,18 +1331,75 @@ void engine_ensure_symbol_registered(RuntimeState &R, TaskId symbol,
 
 // ---- the registration records  ----
 
+// The detail of the one check fault that is a fact about the BUILD and
+// not about the plan: a TILE_OP on a node whose kind the codelet has no
+// body for. The census says which codelet, which kind, and what to do
+// about it; every other fault adds nothing.
+std::string engine_fault_detail(RuntimeState const &R,
+    CheckResult const &verdict)
+{
+    if (verdict.fault != "task-not-runnable" || !verdict.op.has_value()
+        || verdict.op->kind != PlanOpKind::TileOp)
+    {
+        return std::string();
+    }
+    PlanOp const &op = *verdict.op;
+    NodeId const node = op.u.tile_op.node;
+    if (static_cast<std::size_t>(node) >= R.inv->node_count())
+    {
+        return std::string(); // a node outside the inventory: the census's own
+    }
+    std::string const &kind = R.inv->kind_of(node);
+    std::string name = "?";
+    Codelet *codelet = nullptr;
+    {
+        auto const tc = R.task_codelet.find(op.u.tile_op.task);
+        if (tc != R.task_codelet.end())
+        {
+            auto const nm = R.codelet_names.find(tc->second);
+            if (nm != R.codelet_names.end())
+            {
+                name = nm->second;
+            }
+            auto const co = R.codelet_objects.find(tc->second);
+            codelet = co == R.codelet_objects.end() ? nullptr
+                                                    : co->second;
+        }
+    }
+    std::string out = "; task-not-runnable: codelet \"" + name
+        + "\" on node " + std::to_string(node) + " (kind \"" + kind
+        + "\")";
+    if (codelet != nullptr && !codelet->supports_kind(kind.c_str()))
+    {
+        return out + " does not support that kind";
+    }
+    // What to do depends on the kind alone: the CUDA bodies come with
+    // a CUDA build, a further kind's are bound by hand.
+    out += " has no body for that kind";
+    if (kind == kind_cuda)
+    {
+        out += " — a CUDA build binds the CUDA bodies "
+               "(NNTILE_ENABLE_CUDA=ON)";
+    }
+    else
+    {
+        out += " (bind one with Codelet::set_body)";
+    }
+    return out;
+}
+
 LaunchFn engine_device_body(RuntimeState &R, NodeId node,
-    Codelet &codelet, void const *cl_data, std::size_t cl_size,
-    std::vector<BufShape> shapes,
+    Codelet::Kernel kernel, void const *cl_data,
+    std::size_t cl_size, std::vector<BufShape> shapes,
     std::string const *body_name)
 {
     NodeFacts const facts = R.dev[node]->facts;
-    // The kind's launcher runs the codelet's CUDA body with the node's
-    // vendor state (its stream and library handles) set: the vendor
-    // half of the codelet window, over the vendor-free half this body
-    // sets below.
+    // The kind's launcher runs the codelet's body for the node's kind
+    // with the node's vendor state (its stream and library handles)
+    // set: the vendor half of the codelet window, over the vendor-free
+    // half this body sets below.
     BodyLauncher const launch =
-        R.kind->make_launcher(*R.dev[node], codelet.cuda_);
+        R.node_kind[node]->make_launcher(*R.dev[node], kernel);
     std::vector<unsigned char> cl;
     if (cl_size != 0 && cl_data != nullptr)
     {
@@ -1499,25 +1574,33 @@ std::unordered_map<std::uint32_t, std::uint64_t> g_symbol_count;
 
 // ---- init  and shutdown  ----
 
-void engine_init(int ncpu, int ncuda, std::size_t cpu_cap_bytes,
-    std::size_t cuda_cap_bytes_each)
+// The default node of each kind, as the inventory places it: the first
+// CUDA node (node 0, the usual one-kind inventory), the host node for
+// "cpu". The setters move them afterwards. One function for both inits,
+// so a simulated inventory and an executed one resolve alike.
+void engine_set_default_nodes(RuntimeState &R)
+{
+    std::vector<NodeId> const cuda_nodes = R.inv->devices_of_kind(kind_cuda);
+    R.default_cuda_node = cuda_nodes.empty() ? NodeId{0} : cuda_nodes.front();
+    R.default_cpu_node = R.inv->host_id();
+}
+
+void engine_init(const Workers &workers,
+    std::vector<WorkerBackend *> const &kinds)
 {
 
     RuntimeState &R = *rt;
     if (simulation_mode_requested())
     {
-        if (ncpu != 0 && ncpu != 1)
+        // The description was validated before the runtime existed.
+        std::vector<std::string> kind_names;
+        for (WorkerSpec const &spec : workers.devices)
         {
-            throw Error("nnhaul::init: ncpu of " + std::to_string(ncpu) +
-                        " is neither 0 nor 1");
+            kind_names.insert(kind_names.end(),
+                static_cast<std::size_t>(spec.count), spec.kind);
         }
-        if (ncuda < 1 || ncuda > 255)
-        {
-            throw Error("nnhaul::init: ncuda must be in [1, 255] in "
-                        "simulate-only mode");
-        }
-        engine_init_simulated(ncuda, engine_sim_peer_matrix(ncuda),
-            cpu_cap_bytes, cuda_cap_bytes_each);
+        engine_init_simulated(workers,
+            engine_sim_peer_matrix(kind_names));
         return;
     }
     warn_retired_knobs();
@@ -1525,59 +1608,102 @@ void engine_init(int ncpu, int ncuda, std::size_t cpu_cap_bytes,
         1, std::memory_order_relaxed) + 1;
     g_symbol_count.clear(); // per-runtime diagnostic, not process history
 
-    // ncpu is a compatibility parameter — the host node
-    // exists exactly once — accepting exactly 0 or 1, else loud.
-    if (ncpu != 0 && ncpu != 1)
-    {
-        throw Error("nnhaul::init: ncpu of " + std::to_string(ncpu) +
-                    " is neither 0 nor 1 — the host node exists exactly "
-                    "once ");
-    }
-
-    // The device kind: the one this build links, obtained directly. A
-    // build without it executes nothing on a device — simulation is
-    // the mode there, and there is no fallback to it.
-#ifdef NNHAUL_CUDA_BACKEND
-    R.kind = make_cuda_worker_backend();
-#else
-    throw Error("nnhaul::init: no device kind is registered; build with "
-                "NNTILE_ENABLE_CUDA=ON or use a simulated inventory");
-#endif
-    WorkerBackend &kind = *R.kind;
+    // Every kind the description names is registered (resolve_workers,
+    // before the runtime existed). A build without the CUDA kind
+    // executes nothing on a device — simulation is the mode there, and
+    // there is no fallback to it.
 
     // Step 1: select and probe — the run's ONLY device introspection
     // (the selection, the device names, the peer matrix; nothing is
-    // read from the devices after init).
-    std::vector<DeviceSpec> const devices = kind.probe(ncuda);
-    if (devices.size() != static_cast<std::size_t>(ncuda))
+    // read from the devices after init). Each spec's kind probes the
+    // spec's own devices, so device node d is the d-th device probed
+    // and node_kind[d] serves it. A device's name is the probed one,
+    // else the one its spec declared.
+    std::vector<DeviceSpec> devices;
+    std::vector<std::size_t> caps;
+    std::vector<std::string> kind_names; // each device node's kind
+    std::vector<std::size_t> first; // each spec's first device node
+    std::vector<std::size_t> width; // ... and its device count
+    for (std::size_t s = 0; s < workers.devices.size(); ++s)
     {
-        throw Error("nnhaul::init: the " + std::string(kind.name()) +
-                    " kind probed " + std::to_string(devices.size()) +
-                    " devices where ncuda is " + std::to_string(ncuda) +
-                    " — a defect of the kind");
+        WorkerSpec const &spec = workers.devices[s];
+        WorkerBackend &kind = *kinds[s];
+        std::vector<DeviceSpec> const probed = kind.probe(spec.count);
+        std::size_t const count = static_cast<std::size_t>(spec.count);
+        if (probed.size() != count)
+        {
+            throw Error("nnhaul::init: the " + std::string(kind.name()) +
+                        " kind probed " + std::to_string(probed.size()) +
+                        " devices where its WorkerSpec asks " +
+                        std::to_string(count) + " — a defect of the kind");
+        }
+        first.push_back(devices.size());
+        width.push_back(count);
+        for (DeviceSpec const &device : probed)
+        {
+            devices.push_back(device);
+            caps.push_back(spec.cap_bytes_each);
+            kind_names.push_back(spec.kind);
+            R.node_kind.push_back(&kind);
+            R.device_names.push_back(
+                device.name.empty() ? spec.name : device.name);
+        }
     }
-    R.peer_bits = kind.probe_peers(devices);
-    if (R.peer_bits.size() != devices.size() * devices.size())
+    std::size_t const k = devices.size();
+    // One spec's devices, as its kind probed them.
+    auto spec_devices = [&devices, &first, &width](std::size_t s) {
+        return std::vector<DeviceSpec>(
+            devices.begin() + static_cast<std::ptrdiff_t>(first[s]),
+            devices.begin() +
+                static_cast<std::ptrdiff_t>(first[s] + width[s]));
+    };
+    // The peer matrix, each kind answering for its own devices alone.
+    // The bit between two devices of different kinds stays 0: "no
+    // direct channel between devices of different kinds" is
+    // nnhaul::init's rule (their copies go through the host), until
+    // several real kinds share a runtime.
+    R.peer_bits.assign(k * k, 0);
+    for (std::size_t s = 0; s < workers.devices.size(); ++s)
     {
-        throw Error("nnhaul::init: the " + std::string(kind.name()) +
-                    " kind probed " + std::to_string(R.peer_bits.size()) +
-                    " peer bits where " + std::to_string(devices.size()) +
-                    " devices give " +
-                    std::to_string(devices.size() * devices.size()) +
-                    " — a defect of the kind");
-    }
-    R.device_names.reserve(devices.size());
-    for (DeviceSpec const &device : devices)
-    {
-        R.device_names.push_back(device.name);
+        std::vector<std::uint8_t> const bits =
+            kinds[s]->probe_peers(spec_devices(s));
+        if (bits.size() != width[s] * width[s])
+        {
+            throw Error("nnhaul::init: the " +
+                        std::string(kinds[s]->name()) + " kind probed " +
+                        std::to_string(bits.size()) + " peer bits where " +
+                        std::to_string(width[s]) + " devices give " +
+                        std::to_string(width[s] * width[s]) +
+                        " — a defect of the kind");
+        }
+        for (std::size_t i = 0; i < width[s]; ++i)
+        {
+            for (std::size_t j = 0; j < width[s]; ++j)
+            {
+                R.peer_bits[(first[s] + i) * k + (first[s] + j)] =
+                    bits[i * width[s] + j];
+            }
+        }
     }
 
-    // Steps 2 and 3 are the kind's, in this order: contexts — each
+    // Steps 2 and 3 are the kinds', in this order: contexts — each
     // selected device's primary context made current (the lane
     // constructors re-bind as they create streams; the step owns the
     // INITIALIZATION itself) — then peer-enable, after the contexts,
     // on the probed pairs.
-    kind.enable_peers(devices, R.peer_bits);
+    for (std::size_t s = 0; s < workers.devices.size(); ++s)
+    {
+        std::vector<std::uint8_t> bits(width[s] * width[s]);
+        for (std::size_t i = 0; i < width[s]; ++i)
+        {
+            for (std::size_t j = 0; j < width[s]; ++j)
+            {
+                bits[i * width[s] + j] =
+                    R.peer_bits[(first[s] + i) * k + (first[s] + j)];
+            }
+        }
+        kinds[s]->enable_peers(spec_devices(s), bits);
+    }
 
     // Step 7 before the lanes it provisions (construction order, not
     // the logical numbering): the per-device event pools
@@ -1652,7 +1778,7 @@ void engine_init(int ncpu, int ncuda, std::size_t cpu_cap_bytes,
     for (std::size_t d = 0; d < devices.size(); ++d)
     {
         std::size_t const limit_bytes = suggest_device_limit_bytes(
-            devices[d].ordinal, cuda_cap_bytes_each);
+            devices[d].ordinal, caps[d]);
         std::size_t const limit =
             limit_bytes == 0 ? 0 : limit_bytes / chunk_class_bytes();
         // Preallocation is an INIT act,
@@ -1669,8 +1795,8 @@ void engine_init(int ncpu, int ncuda, std::size_t cpu_cap_bytes,
         limits.push_back(limit);
         cardinalities.push_back(prealloc_cuda);
     }
-    std::size_t const host_limit =
-        HostPool::resolve_limit_blocks(cpu_cap_bytes);
+    std::size_t const host_limit = HostPool::resolve_limit_blocks(
+        workers.host_cap_bytes);
     if (host_limit != 0 && prealloc_cpu > host_limit)
     {
         throw Error(
@@ -1695,8 +1821,8 @@ void engine_init(int ncpu, int ncuda, std::size_t cpu_cap_bytes,
         suggest_event_provision({(ceiling + 1) / 2});
     for (std::size_t d = 0; d < devices.size(); ++d)
     {
-        R.event_pools.push_back(
-            kind.make_event_pool(devices[d], provision));
+        R.event_pools.push_back(R.node_kind[d]->make_event_pool(
+            devices[d], provision));
     }
 
     // Step 4: arenas — segmented per chunk (the lane owns the
@@ -1704,14 +1830,16 @@ void engine_init(int ncpu, int ncuda, std::size_t cpu_cap_bytes,
     // lane). Initial = the prealloc head start.
     for (std::size_t d = 0; d < devices.size(); ++d)
     {
-        R.exec_lanes.push_back(kind.make_exec_lane(devices[d],
-            LaneConfig{limits[d], cardinalities[d]}, *R.event_pools[d]));
+        R.exec_lanes.push_back(R.node_kind[d]->make_exec_lane(
+            devices[d], LaneConfig{limits[d], cardinalities[d]},
+            *R.event_pools[d]));
     }
 
     // Step 5: the host pool — segmented blocks, the same growth
-    // pattern, of the kind's memory (page-locked when its channels
-    // copy them by DMA, aligned heap otherwise).
-    R.host_memory = kind.make_host_memory();
+    // pattern, of the host-mint family's memory: the kind of device
+    // node 0 hands it (page-locked pages when its channels copy them by
+    // DMA, aligned heap otherwise), whatever the other nodes' kinds.
+    R.host_memory = R.node_kind[0]->make_host_memory();
     R.host_pool = std::make_unique<HostPool>(
         host_limit, cardinalities.back(), *R.host_memory);
     // One census line at init: the sizing facts an OOM or a cap bug
@@ -1744,7 +1872,7 @@ void engine_init(int ncpu, int ncuda, std::size_t cpu_cap_bytes,
     // set, the channel matrix, the pool bounds), now with
     // the pools' soft limits for the planner's growth.
     R.inv = std::make_unique<NodeInventory>(
-        devices.size(), cardinalities, R.peer_bits, limits);
+        devices.size(), cardinalities, R.peer_bits, limits, kind_names);
     // An external lowering planner, when NNHAUL_PLANNER names one. It is
     // loaded once and lives as long as the process; the in-tree LRU path
     // is used when the variable is unset.
@@ -1758,8 +1886,7 @@ void engine_init(int ncpu, int ncuda, std::size_t cpu_cap_bytes,
     R.host_lane = std::make_unique<HostWorkerLane>(
         provision, engine_host_resolver(R));
     R.bridge = std::make_unique<DeferralBridge>(*R.host_lane);
-    R.default_cuda_node = 0;
-    R.default_cpu_node = R.inv->host_id();
+    engine_set_default_nodes(R);
     for (std::size_t a = 0; a < R.inv->node_count(); ++a)
     {
         for (std::size_t b = 0; b < R.inv->node_count(); ++b)
@@ -1793,7 +1920,13 @@ void engine_init(int ncpu, int ncuda, std::size_t cpu_cap_bytes,
                 dst.device = devices[b];
                 home = R.event_pools[b].get();
             }
-            R.channels.push_back(kind.make_channel(src, dst, *home));
+            // The channel is the kind of its device endpoint's (the
+            // source's when both are devices — then of one kind, as
+            // the peer bits above leave no other pair connected).
+            std::size_t const dev =
+                R.inv->is_host(static_cast<NodeId>(a)) ? b : a;
+            R.channels.push_back(
+                R.node_kind[dev]->make_channel(src, dst, *home));
         }
     }
 
@@ -1812,7 +1945,7 @@ void engine_init(int ncpu, int ncuda, std::size_t cpu_cap_bytes,
     // every node made so far dies with the runtime.
     for (std::size_t d = 0; d < devices.size(); ++d)
     {
-        R.dev.push_back(kind.make_node_resources(devices[d],
+        R.dev.push_back(R.node_kind[d]->make_node_resources(devices[d],
             *R.exec_lanes[d], workspace_bytes));
     }
 
@@ -1869,12 +2002,15 @@ void engine_init(int ncpu, int ncuda, std::size_t cpu_cap_bytes,
         // event record on it AT the mint's FIFO position, so the
         // event's completion IS that position (nothing else precedes
         // it on the stream) and device consumers wait stream-side. The
-        // recorder owns the stream; it lives with the executor.
+        // recorder owns the stream; it lives with the executor. The
+        // family is the kind of device node 0's, whatever the other
+        // nodes' kinds.
         // The hook's failure path faults the host lane (the worker's
         // own catch) AND releases the bridge's recorded-wait parks
         // (the twin's deadlock closure).
         std::function<void(EventHandle)> const record =
-            kind.make_host_mint_recorder(devices[0], *R.event_pools[0]);
+            R.node_kind[0]->make_host_mint_recorder(devices[0],
+                *R.event_pools[0]);
         R.executor = std::make_unique<PlanExecutor>(*R.inv,
             std::move(execs), R.host_lane.get(), std::move(chans),
             std::move(pools), std::move(addr),
@@ -2300,7 +2436,8 @@ void engine_shutdown()
     }
     R.channels.clear(); // the transfer streams
     R.exec_lanes.clear(); // the execution streams (arenas beside them)
-    R.dev.clear(); // the kind's per-device resources: handles, workspaces
+    R.dev.clear(); // the kinds' per-device resources: handles, workspaces
+    R.node_kind.clear(); // borrowed from the registry, which outlives the run
     R.host_pool.reset(); // the host node's blocks
     R.host_memory.reset();
     if (!R.profile_path.empty())
@@ -2784,6 +2921,7 @@ GraphEnd engine_issue_batch(RuntimeState &R)
             verdict.census.has_value()
                 ? "check-time census: " + census_text(*verdict.census)
                 : "check-time census: " + verdict.fault;
+        msg += engine_fault_detail(R, verdict);
         std::fprintf(stderr, "nnhaul: %s\n", msg.c_str());
         R.set_error(msg);
         throw Error(msg);
@@ -2945,7 +3083,9 @@ GraphEnd engine_issue_batch(RuntimeState &R)
             TaskView v;
             v.submit_seq = t->submit_seq;
             v.worker = static_cast<WorkerId>(t->node);
-            v.kind = R.inv->is_host(t->node) ? Kind::Cpu : Kind::Cuda;
+            // The node's kind as the inventory states it.
+            v.kind = R.inv->kind_enum_of(t->node);
+            v.kind_name = R.inv->kind_of(t->node);
             v.footprint = t->footprint;
             v.phase = TaskPhase::Done;
             v.codelet = t->codelet != nullptr ? t->codelet->name()
@@ -3087,7 +3227,9 @@ GraphEnd engine_issue_batch(RuntimeState &R)
         TaskView v;
         v.submit_seq = t->submit_seq;
         v.worker = static_cast<WorkerId>(t->node);
-        v.kind = R.inv->is_host(t->node) ? Kind::Cpu : Kind::Cuda;
+        // The node's kind as the inventory states it.
+        v.kind = R.inv->kind_enum_of(t->node);
+        v.kind_name = R.inv->kind_of(t->node);
         v.footprint = t->footprint;
         v.phase = TaskPhase::Running;
         v.codelet = t->codelet != nullptr ? t->codelet->name()
