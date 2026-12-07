@@ -27,6 +27,16 @@ The final loss is read after that join.
 
 No axis tiling yet - full tensors on nntile.
 
+``train --simulate`` runs the same op sequence with NNHaul in simulate-only
+mode: every plan is built and timed from a cost profile, no kernel runs and
+no value is computed (the final loss line says so, and no checkpoint is
+written). The profile comes from ``NNHAUL_PROFILE_PATH``; set no other
+``NNHAUL_*`` variable, or the replay is a different workload from the one
+the profile measured. ``--simulation-report PATH`` then writes what the
+simulation did: the plan count, the op counts by kind and by lane, the acts
+the profile does not price (modeled at zero, silently), the run's makespan
+and its rmse.
+
 Modes:
 
 * ``train`` - from scratch (``--seed`` required) or resume (``--checkpoint``).
@@ -48,6 +58,12 @@ Examples::
         --checkpoint runs/nntile_minimal/checkpoint.pt \\
         --output-dir runs/nntile_minimal --epochs 2
 
+    # The first command again, simulated from a cost profile
+    NNHAUL_PROFILE_PATH=gpu.profile python ... train \\
+        --seed 42 --config .../gpt2_hf_tiny_config.json \\
+        --output-dir runs/nntile_minimal --epochs 2 \\
+        --simulate --simulation-report runs/nntile_minimal/simulated.json
+
     # Compare against HF CUDA training
     python ... compare --checkpoint-a runs/cuda/checkpoint.pt \\
         --checkpoint-b runs/nntile_minimal/checkpoint.pt
@@ -58,11 +74,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
+import sys
 import time
 from pathlib import Path
 
-# NNHaul has no CPU workers; PyTorch's CPU BLAS pool would only spin
+# No CPU worker kind exists yet; PyTorch's CPU BLAS pool would only spin
 # beside the single GPU issuer. Must be set before ``import torch``.
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 os.environ.setdefault("OMP_NUM_THREADS", "1")
@@ -466,9 +484,84 @@ def save_hf_checkpoint(
     print(f"Saved HF-format checkpoint to {path}")
 
 
-def train_nntile(args: argparse.Namespace) -> int:
-    from torch_nntile.training import SGD
+def inherited_nnhaul_env() -> dict[str, str]:
+    """The ``NNHAUL_*`` variables the process was started with.
 
+    A simulation report echoes them. The profile path is the one a replay
+    must set; any other (a chunk class, a memory cap) makes the replay a
+    different workload from the one the profile measured.
+    """
+    return {
+        name: value
+        for name, value in os.environ.items()
+        if name.startswith("NNHAUL_")
+    }
+
+
+def simulation_report(
+    result: dict,
+    command_line: list[str],
+    environment: dict[str, str],
+    ncuda: int,
+) -> dict:
+    """Summarize :func:`torch_nntile.simulation_result` for a JSON file.
+
+    Ops are counted by kind and by lane over the whole run. An act the
+    profile has no entry for is modeled at zero with an infinite rmse,
+    and nothing else says so: those acts are listed here, by lane and
+    kind. A non-finite number is written as its name, since JSON has no
+    literal for it.
+    """
+    lane_names = {lane["lane"]: lane["name"] for lane in result["lanes_full"]}
+    ops_by_kind: dict[str, int] = {}
+    ops_by_lane: dict[str, dict[str, int]] = {}
+    unpriced: dict[tuple[str, str], int] = {}
+    for op in result["trace"]:
+        kind = str(op["kind"])
+        lane = lane_names.get(op["lane"], f"lane({op['lane']})")
+        ops_by_kind[kind] = ops_by_kind.get(kind, 0) + 1
+        lane_kinds = ops_by_lane.setdefault(lane, {})
+        lane_kinds[kind] = lane_kinds.get(kind, 0) + 1
+        if not math.isfinite(float(op["rmse"])):
+            key = (lane, kind)
+            unpriced[key] = unpriced.get(key, 0) + 1
+    workers = max(1, int(ncuda))
+    return {
+        "command_line": list(command_line),
+        "environment": dict(environment),
+        # NNHaul numbers the compute workers' nodes first and the host
+        # last; the worker this script describes is one CUDA worker.
+        "devices": {
+            **{str(node): "cuda" for node in range(workers)},
+            str(workers): "host",
+        },
+        "plans": len(result["plans"]),
+        "ops_by_kind": dict(sorted(ops_by_kind.items())),
+        "ops_by_lane": {
+            lane: dict(sorted(kinds.items()))
+            for lane, kinds in sorted(ops_by_lane.items())
+        },
+        "unpriced_acts": [
+            {"lane": lane, "kind": kind, "count": unpriced[lane, kind]}
+            for lane, kind in sorted(unpriced)
+        ],
+        "run_makespan": json_number(result["run_makespan"]),
+        "run_makespan_rmse": json_number(result["run_makespan_rmse"]),
+    }
+
+
+def json_number(value: float) -> float | str:
+    """A float for a JSON report; a non-finite one as its name."""
+    value = float(value)
+    return value if math.isfinite(value) else repr(value)
+
+
+def train_nntile(
+    args: argparse.Namespace,
+    command_line: list[str],
+    environment: dict[str, str],
+) -> int:
+    from torch_nntile.training import SGD
 
     (
         config,
@@ -485,7 +578,14 @@ def train_nntile(args: argparse.Namespace) -> int:
         f"seq_len={args.seq_len}  batch_size={args.batch_size}  "
         f"data_seed={data_seed}"
     )
-    print("NNHaul workers: one CUDA worker")
+    if args.simulate:
+        print(
+            "NNHaul workers: one CUDA worker, simulated: every plan is "
+            "built and timed, no kernel runs and no value is computed; "
+            "the timing lines below are the simulation's own wall times"
+        )
+    else:
+        print("NNHaul workers: one CUDA worker")
 
     epoch_batches_cpu = prepare_epoch_batches_cpu(
         sequences,
@@ -501,6 +601,7 @@ def train_nntile(args: argparse.Namespace) -> int:
         ncuda=args.ncuda,
         verbose=int(args.verbose),
         cpu_fallback=False,
+        simulate=args.simulate,
     )
 
     try:
@@ -710,6 +811,8 @@ def train_nntile(args: argparse.Namespace) -> int:
         if last_loss is None:
             raise RuntimeError("train_nntile: no steps ran")
         with torch.no_grad():
+            # The same readout as a real run, so that a simulated run
+            # replays the real op sequence; a simulated value is nothing.
             loss_value = float(last_loss.to("cpu").item())
         del last_loss
         print_nntile_phase_timings(
@@ -720,7 +823,15 @@ def train_nntile(args: argparse.Namespace) -> int:
                 record_nntile_s + record_torch_s + compile_s,
                 run_s + wait_s,
             )
-        print(f"[nntile] final loss={loss_value:.6f}  steps={global_step}")
+        if args.simulate:
+            print(
+                f"[nntile] final loss: not computed (simulated run)  "
+                f"steps={global_step}"
+            )
+        else:
+            print(
+                f"[nntile] final loss={loss_value:.6f}  steps={global_step}"
+            )
         print(
             f"timing nntile train wall "
             f"(loop through final wait, loss readout after): "
@@ -728,14 +839,17 @@ def train_nntile(args: argparse.Namespace) -> int:
         )
 
         if not args.no_save_checkpoint:
-            save_hf_checkpoint(
-                ckpt_path,
-                model=model,
-                config=config,
-                seed=seed,
-                epoch=end_epoch,
-                global_step=global_step,
-            )
+            if args.simulate:
+                print("No checkpoint: a simulated run computes no weights")
+            else:
+                save_hf_checkpoint(
+                    ckpt_path,
+                    model=model,
+                    config=config,
+                    seed=seed,
+                    epoch=end_epoch,
+                    global_step=global_step,
+                )
         if last_inputs is None or last_labels is None:
             raise RuntimeError("train_nntile: missing last batch")
         print(
@@ -753,6 +867,23 @@ def train_nntile(args: argparse.Namespace) -> int:
             optimizer.zero_grad(set_to_none=True)
 
         measure_isolated_nntile_iter(torch_nntile, _record_isolated)
+
+        if args.simulation_report:
+            # After the last op of the run, before the context (and with
+            # it the simulation's products) goes.
+            report = simulation_report(
+                torch_nntile.simulation_result(),
+                command_line,
+                environment,
+                args.ncuda,
+            )
+            report_path = Path(args.simulation_report)
+            report_path.parent.mkdir(parents=True, exist_ok=True)
+            report_path.write_text(
+                json.dumps(report, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            print(f"[nntile] simulation report: {report_path}")
     finally:
         torch_nntile.shutdown_context()
     return 0
@@ -865,6 +996,24 @@ def build_parser() -> argparse.ArgumentParser:
             "after run()+wait()"
         ),
     )
+    train.add_argument(
+        "--simulate",
+        action="store_true",
+        help=(
+            "Simulate-only run: NNHaul builds and times every plan from "
+            "the profile at NNHAUL_PROFILE_PATH; no kernel runs and no "
+            "value is computed"
+        ),
+    )
+    train.add_argument(
+        "--simulation-report",
+        default="",
+        metavar="PATH",
+        help=(
+            "With --simulate: write what the simulation did as JSON to "
+            "this path (plan and op counts, unpriced acts, makespan)"
+        ),
+    )
 
     compare = sub.add_parser(
         "compare",
@@ -876,7 +1025,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    # Read first: init_context(simulate=True) sets NNHAUL_SIMULATE, and a
+    # report echoes what the process was given, not what it set.
+    environment = inherited_nnhaul_env()
+    command_line = [sys.argv[0], *(sys.argv[1:] if argv is None else argv)]
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command == "train" and args.simulation_report and not args.simulate:
+        parser.error(
+            "--simulation-report describes a simulated run: pass --simulate"
+        )
     if args.command == "compare":
         return compare_checkpoints(
             Path(args.checkpoint_a),
@@ -885,7 +1043,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "train":
         if not args.checkpoint and args.seed is None:
             raise SystemExit("--seed is required when training from scratch")
-        return train_nntile(args)
+        return train_nntile(args, command_line, environment)
     raise SystemExit(f"unknown command: {args.command}")
 
 

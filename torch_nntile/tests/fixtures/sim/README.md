@@ -1,0 +1,45 @@
+<!--
+ @copyright (c) 2026-present Skolkovo Institute of Science and Technology
+                              (Skoltech), Russia. All rights reserved.
+
+ @file torch_nntile/tests/fixtures/sim/README.md
+ What the simulation fixtures are, and what the simulation of their
+ workload does not reproduce.
+
+ @version 2.0.0
+-->
+
+# The simulation fixtures
+
+`<gpu>.profile` is the cost profile of the GPU gate's GPT-2 smoke run on
+the GPU model of its name, as the harvest step of `nnhaul.yml` saved it.
+`<gpu>.golden.json` is what `test_simulate_golden.py` compares that
+workload's simulation against: the plan count, the op counts by kind and
+by lane, the makespan, and the list of allowed unpriced acts (empty).
+
+Refresh both by hand from a harvest artifact: copy the profile, add this
+header's equivalent as leading `#` lines, then run the test once with
+`NNTILE_UPDATE_SIM_GOLDEN=1` and review the golden file's diff.
+
+## What the simulation does not reproduce
+
+Recorded when the first fixture was made: the trace of the real smoke
+run beside the simulated report of the same command line. The test gates
+on the simulation's own invariants only; this is a finding, not a check.
+
+| | Real run | Simulation |
+|---|---|---|
+| Batches / plans | 94 batches, 91 with a timed op | 50 plans |
+| Tile ops | 1013 (970 on the device, 43 on the host) | 1013 (970, 43) |
+| Copies | 880 | 1231 |
+
+- The real run uploads 41 tensors as two plans each: a host op, then one
+  host-to-device copy. The simulation's first 41 plans hold the host op
+  alone.
+- The three training-step plans have 123 to 145 more copies each in the
+  simulation: 369, 388 and 386 against 224, 264 and 263.
+
+So the simulation's makespan overstates the run's data movement. The
+tile ops are the same. The cause of the missing uploads was not
+investigated; the simulation's allocation and eviction ladder is virtual
+(`nnhaul/docs/simulation.md`), and no job compares the two counts.
