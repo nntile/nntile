@@ -278,8 +278,10 @@ struct Fx
     CudaEventPool pool;
     CudaExecLane gpu;
     HostWorkerLane host;
-    DeferralBridge bridge; // after the host lane (it parks on the
-                           // lane's flags), before the CUDA lanes
+    // Over the host lane (it parks on the lane's flags), and stopped
+    // FIRST at teardown: its waiters run steps that name the lanes, the
+    // pools and the executor below (~Fx).
+    std::unique_ptr<DeferralBridge> bridge;
     HostPool hpool;
     CudaHostChannel d2h; // chan(0,1): gpu -> host
     CudaHostChannel h2d; // chan(1,0): host -> gpu
@@ -348,7 +350,7 @@ struct Fx
                         "host resolver: unknown task (a loud lane fault)");
                 }
             }),
-        bridge(host),
+        bridge(std::make_unique<DeferralBridge>(host)),
         // unlimited, preallocated
         hpool(0, kChunksPerNode, cuda_pinned_memory()),
         d2h(0, HostChannelDirection::DeviceToHost, pool),
@@ -409,9 +411,20 @@ struct Fx
 
     ~Fx()
     {
+        // The engine's teardown order (engine_shutdown), for its reason.
+        // The host lane's FIFO drains first, while every body it still
+        // holds can run; then the bridge's waiters stop: a waiter parked
+        // on a host gate is lifted by that drain, or by host progress at
+        // any moment, and then runs what its lane still has queued —
+        // steps that name the lanes, the pools and the executor, which
+        // must all be alive. (Barriers and unwinding alone did not do:
+        // a waiter lifted during the unwinding ran its queue against
+        // destroyed lanes, a SIGSEGV in cudaEventRecord about one run in
+        // seven. The executor's destructor says so loudly now.)
+        host.drain_for_teardown();
+        bridge.reset();
         // The lanes drain at every successful close; after an abort the
-        // fixture joins them itself before the members unwind (an
-        // outstanding host gate is released by the lane's own teardown).
+        // fixture joins them itself before the members unwind.
         try
         {
             gpu.barrier();
@@ -483,13 +496,13 @@ struct Fx
         }
         ex = std::make_unique<PlanExecutor>(inv, execs, &host, chans,
             pools, std::move(addr),
-            &bridge, &pool,
+            bridge.get(), &pool,
             [this](EventHandle e) {
                 cudaError_t const err =
                     cudaEventRecord(pool.raw(e), mint_stream);
                 if (err != cudaSuccess)
                 {
-                    bridge.release_recorded_waits(
+                    bridge->release_recorded_waits(
                         "the fixture's mint twin was refused: " +
                         std::string(cudaGetErrorString(err)));
                     throw std::runtime_error(

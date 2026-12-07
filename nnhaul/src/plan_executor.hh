@@ -126,6 +126,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -201,7 +202,14 @@ class PlanExecutor
         TileTable const &tiles,
         PlanTrace *tracer = nullptr);
 
-    ~PlanExecutor() = default;
+    // Every deferred step names this executor and its lanes, and host
+    // progress lifts a parked gate at any moment: so the bridge stops
+    // before the executor goes (the engine's shutdown drains the host
+    // lane's FIFO, resets the bridge, then releases the executor and the
+    // lanes). A bridge still alive with a step still pending here says
+    // that order is broken, and what follows it is a step run against
+    // what is destroyed: said loudly, once, while it can be.
+    ~PlanExecutor();
 
     //! Bind the stable profile-key resolver for TILE_OPs (profiling only).
     void set_profile_key_resolver(
@@ -619,6 +627,9 @@ class PlanExecutor
     NodeInventory const *inv_;
     HostWorkerLane *host_lane_ = nullptr;
     DeferralBridge *bridge_ = nullptr;
+    std::weak_ptr<void> bridge_life_; // the bridge's life(), asked at
+                                      // the destruction whether the
+                                      // pointer above still names it
     PlanTrace *tracer_ = nullptr;
     TileTable const *tiles_ = nullptr; // the COPY span's byte source
                                        // (borrowed, the run's own

@@ -907,7 +907,10 @@ struct Fx
     CudaEventPool pool;
     CudaExecLane gpu;
     HostWorkerLane host;
-    DeferralBridge bridge; // after the host lane, before the CUDA lanes
+    // Over the host lane, and stopped FIRST at teardown: its waiters
+    // run steps that name the lanes, the pools and the executor below
+    // (~Fx).
+    std::unique_ptr<DeferralBridge> bridge;
     HostPool hpool;
     CudaHostChannel d2h; // chan(0,1): gpu -> host
     CudaHostChannel h2d; // chan(1,0): host -> gpu
@@ -928,7 +931,7 @@ struct Fx
                 throw std::runtime_error(
                     "boundary fixture: no host task is ever issued");
             }),
-        bridge(host),
+        bridge(std::make_unique<DeferralBridge>(host)),
         hpool(kChunksPerNode, 0, cuda_pinned_memory()),
         d2h(0, HostChannelDirection::DeviceToHost, pool),
         h2d(0, HostChannelDirection::HostToDevice, pool)
@@ -955,13 +958,13 @@ struct Fx
         }
         ex = std::make_unique<PlanExecutor>(inv, execs, &host, chans,
             pools, std::move(addr),
-            &bridge, &pool,
+            bridge.get(), &pool,
             [this](EventHandle e) {
                 cudaError_t const err =
                     cudaEventRecord(pool.raw(e), mint_stream);
                 if (err != cudaSuccess)
                 {
-                    bridge.release_recorded_waits(
+                    bridge->release_recorded_waits(
                         "the fixture's mint twin was refused: " +
                         std::string(cudaGetErrorString(err)));
                     throw std::runtime_error(
@@ -974,6 +977,13 @@ struct Fx
 
     ~Fx()
     {
+        // The engine's teardown order (engine_shutdown): the host lane's
+        // FIFO drains while everything a body names is alive, then the
+        // bridge's waiters stop — a lifted gate would else run a lane's
+        // queued steps against destroyed lanes (the plan_executor
+        // suite's fixture says it at length).
+        host.drain_for_teardown();
+        bridge.reset();
         // The abort leaves the lanes un-drained; join them here
         // before the members unwind.
         try

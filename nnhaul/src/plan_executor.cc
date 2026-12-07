@@ -69,6 +69,7 @@ bool boundary_breakdown_on() noexcept
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <string>
 #include <utility>
@@ -349,6 +350,23 @@ PlanExecutor::PlanExecutor(NodeInventory const &inv,
             "by the backend-side bridge the engine "
             "builds over the host lane and wires into the device lanes' "
             "barriers");
+    }
+    bridge_life_ = bridge_->life();
+}
+
+PlanExecutor::~PlanExecutor()
+{
+    // Loud, never a silent use-after-free (the handle's rule). The
+    // life is asked first: in the engine's order the bridge is gone by
+    // now, and through a gone bridge nothing is asked.
+    if (!bridge_life_.expired() && bridge_->steps_pending())
+    {
+        std::fprintf(stderr,
+            "[nnhaul] plan executor: destroyed while the deferral bridge "
+            "still holds its steps — stop the bridge first (the engine's "
+            "shutdown drains the host lane's FIFO, resets the bridge, "
+            "then releases the executor and the lanes)\n");
+        std::abort();
     }
 }
 
