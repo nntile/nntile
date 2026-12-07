@@ -74,6 +74,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <csignal>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -1144,10 +1145,16 @@ void scenario_device_fault_release()
     {
         std::cerr << "CHECK failed: the device-fault child died by "
                      "signal "
-                  << WTERMSIG(status)
-                  << " (its 60 s alarm fired: the scenario did not "
-                     "finish — a park that never released, or a device "
-                     "op that never completed)\n";
+                  << WTERMSIG(status);
+        if (WTERMSIG(status) == SIGALRM)
+        {
+            // The alarm, and only the alarm, says the scenario did not
+            // finish; another signal is a crash of its own to read.
+            std::cerr << " (its 60 s alarm fired: the scenario did not "
+                         "finish — a park that never released, or a "
+                         "device op that never completed)";
+        }
+        std::cerr << "\n";
         g_checks_failed += 1;
         return;
     }

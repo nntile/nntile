@@ -12,6 +12,9 @@
 
 #pragma once
 
+// Not self-contained: the including suite brings <cuda_runtime.h> first,
+// as both do (the vendor-include allowlist names the files that may).
+
 //! Spins until the GPU's global nanosecond timer has advanced by `ns`
 //! since the call. A clock64() spin counts SM cycles, and their rate in
 //! wall time is not fixed: the same 600M cycles took 0.47 s nominal on
