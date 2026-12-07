@@ -46,20 +46,36 @@ struct SimulatedContextFixture
 {
     //! The scratch profile a simulated runtime saves at shutdown once a
     //! test edited it: never a developer's default file. Named by
-    //! NNHAUL_PROFILE_PATH when the environment names none; the
-    //! runtime reads the knob at init, and the fixture's variable goes
-    //! with the fixture.
-    bool const scratch_profile = [] {
-        if (std::getenv("NNHAUL_PROFILE_PATH") != nullptr)
+    //! NNHAUL_PROFILE_PATH when the environment names none; the runtime
+    //! reads the knob at init. Declared before the context, so it goes
+    //! after it: the context's shutdown saves the profile, then this
+    //! removes the file and the knob with it.
+    struct ScratchProfile
+    {
+        // Empty: the environment named the profile, and it stays.
+        std::string path;
+
+        ScratchProfile()
         {
-            return false;
+            if (std::getenv("NNHAUL_PROFILE_PATH") == nullptr)
+            {
+                path = "/tmp/nntile-simulated-"
+                    + std::to_string(static_cast<long>(::getpid()))
+                    + ".profile";
+                (void) ::unlink(path.c_str());
+                (void) ::setenv("NNHAUL_PROFILE_PATH", path.c_str(), 1);
+            }
         }
-        std::string const scratch = "/tmp/nntile-simulated-"
-            + std::to_string(static_cast<long>(::getpid())) + ".profile";
-        (void) ::unlink(scratch.c_str());
-        (void) ::setenv("NNHAUL_PROFILE_PATH", scratch.c_str(), 1);
-        return true;
-    }();
+
+        ~ScratchProfile()
+        {
+            if (!path.empty())
+            {
+                (void) ::unlink(path.c_str());
+                (void) ::unsetenv("NNHAUL_PROFILE_PATH");
+            }
+        }
+    } scratch_profile;
 
     //! Pins the simulate-only mode before `context` starts.
     bool const pinned = [] {
@@ -70,15 +86,7 @@ struct SimulatedContextFixture
     Context context{0};
 
     SimulatedContextFixture() = default;
-
-    ~SimulatedContextFixture()
-    {
-        // The runtime took its profile path at init.
-        if (scratch_profile)
-        {
-            (void) ::unsetenv("NNHAUL_PROFILE_PATH");
-        }
-    }
+    ~SimulatedContextFixture() = default;
 
     SimulatedContextFixture(SimulatedContextFixture const &) = delete;
     SimulatedContextFixture &operator=(SimulatedContextFixture const &) = delete;

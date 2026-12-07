@@ -27,6 +27,13 @@ namespace nnhaul
 
 class WorkerBackend;
 
+//! How a build gets the CUDA kind, for the messages that name it: the
+//! switch of the NNTile tree NNHaul is embedded in, and NNHaul's own
+//! when it is built on its own.
+constexpr char kCudaBuildSwitch[] =
+    "NNTILE_ENABLE_CUDA=ON, or NNHAUL_ENABLE_CUDA=ON for NNHaul built "
+    "on its own";
+
 //! The process's device kinds, by name. A kind registered here outlives
 //! every runtime; the engine borrows it.
 class WorkerRegistry

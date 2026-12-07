@@ -105,11 +105,11 @@ a build has no bodies for is declared by `Codelet::declare_kind(kind)`:
 a simulated runtime checks plans against the kinds a codelet supports, an
 executing one against the kinds it has a body for. Bind and declare before
 the first `insert()` of a task of the codelet: a task symbol takes its
-runnable-node set when it is first seen. In an executing runtime, from the
-symbol's first registration on a node of a kind until `nnhaul::shutdown()`,
-`set_body()` for that kind is refused with an error: the lane keeps the body
-bound at the registration. A simulated runtime keeps no body and refuses
-nothing.
+runnable-node set when it is first seen. In an executing runtime a task
+symbol's registration on a node is final, with the body bound at it or with
+none, so from the codelet's first registration on a node of a kind until
+`nnhaul::shutdown()`, `set_body()` for that kind is refused with an error. A
+simulated runtime keeps no body and refuses nothing.
 
 - `nnhaul::Kind` gains `Other`, for any kind beyond the two built-in names.
   A `switch` over it needs the new value or a `default`; the kind's name is

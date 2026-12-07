@@ -22,6 +22,7 @@
 #include "../src/plan.hh" // tile_chunk_span — the chunk span the copy
                          // log's byte stamp derives from
 #include "check.hh"
+#include "knobs.hh"
 #include "nnhaul/test_hooks.hh"
 #include "nnhaul/cuda.hh"
 
@@ -81,6 +82,10 @@ void cuda_read(void **buffers, void *cl_args) noexcept
 
 int main()
 {
+    // The node names below are device 0's, as the run selects it, and
+    // the pool sizes are the guard's: the shell's knobs must not choose
+    // another runtime.
+    forget_runtime_knobs();
     // 1 GPU + host: the device pool of 8 chunks, the host pool bound
     // of 32 MiB (8 blocks).
     GpuRuntimeGuard guard(0, 1, std::size_t{32} << 20, 8 * nnhaul::chunk_class_bytes());
@@ -90,7 +95,7 @@ int main()
 
     // The node names: the host node's, and the device node's as the
     // kind's probe read it from the driver (the run uses device 0;
-    // nothing here sets NNHAUL_DEVICES).
+    // the knob that would choose another is unset above).
     {
         cudaDeviceProp prop{};
         CHECK(cudaGetDeviceProperties(&prop, 0) == cudaSuccess);
@@ -135,18 +140,10 @@ int main()
     nnhaul::set_channel_rate(0, 1, 1); // device -> host, bytes per microsecond
     nnhaul::set_channel_rate(1, 0, 1); // host -> device
 
-    // The end-of-sequence hint closes the batch (untraced runs;
-    // traced runs keep the close-at-wait discipline and report the
-    // pending run alone).
+    // The end-of-sequence hint closes the batch, in a traced run as in an
+    // untraced one: the batch is issued here and its plan is pending.
     nnhaul::GraphEnd end = nnhaul::signal_graph_end();
-    if (!nnhaul::trace_enabled())
-    {
-        CHECK(end.issued_seq == 1);
-    }
-    else
-    {
-        CHECK(end.issued_seq == 0);
-    }
+    CHECK(end.issued_seq == 1);
     CHECK(end.run_pending);
     nnhaul::wait();
 

@@ -73,8 +73,9 @@ public:
     Context(const ::nnhaul::Workers &workers, int verbose=0);
 
     //! The one owner of the "exactly one compute worker" limit
-    /*! Throws std::runtime_error for ``n`` above 1; a value at or below
-    * 0 selects the one default worker. NNTile 2.0 places every task of a
+    /*! Throws std::runtime_error for ``n`` above 1 and accepts the rest;
+    * the constructor that takes a count makes a value at or below 0 the
+    * one default worker. NNTile 2.0 places every task of a
     * process on one compute worker: the chunked tile transport is
     * single-device, and no placement of a graph over several workers
     * exists. Lifted when multi-worker placement arrives.

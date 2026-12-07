@@ -23,6 +23,7 @@
 #include "../src/sizing.hh"
 
 #include "check.hh"
+#include "knobs.hh"
 
 #include <cstdlib>
 #include <string>
@@ -149,6 +150,9 @@ void check_suggest_event_provision()
 
 int main()
 {
+    // The first cases are the rule with the knobs absent: a developer's
+    // shell must not set them for them.
+    forget_runtime_knobs();
     check_suggest_limit_bytes();
     check_suggest_event_provision();
     return g_checks_failed == 0 ? 0 : 1;

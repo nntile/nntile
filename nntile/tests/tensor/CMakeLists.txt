@@ -110,7 +110,7 @@ foreach(test IN LISTS TESTS_TENSOR_CATCH2)
         set(_tg_labels "graph smoke")
     endif()
     if(test IN_LIST TESTS_TENSOR_STRUCTURE_ONLY)
-        string(APPEND _tg_labels " tier0")
+        list(APPEND _tg_labels tier0)
     endif()
     add_test_set(TARGET_NAME tests_tensor_ops_${test}
         EXEC_NAME test_${test}

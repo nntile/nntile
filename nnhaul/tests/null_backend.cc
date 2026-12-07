@@ -247,10 +247,13 @@ class NullNode
     // outside it.
     std::map<TaskId, LaunchFn> bodies;
     std::mutex body_mu;
-    // The node's FIFO, and the flag array every handle of the node's
-    // pool indexes.
-    std::unique_ptr<HostWorkerLane> const worker;
+    // The node's arena, then its FIFO and the flag array every handle
+    // of the node's pool indexes. Members die in reverse: the lane's
+    // destructor drains what is still queued, and a body of the queue
+    // writes through the arena's addresses (the engine's barriers leave
+    // nothing queued; the order does not lean on that).
     NullArena arena;
+    std::unique_ptr<HostWorkerLane> const worker;
     // The pool that made the node; a lane's own-pool test reads it.
     EventPool *pool = nullptr;
 
@@ -487,8 +490,11 @@ class NullExecLane final : public ExecLane
     }
 
   private:
-    std::shared_ptr<NullNode> node_;
+    // The fault record first, so it outlives the node: were this the
+    // node's last owner, the lane's destructor would drain the queue
+    // after it, and a park of that queue records its refusal here.
     NullLaneFaults faults_;
+    std::shared_ptr<NullNode> node_;
 };
 
 //! A channel between the host node and a null device: a FIFO worker of
@@ -548,8 +554,11 @@ class NullChannel final : public TransferChannel
     // lane's flag array only has to exist.
     static std::size_t constexpr kFifoProvision = 16;
     std::shared_ptr<NullNode> home_;
-    HostWorkerLane fifo_;
+    // The fault record before the FIFO, so it outlives it: the FIFO's
+    // destructor drains what is still queued, and a park of the queue
+    // records its refusal here.
     NullLaneFaults faults_;
+    HostWorkerLane fifo_;
 };
 
 //! The node's resources: the workspace, heap memory the kind lends a

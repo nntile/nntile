@@ -65,12 +65,14 @@ enum class Kind
 inline constexpr char kind_cpu[] = "cpu";
 inline constexpr char kind_cuda[] = "cuda";
 
-/*! Memory-node identifier: devices 0..k-1 in ascending CUDA ordinal,
- * host k. Public because the planner interface names nodes. */
+/*! Memory-node identifier: devices 0..k-1, host k. The device nodes are
+ * the WorkerSpecs' devices, the specs in the order given (see init):
+ * kind_of() says which kind a node is, and the ordinal a node names
+ * within its kind is the kind's to choose. Public because the planner
+ * interface names nodes. */
 using NodeId = std::uint8_t;
 
-/*! Worker identifier. A WorkerId IS a NodeId by identity: valid ids at submit are 0..k — devices 0..k-1 (ascending
- * CUDA ordinal), host k. */
+/*! Worker identifier. A WorkerId IS a NodeId by identity: valid ids at submit are 0..k — devices 0..k-1, host k. */
 using WorkerId = int;
 inline constexpr WorkerId worker_unspecified = -1; //!< "No worker".
 inline constexpr WorkerId cuda_worker = 0; //!< Device node 0.
@@ -305,11 +307,12 @@ class Codelet
      * null body unbinds, and the declaration stays. Bind before the
      * first insert() of a task of this codelet: a task symbol takes its
      * runnable-node set when it is first seen (see declare_kind). In an
-     * executing runtime a lane keeps the body bound when the symbol is
-     * first registered on a node of the kind, so from that registration
-     * until nnhaul::shutdown(), set_body() for that kind is a loud
-     * nnhaul::Error (other kinds stay free). A simulated runtime keeps
-     * no body: there set_body() is never refused. */
+     * executing runtime a task symbol's registration on a node is final,
+     * with the body bound at it or with none, so from the codelet's
+     * first registration on a node of a kind until nnhaul::shutdown(),
+     * set_body() for that kind is a loud nnhaul::Error (other kinds stay
+     * free). A simulated runtime keeps no body: there set_body() is
+     * never refused. */
     void set_body(const char *kind, Kernel body);
     /*! True when the codelet is runnable in plans on the kind's nodes:
      * the kind is declared, or a body is bound for it. */

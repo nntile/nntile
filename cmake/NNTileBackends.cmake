@@ -133,20 +133,48 @@ else()
     endif()
     # defs.h carries the configured chunk class; linking a libnnhaul built
     # with a different one would dispatch with mismatched chunk arithmetic.
+    set(_nnhaul_defs_include)
     if(EXISTS "${NNHAUL_ROOT}/include/nnhaul/defs.h")
-        target_include_directories(nnhaul INTERFACE
-            "${NNHAUL_ROOT}/include")
+        set(_nnhaul_defs_include "${NNHAUL_ROOT}/include")
     elseif(EXISTS "${NNHAUL_ROOT}/nnhaul/include/nnhaul/defs.h")
-        target_include_directories(nnhaul INTERFACE
-            "${NNHAUL_ROOT}/nnhaul/include")
+        set(_nnhaul_defs_include "${NNHAUL_ROOT}/nnhaul/include")
     elseif(EXISTS "${NNHAUL_ROOT}/../include/nnhaul/defs.h")
-        target_include_directories(nnhaul INTERFACE
-            "${NNHAUL_ROOT}/../include")
+        set(_nnhaul_defs_include "${NNHAUL_ROOT}/../include")
     else()
         message(FATAL_ERROR
             "NNHAUL_ROOT=${NNHAUL_ROOT} has no include/nnhaul/defs.h. "
             "Point it at a nnhaul build directory or install prefix; the "
             "generated defs.h carries the chunk class and must match.")
+    endif()
+    target_include_directories(nnhaul INTERFACE
+        "${_nnhaul_defs_include}")
+    # The library's device kind must fit the tree's switch. defs.h says
+    # which kind a libnnhaul was built with (one older than that line was
+    # built with the CUDA kind, as every build then was). This tree's CUDA
+    # kernels are useless over a library that has no CUDA kind: the build
+    # would succeed, and the first executing init() would refuse. A tree
+    # without the kernels over a library that has the kind plans and
+    # simulates, and runs no CUDA body: said, not refused.
+    file(STRINGS "${_nnhaul_defs_include}/nnhaul/defs.h" _nnhaul_kind_line
+        REGEX "^#define NNHAUL_BUILT_WITH_CUDA [01]")
+    if(_nnhaul_kind_line)
+        if(_nnhaul_kind_line MATCHES " 1$")
+            set(_nnhaul_cuda_kind ON)
+        else()
+            set(_nnhaul_cuda_kind OFF)
+        endif()
+        if(NNTILE_ENABLE_CUDA AND NOT _nnhaul_cuda_kind)
+            message(FATAL_ERROR
+                "NNHAUL_ROOT=${NNHAUL_ROOT} holds a libnnhaul built "
+                "without the CUDA device kind, but NNTILE_ENABLE_CUDA is "
+                "ON: an executing runtime would find no CUDA kind. Build "
+                "the two with the same switch, or drop NNHAUL_ROOT to use "
+                "the in-tree nnhaul.")
+        elseif(NOT NNTILE_ENABLE_CUDA AND _nnhaul_cuda_kind)
+            message(STATUS
+                "nnhaul: the external libnnhaul has the CUDA device kind, "
+                "which this build (NNTILE_ENABLE_CUDA=OFF) does not use")
+        endif()
     endif()
     if(NNTILE_ENABLE_CUDA)
         target_link_libraries(nnhaul INTERFACE

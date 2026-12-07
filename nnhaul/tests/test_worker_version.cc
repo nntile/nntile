@@ -9,7 +9,8 @@
  * @file tests/test_worker_version.cc
  * The worker loader refuses a library that fails one of its checks —
  * another API version (both versions named), a missing entry point, a
- * create that returns no worker, a path that is no library — and each
+ * create that returns no worker, a kind whose name() throws (at the
+ * loader, or at the registry), a path that is no library — and each
  * refusal names the knob, the path and the cause. No runtime, no
  * device: the checks come before any kind is registered.
  *
@@ -17,6 +18,8 @@
  * */
 
 // SPDX-License-Identifier: MIT
+
+#include "knobs.hh"
 
 #include <nnhaul/worker.hh>
 
@@ -115,6 +118,11 @@ void nothing_registered()
 
 int main()
 {
+    // The refusals below are the loader's own and an executing init()'s:
+    // a library the environment names would be loaded first, at the init
+    // below, and a simulated runtime refuses another way.
+    forget_runtime_knobs();
+
     // A kind built for another API version.
     refused(NNHAUL_BAD_WORKER_VERSION,
         {"NNHAUL_WORKERS", NNHAUL_BAD_WORKER_VERSION, "999", "expects 1"});
@@ -124,6 +132,16 @@ int main()
          "nnhaul_create_worker"});
     // A create that returns no worker.
     refused(NNHAUL_BAD_WORKER_NULL, {"returned no worker"});
+    // A kind whose name() throws: the loader's refusal, and the kind
+    // released (it was the loader's from the create on).
+    refused(NNHAUL_BAD_WORKER_NAME,
+        {"NNHAUL_WORKERS", NNHAUL_BAD_WORKER_NAME,
+         "threw from its kind's name()", "is broken"});
+    // ... and at the registry's second ask of it.
+    refused(NNHAUL_BAD_WORKER_NAME_TWICE,
+        {"NNHAUL_WORKERS", NNHAUL_BAD_WORKER_NAME_TWICE,
+         "threw at the registry (which asks the kind's name() again)",
+         "is broken"});
     // A path that is no library at all.
     refused(NNHAUL_NO_SUCH_WORKER, {"cannot load", NNHAUL_NO_SUCH_WORKER});
     // An empty path names nothing.

@@ -13,12 +13,15 @@
  * real kinds and NNHAUL_DEVICES over several kinds are loud before any
  * runtime exists; a kind flagged test_only may join a real one. The
  * kinds here are toys whose probe refuses — where a description stops
- * tells accepted from refused.
+ * tells accepted from refused — or answers with the wrong size, a
+ * defect of the kind that init refuses before any runtime exists.
  *
  * @version 2.0.0
  * */
 
 // SPDX-License-Identifier: MIT
+
+#include "knobs.hh"
 
 #include <nnhaul/worker.hh>
 
@@ -42,24 +45,47 @@ void check(bool ok, char const *what)
     }
 }
 
+//! How a toy kind answers the engine's probe.
+enum class Probe
+{
+    Refusing,   //!< Loudly, counted: the description stops at it.
+    Short,      //!< With one device fewer than its WorkerSpec asks.
+    WrongPeers  //!< With the devices asked, and not one peer bit.
+};
+
 //! A kind that exists to be registered. Its probe refuses, loudly and
 //! counted: a description that passes the registry's checks reaches
-//! the probe and stops there, before any runtime exists.
+//! the probe and stops there, before any runtime exists. The two other
+//! answers are a defect of the kind, which the engine must refuse as
+//! loudly: it asks each kind for its spec's own devices and for its
+//! peer bits over exactly those.
 class ToyKind final: public nnhaul::WorkerBackend
 {
   public:
-    ToyKind(char const *name, bool test_only):
+    ToyKind(char const *name, bool test_only,
+        Probe probe = Probe::Refusing):
         name_(name),
-        test_only_(test_only)
+        test_only_(test_only),
+        probe_(probe)
     {
     }
 
     char const *name() const override { return name_; }
     bool test_only() const override { return test_only_; }
 
-    std::vector<nnhaul::DeviceSpec> probe(int) override
+    std::vector<nnhaul::DeviceSpec> probe(int count) override
     {
         probes += 1;
+        if(probe_ == Probe::Short)
+        {
+            return std::vector<nnhaul::DeviceSpec>(
+                static_cast<std::size_t>(count - 1));
+        }
+        if(probe_ == Probe::WrongPeers)
+        {
+            return std::vector<nnhaul::DeviceSpec>(
+                static_cast<std::size_t>(count));
+        }
         throw nnhaul::Error(std::string("the toy kind ") + name_ +
             " probes nothing (a test)");
     }
@@ -67,6 +93,7 @@ class ToyKind final: public nnhaul::WorkerBackend
     std::vector<std::uint8_t> probe_peers(
         std::vector<nnhaul::DeviceSpec> const &) override
     {
+        peer_probes += 1;
         return {};
     }
 
@@ -115,10 +142,12 @@ class ToyKind final: public nnhaul::WorkerBackend
     }
 
     int probes = 0; // the probe count of this object
+    int peer_probes = 0; // ... and of its peer probe
 
   private:
     char const *name_;
     bool test_only_;
+    Probe probe_;
 };
 
 //! init(description) must refuse with every `expected` piece of text in
@@ -174,6 +203,12 @@ void refused(nnhaul::Workers const &workers,
 
 int main()
 {
+    // The descriptions below are refused by their own kinds, in an
+    // executing init(): a library the environment names would be loaded
+    // first and answer for them, a simulated runtime probes no kind, and
+    // the devices are the descriptions' own.
+    forget_runtime_knobs();
+
     ToyKind real_a("toy-real-a", false);
     ToyKind real_b("toy-real-b", false);
     ToyKind test_only("toy-test", true);
@@ -290,6 +325,30 @@ int main()
     // it, and again first before it) and not again since.
     check(real_a.probes == 2, "real_a was not probed exactly twice");
     check(test_b.probes == 1, "NNHAUL_DEVICES over one kind was refused");
+
+    // ---- a kind that answers its probe with the wrong size is a
+    //      defect of the kind: loud at init, before any runtime exists
+    //      ---- A short answer would make every later node another
+    //      device than the one it names; a short peer matrix would be
+    //      read past its end.
+    ToyKind short_probe("toy-short-probe", true, Probe::Short);
+    ToyKind wrong_peers("toy-wrong-peers", true, Probe::WrongPeers);
+    nnhaul::register_worker(short_probe);
+    nnhaul::register_worker(wrong_peers);
+    refused(nnhaul::Workers{
+        {nnhaul::WorkerSpec{"toy-short-probe", 2, 0, ""}}, 0},
+        {"nnhaul::init: the toy-short-probe kind probed 1 devices "
+         "where its WorkerSpec asks 2 — a defect of the kind"},
+        short_probe, true);
+    check(short_probe.peer_probes == 0,
+        "a kind with a short probe was asked for peer bits");
+    refused(nnhaul::Workers{
+        {nnhaul::WorkerSpec{"toy-wrong-peers", 2, 0, ""}}, 0},
+        {"nnhaul::init: the toy-wrong-peers kind probed 0 peer bits "
+         "where 2 devices give 4 — a defect of the kind"},
+        wrong_peers, true);
+    check(wrong_peers.peer_probes == 1,
+        "a kind was not asked for peer bits over its own devices");
 
     // ---- what a simulated description refuses: its structure, and
     //      never its kinds (a simulated inventory needs names only) ----

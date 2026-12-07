@@ -12,6 +12,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "check.hh"
+#include "knobs.hh"
 
 #include "nnhaul/plan_simulator.hh"
 #include "nnhaul/profile.hh"
@@ -970,9 +971,10 @@ void test_profile_collects_device_pump()
     CHECK(found);
 }
 #else
-// A build without a device kind executes nothing: execute-mode init()
-// says so, leaves no runtime behind, and does not fall back to
-// simulation — the simulated inventory is the caller's choice.
+// A build without the CUDA kind has no kind of its own, and this test
+// registers none: execute-mode init() says so, leaves no runtime
+// behind, and does not fall back to simulation — the simulated
+// inventory is the caller's choice.
 void test_init_without_a_device_kind()
 {
     unsetenv("NNHAUL_SIMULATE");
@@ -985,10 +987,13 @@ void test_init_without_a_device_kind()
     catch (nnhaul::Error const &err)
     {
         threw = true;
+        // The remedy names both switches: the NNTile tree's, and
+        // NNHaul's own for a standalone build of it.
         CHECK(std::string(err.what()).find(
-                  "no device kind is registered; build with "
-                  "NNTILE_ENABLE_CUDA=ON or use a simulated inventory") !=
-              std::string::npos);
+                  "no device kind is registered; build with the CUDA "
+                  "device kind (NNTILE_ENABLE_CUDA=ON, or "
+                  "NNHAUL_ENABLE_CUDA=ON for NNHaul built on its own) or "
+                  "use a simulated inventory") != std::string::npos);
     }
     CHECK(threw);
     CHECK(!nnhaul::is_simulated());
@@ -1476,6 +1481,9 @@ int main()
     // Tests use a scratch profile, never the developer's $HOME/.nnhaul.
     std::remove(test_profile_path().c_str());
     reset_profile_path();
+    // The cases below choose their own runtime; the shell's knobs must
+    // not choose it for them.
+    forget_runtime_knobs();
     test_whole_run_host_tasks();
     test_env_init_simulation();
     test_node_names();

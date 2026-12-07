@@ -19,7 +19,9 @@ usage, environment knobs, tests, and the documentation index.
 # NNHaul
 
 Task-based dynamic execution engine — a C++17 **chunk-graph
-multi-device executor** over k CUDA device nodes plus one host node.
+multi-device executor** over k device nodes plus one host node. CUDA is
+the device kind this tree has; others register or load (see *Worker
+kinds* below).
 
 > NNTile 2.0 pins `ncuda=1` (one CUDA device per process). The multi-device
 > executor described below is a standalone NNHaul capability and is not used
@@ -28,7 +30,7 @@ multi-device executor** over k CUDA device nodes plus one host node.
 ## General purpose
 
 NNHaul executes task graphs on **an inventory of memory nodes**: k
-CUDA devices plus the host. Tasks are submitted in topological order
+device nodes plus the host. Tasks are submitted in topological order
 with an explicit node assignment, and nothing launches at submit —
 submission is fast bookkeeping onto a pending chain. When the producer
 closes a batch (`signal_graph_end()`), the **LRU lowering planner**

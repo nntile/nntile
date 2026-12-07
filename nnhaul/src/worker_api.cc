@@ -133,7 +133,26 @@ WorkerBackend *load_worker_once(char const *path, void *handle)
         throw Error(std::string("NNHAUL_WORKERS: '") + path +
             "' returned no worker");
     }
-    if(kind->name() == nullptr || *kind->name() == '\0')
+    char const *name = nullptr;
+    try
+    {
+        name = kind->name();
+    }
+    catch(std::exception const &e)
+    {
+        // The kind is this library's to release from here on: a plugin's
+        // throw must not leak it.
+        delete kind;
+        throw Error(std::string("NNHAUL_WORKERS: '") + path +
+            "' threw from its kind's name(): " + e.what());
+    }
+    catch(...)
+    {
+        delete kind;
+        throw Error(std::string("NNHAUL_WORKERS: '") + path +
+            "' threw a non-standard exception from its kind's name()");
+    }
+    if(name == nullptr || *name == '\0')
     {
         delete kind;
         throw Error(std::string("NNHAUL_WORKERS: '") + path +
@@ -263,14 +282,14 @@ std::vector<WorkerBackend *> resolve_workers(Workers const &workers)
             {
                 throw Error(std::string(where) +
                             ": no device kind is registered; build with "
-                            "NNTILE_ENABLE_CUDA=ON or use a simulated "
-                            "inventory");
+                            "the CUDA device kind (" + kCudaBuildSwitch +
+                            ") or use a simulated inventory");
             }
             throw Error(std::string(where) + ": no worker kind '" +
                         spec.kind + "' is registered (registered kinds: " +
                         joined(names) +
-                        "); build with NNTILE_ENABLE_CUDA=ON for the CUDA "
-                        "kind, load one through NNHAUL_WORKERS, or use a "
+                        "); build with the CUDA kind (" + kCudaBuildSwitch +
+                        "), load one through NNHAUL_WORKERS, or use a "
                         "simulated inventory");
         }
         distinct.insert(spec.kind);
@@ -352,15 +371,28 @@ WorkerBackend &load_worker(const char *path)
     catch(Error const &err)
     {
         // The registry's refusal names the kind, not the library that
-        // brought it; the knob's errors name both.
+        // brought it; the knob's errors name both. (An Error a kind's
+        // name() throws there is echoed the same way: the library and
+        // the cause.)
         delete kind; // never registered, never handed out
         throw Error(std::string("NNHAUL_WORKERS: '") + path + "': " +
             err.what());
     }
+    catch(std::exception const &e)
+    {
+        // The registry asks the kind's name() again there, and the names
+        // of the kinds already in it: whatever threw is refused in the
+        // loader's words, which say where, not whose.
+        delete kind;
+        throw Error(std::string("NNHAUL_WORKERS: '") + path +
+            "' threw at the registry (which asks the kind's name() again): " +
+            e.what());
+    }
     catch(...)
     {
         delete kind;
-        throw;
+        throw Error(std::string("NNHAUL_WORKERS: '") + path +
+            "' threw a non-standard exception at the registry");
     }
     loaded.emplace(handle, kind);
     return *kind;

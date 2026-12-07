@@ -12,7 +12,9 @@
 # that need no device), the check that the core libraries name no CUDA
 # library, and the layered build of four tier-0 tests against the
 # installed core package. It uses no secrets, so a fork's pull request
-# runs it too; the suites that need a device stay in nnhaul.yml.
+# runs it too; the suites that need a device stay in nnhaul.yml. The
+# external/ dependencies (nlohmann_json) are on the path list: the core
+# build fetches them too.
 #
 # @version 2.0.0
 
@@ -28,6 +30,7 @@ on:
       - "CMakeLists.txt"
       - "CMakePresets.json"
       - ".github/workflows/core.yml"
+      - "external/**"
   push:
     branches: [main, nntile-2.0]
     paths: *core_paths

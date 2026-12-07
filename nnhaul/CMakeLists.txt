@@ -24,8 +24,9 @@ else()
 endif()
 
 # CUDA is the one device kind today, and it is opt-out. OFF builds the
-# vendor-free runtime — it plans, checks and simulates, and executes
-# nothing on a device — on a machine with no CUDA toolkit. An enclosing
+# vendor-free runtime — no device kind is linked; it plans, checks and
+# simulates, and a kind may be registered or loaded — on a machine with
+# no CUDA toolkit. An enclosing
 # NNTile build sets this from its NNTILE_ENABLE_CUDA; standalone it is a
 # cache option.
 if(NOT DEFINED NNHAUL_ENABLE_CUDA)
@@ -77,6 +78,14 @@ if(NOT _nnhaul_chunk_not_pow2 EQUAL 0)
         "NNHAUL_DEFAULT_CHUNK_SIZE_MB=${NNHAUL_DEFAULT_CHUNK_SIZE_MB} is not "
         "a power of two; the chunk-addressing path is shift/mask and "
         "requires one")
+endif()
+# defs.h says which device kind the library was built with, for a
+# consumer that has a CUDA switch of its own (the NNTile tree refuses a
+# mismatch at its configure time).
+if(NNHAUL_ENABLE_CUDA)
+    set(NNHAUL_BUILT_WITH_CUDA 1)
+else()
+    set(NNHAUL_BUILT_WITH_CUDA 0)
 endif()
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/defs.h.in"
@@ -411,9 +420,10 @@ if(NNHAUL_BUILD_TESTS)
     add_dependencies(nnhaul_planner_version nnhaul_test_bad_planner)
 
     # The worker registry and the NNHAUL_WORKERS loader: the checks
-    # over kinds the tests define themselves, and three refusal
+    # over kinds the tests define themselves, and five refusal
     # modules — another API version, a missing entry point, a create
-    # that returns no worker.
+    # that returns no worker, a kind whose name() throws at the loader
+    # or at the registry.
     nnhaul_test(worker_registry tests/test_worker_registry.cc tier0)
     nnhaul_test(worker_version tests/test_worker_version.cc tier0)
     function(nnhaul_bad_worker fault number)
@@ -433,10 +443,14 @@ if(NNHAUL_BUILD_TESTS)
     nnhaul_bad_worker(version 1)
     nnhaul_bad_worker(exports 2)
     nnhaul_bad_worker(null 3)
+    nnhaul_bad_worker(name 4)
+    nnhaul_bad_worker(name_twice 5)
     target_compile_definitions(nnhaul_worker_version PRIVATE
         NNHAUL_BAD_WORKER_VERSION="$<TARGET_FILE:nnhaul_test_bad_worker_version>"
         NNHAUL_BAD_WORKER_EXPORTS="$<TARGET_FILE:nnhaul_test_bad_worker_exports>"
         NNHAUL_BAD_WORKER_NULL="$<TARGET_FILE:nnhaul_test_bad_worker_null>"
+        NNHAUL_BAD_WORKER_NAME="$<TARGET_FILE:nnhaul_test_bad_worker_name>"
+        NNHAUL_BAD_WORKER_NAME_TWICE="$<TARGET_FILE:nnhaul_test_bad_worker_name_twice>"
         NNHAUL_NO_SUCH_WORKER="$<TARGET_FILE_DIR:nnhaul_test_bad_worker_null>/no_such_worker.so")
 
     # The null kind: a device kind without hardware (a host worker lane

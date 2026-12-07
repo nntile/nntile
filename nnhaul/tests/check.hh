@@ -1,9 +1,10 @@
 /*! @copyright (c) 2026-present Skolkovo Institute of Science and Technology
  *                              (Skoltech), Russia. All rights reserved.
  *
- * NNHaul is a task-based dynamic execution engine: one in-order CUDA
- * stream executes submitted tasks while a reactive data manager moves
- * bytes between the device and pinned host memory on demand.
+ * NNHaul is a task-based dynamic execution engine over N memory nodes:
+ * a virtual planner builds one plan per batch from a drained snapshot,
+ * and a literal executor issues exactly the planned operations on the
+ * lanes of the node inventory.
  *
  * @file tests/check.hh
  * CHECK macro and RAII runtime guards shared by the runtime tests.

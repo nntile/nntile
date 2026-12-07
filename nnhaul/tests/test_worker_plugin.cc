@@ -31,6 +31,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "check.hh"
+#include "knobs.hh"
 
 #include <nnhaul/test_hooks.hh>
 #include <nnhaul/worker.hh>
@@ -48,6 +49,10 @@
 
 int main()
 {
+    // The refusal below is the loader's own; a library the environment
+    // names would be loaded first, at the init further down. The mode is
+    // set next: the shell's knob would override it.
+    forget_runtime_knobs();
     nnhaul::set_simulation_mode(false);
     bool threw = false;
     std::string what;
@@ -194,6 +199,9 @@ void workers_env(char const *list)
 
 int main()
 {
+    // Every library loaded here is this test's own choice, and the mode
+    // is set next: the shell's knobs would override both.
+    forget_runtime_knobs();
     workers_env(NNHAUL_NULL_WORKER);
     nnhaul::set_simulation_mode(false);
     const std::string path(NNHAUL_NULL_WORKER);

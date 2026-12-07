@@ -29,6 +29,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "check.hh"
+#include "knobs.hh"
 #include "null_backend.hh"
 
 #include <nnhaul/simulate.hh>
@@ -97,6 +98,12 @@ void cuda_fill(void **buffers, void *cl_args) noexcept
 
 int main()
 {
+    // The null kind is linked in and registered here; a library the
+    // environment names would bring a second kind of that name first.
+    // The mode is each case's own below, the devices are the
+    // descriptions' own, and the runtimes start with the default pools:
+    // the shell's knobs would override them.
+    forget_runtime_knobs();
     nnhaul::register_worker(nnhaul::nnhaul_test_null_worker());
 
     // ---- one null node: the facts the runtime reports ----

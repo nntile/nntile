@@ -38,6 +38,7 @@
 
 
 #include "planner_api.hh"
+#include "worker_api.hh"
 
 #include <algorithm>
 #include <cmath>
@@ -1397,8 +1398,8 @@ std::string engine_fault_detail(RuntimeState const &R,
     out += " has no body for that kind";
     if (kind == kind_cuda)
     {
-        out += " — a CUDA build binds the CUDA bodies "
-               "(NNTILE_ENABLE_CUDA=ON)";
+        out += std::string(" — a CUDA build binds the CUDA bodies (") +
+               kCudaBuildSwitch + ")";
     }
     else
     {
@@ -1631,8 +1632,9 @@ void engine_init(const Workers &workers,
 
     // Every kind the description names is registered (resolve_workers,
     // before the runtime existed). A build without the CUDA kind
-    // executes nothing on a device — simulation is the mode there, and
-    // there is no fallback to it.
+    // registers none of its own — one must be registered or loaded — and
+    // an executing init() with none is refused: simulation is a mode of
+    // its own, and there is no fallback to it.
 
     // Step 1: select and probe — the run's ONLY device introspection
     // (the selection, the device names, the peer matrix; nothing is

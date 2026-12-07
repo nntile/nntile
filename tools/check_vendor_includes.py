@@ -233,30 +233,32 @@ class Tree:
                       and p.endswith(SOURCE_SUFFIXES)]
         self.known = set(self.paths)
         self.includes = {p: includes_of(p, self.known) for p in self.paths}
-        self._exposed: dict[str, bool] = {}
+        # A file is exposed when it reaches a vendor header through
+        # unguarded includes: one of its own, or one of a file it includes
+        # unguarded. That is a reachability fact, so it is filled in from
+        # the files that include a vendor header themselves and passed
+        # back along the unguarded includes. A walk from each file would
+        # answer a file on an include cycle while still inside it.
+        includers: dict[str, list[str]] = {}
+        exposed: set[str] = set()
         for path in self.paths:
-            self._exposure(path, ())
-
-    def _exposure(self, path: str, chain: tuple[str, ...]) -> bool:
-        """Whether the file reaches a vendor header through unguarded
-        includes."""
-        if path in self._exposed:
-            return self._exposed[path]
-        self._exposed[path] = False  # an include cycle is not exposure
-        answer = False
-        for _number, header, resolved, guarded in self.includes.get(path, []):
-            if guarded:
-                continue
-            if header.lower().startswith(VENDOR_PREFIXES):
-                answer = True
-            elif resolved is not None and resolved not in chain \
-                    and self._exposure(resolved, chain + (path,)):
-                answer = True
-        self._exposed[path] = answer
-        return answer
+            for _number, header, resolved, guarded in self.includes[path]:
+                if guarded:
+                    continue
+                if header.lower().startswith(VENDOR_PREFIXES):
+                    exposed.add(path)
+                elif resolved is not None:
+                    includers.setdefault(resolved, []).append(path)
+        pending = list(exposed)
+        while pending:
+            for includer in includers.get(pending.pop(), ()):
+                if includer not in exposed:
+                    exposed.add(includer)
+                    pending.append(includer)
+        self._exposed = exposed
 
     def exposed(self, path: str) -> bool:
-        return self._exposed.get(path, False)
+        return path in self._exposed
 
 
 def entry_for(path: str) -> tuple[str, str, str] | None:
