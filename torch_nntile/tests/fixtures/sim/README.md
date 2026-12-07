@@ -14,8 +14,9 @@
 `<gpu>.profile` is the cost profile of the GPU gate's GPT-2 smoke run on
 the GPU model of its name, as the harvest step of `nnhaul.yml` saved it.
 `<gpu>.golden.json` is what `test_simulate_golden.py` compares that
-workload's simulation against: the plan count, the op counts by kind and
-by lane, the makespan, and the list of allowed unpriced acts (empty).
+workload's simulation against: the devices, the plan count, the op counts
+by kind and by lane, the makespan, and the list of allowed unpriced acts
+(empty).
 `<gpu>.real.json` is what `torch_nntile/tools/trace_plan_stats.py` prints
 for the trace of that run, which the harvest step saves beside the
 profile: the real column of the table below. No test reads it.
@@ -24,15 +25,22 @@ Refresh the profile and the golden by hand from a harvest artifact: copy
 the profile, add this header's equivalent as leading `#` lines, then run
 the test once with `NNTILE_UPDATE_SIM_GOLDEN=1` and review the golden
 file's diff. Run the tool on the harvest's trace for the `.real.json`.
-With one profile in the directory the test takes it; a profile of
-another GPU model goes beside it with its golden, and the test then takes
-the one `NNTILE_SIM_FIXTURE` names.
+With one profile in the directory the test takes it. A profile of
+another GPU model goes beside it with its golden; the test then takes the
+one `NNTILE_SIM_FIXTURE` names, and fails while none is named. No job
+sets the variable: a second profile goes in together with the name, for
+the two jobs that run the test (the simulation wheel's leg in
+`torch_nntile/pyproject.toml`, the GPU gate's pytest step in
+`nnhaul.yml`).
 
 ## What the simulation does not reproduce
 
 Recorded when the first fixture was made: the trace of the real smoke
 run beside the simulated report of the same command line. The test gates
 on the simulation's own invariants only; this is a finding, not a check.
+The real column is the `.real.json`. The simulation's totals are in the
+golden; its counts per plan were read from the per-op trace of that one
+run, which the report summarizes and no checked-in file holds.
 
 | | Real run | Simulation |
 |---|---|---|

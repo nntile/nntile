@@ -76,11 +76,6 @@ build = "cp312-*"
 skip = "*-musllinux* *-win* *-macosx*"
 build-frontend = "pip; args: --no-build-isolation"
 before-all = "bash {package}/tools/build_wheel_deps.sh \"$NNTILE_SOURCE_DIR\""
-before-build = [
-    "python -m pip install --upgrade pip",
-    "python -m pip install 'setuptools>=61,<82' wheel ninja numpy",
-    "python -m pip install 'torch==2.9.1' 'torchvision==0.24.1'",
-]
 # The wrapper runs the smoke test and, for the sim wheel, the sim tests
 # against the checked-in cost profile.
 test-command = "bash {package}/tools/test_wheel.sh {package}"
@@ -100,6 +95,7 @@ OMP_NUM_THREADS = "1"
 [tool.cibuildwheel.linux]
 archs = ["x86_64"]
 manylinux-x86_64-image = "manylinux_2_28"
+# The only before-build: Linux is the one platform built (skip above).
 # before-all already installed torch into cp312: the CUDA stack for the
 # CUDA wheel (torch+cu128 and the nvidia packages), CPU-only torch for
 # the simulation wheel. Only reinstall if that stack is missing.

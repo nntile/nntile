@@ -3,14 +3,18 @@
 #
 # @file torch_nntile/tests/test_trace_plan_stats.py
 # The counts of a run's trace that the simulation fixtures cite, on a
-# trace small enough to count by hand.
+# trace small enough to count by hand, and on one the engine writes.
 # @version 2.0.0
 
 import importlib.util
+import json
+import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
+from conftest import subprocess_environ
 
 _tool_path = Path(__file__).resolve().parent.parent / "tools" / "trace_plan_stats.py"
 _spec = importlib.util.spec_from_file_location("trace_plan_stats", _tool_path)
@@ -18,8 +22,6 @@ assert _spec and _spec.loader
 _trace_plan_stats = importlib.util.module_from_spec(_spec)
 sys.modules["trace_plan_stats"] = _trace_plan_stats
 _spec.loader.exec_module(_trace_plan_stats)
-
-pytestmark = pytest.mark.sim
 
 
 def op(plan_seq, position, kind, lane, lane_name=None, **extra):
@@ -41,6 +43,7 @@ def upload_copy(plan_seq):
     return op(plan_seq, 0, "copy", 3, "chan(1,0)", bytes=64)
 
 
+@pytest.mark.sim
 def test_counts_of_a_trace():
     events = [
         # The trace's own metadata lines carry no op.
@@ -87,6 +90,7 @@ def test_counts_of_a_trace():
     }
 
 
+@pytest.mark.sim
 def test_cli_prints_the_counts(tmp_path, capsys):
     trace = {"traceEvents": [host_op(0)], "metadata": {}}
     trace_file = tmp_path / "trace.json"
@@ -99,3 +103,44 @@ def test_cli_prints_the_counts(tmp_path, capsys):
         '  "upload_plan_pairs": 0,\n  "host_op_only_plans": 1,\n'
         '  "one_host_to_device_copy_plans": 0,\n  "training_step_plans": []\n}\n'
     )
+
+
+def test_counts_a_trace_the_engine_wrote(tmp_path):
+    # The tool reads the names the engine writes into a trace. The small
+    # trace above is the test's own; this one is a real run's, with one
+    # op, so a renamed field in the engine fails here and not at the next
+    # refresh of a fixture.
+    script = textwrap.dedent(
+        """
+        import torch
+        import torch_nntile
+        torch_nntile.init_context()
+        with torch.no_grad():
+            x = torch.tensor([-1.0, 2.0, -3.0], dtype=torch.float32).to("nntile")
+        y = torch_nntile.nn.functional.relu(x)
+        torch_nntile.compile_graph()
+        torch_nntile.run()
+        torch_nntile.wait()
+        torch_nntile.shutdown_context()
+        """
+    )
+    trace = tmp_path / "trace.json"
+    env = subprocess_environ()
+    env["NNHAUL_TRACE"] = str(trace)
+    env["NNTILE_ENABLE_LOCAL_COMPILER"] = "1"
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+        timeout=600,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert trace.is_file(), proc.stdout + proc.stderr
+
+    stats = _trace_plan_stats.plan_stats(
+        json.loads(trace.read_text(encoding="utf-8"))
+    )
+    assert stats["plans_with_a_timed_op"] >= 1, stats
+    assert stats["ops_by_lane"]["exec(0)"]["tile_op"] >= 1, stats

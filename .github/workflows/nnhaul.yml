@@ -225,6 +225,9 @@ jobs:
         shell: bash
         run: |
           set -eu
+          # The artifact must carry both files: the trace is read by the
+          # tool below, the profile is looked for here.
+          test -s "$GITHUB_WORKSPACE/ci-harvest/gpt2-smoke.profile"
           python3 "$GITHUB_WORKSPACE/nnhaul/tools/trace_stats.py" \
             "$GITHUB_WORKSPACE/ci-harvest/gpt2-smoke.trace.json"
           # The step's shell runs with pipefail: a failing nvidia-smi must
