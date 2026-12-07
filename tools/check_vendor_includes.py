@@ -115,8 +115,9 @@ ALLOWLIST = (
     # inside their CUDA conditionals: the codelet units, the public kernel
     # headers (each includes its CUDA half inside the guard), the base
     # types (the CUDA half-precision types), the chunk helpers, the
-    # engine's simulate suite (its two device-gated cases), and the null
-    # kind's suite (its case of a CUDA node beside a null one).
+    # engine's simulate suite (its three device-gated cases), the null
+    # kind's suite (its case of a CUDA node beside a null one), and the
+    # compiler seam's suite (its executed case asks the host for a device).
     ("guarded blocks", GUARDED, (
         "nntile/src/nnhaul/*.cc",
         "nntile/include/nntile/kernel/*.hh",
@@ -124,6 +125,7 @@ ALLOWLIST = (
         "nntile/include/nntile/nnhaul/chunk_units.hh",
         "nnhaul/tests/test_simulate.cc",
         "nnhaul/tests/test_null_backend.cc",
+        "nntile/tests/tile/compiler_plugin.cc",
     )),
 )
 

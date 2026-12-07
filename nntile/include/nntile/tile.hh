@@ -7,7 +7,8 @@
  * distributed-memory heterogeneous systems with GPU acceleration.
  *
  * @file include/nntile/tile.hh
- * Convenience header for TileGraph. Includes graph definition and operations.
+ * Convenience header for TileGraph. Includes graph definition, operations
+ * and the compiler seam a plugin is written against.
  *
  * @version 2.0.0
  * */
@@ -16,4 +17,5 @@
 
 #include <nntile/tile/graph.hh>
 #include <nntile/runtime.hh>
+#include <nntile/tile/compiler.hh>
 #include <nntile/tile/graph_ops.hh>

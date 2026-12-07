@@ -3,7 +3,9 @@
  *
  * @file include/nnhaul/planner.hh
  * Public planner interface: the inputs a lowering planner reads, the plan
- * operations it emits, and the entry point a planner plugin exports.
+ * operations it emits, the entry point a planner plugin exports, and how a
+ * runtime comes by a planner: the one set in process, else the one
+ * NNHAUL_PLANNER names, else the in-tree LRU planner.
  *
  * This header is the contract. A planner written against it needs no other
  * NNHaul header and no private source tree. The in-tree LRU planner emits
@@ -214,6 +216,21 @@ class Planner
 Planner *load(char const *path);
 
 } // namespace planner
+
+//! An in-process lowering planner for the runtimes that follow: `init` and
+//! `init_simulated` take it before NNHAUL_PLANNER, which applies only while
+//! nothing is set. The pointer is borrowed and never unloaded; `nullptr`
+//! returns to NNHAUL_PLANNER and the in-tree LRU planner. Each runtime
+//! takes the planner it finds at its own initialization and keeps it, so
+//! the planner must outlive every runtime that took it, whichever thread
+//! set it: one set while another thread initializes may be that runtime's
+//! or only the next one's. The environment is another matter: NNHAUL_PLANNER
+//! is read by every initialization that finds nothing set, so a host that
+//! changes the variable while another thread initializes has the race
+//! POSIX gives `getenv` beside `setenv`. The same contract as a loaded
+//! planner's: deterministic, and thread-safe.
+void set_planner(planner::Planner *planner);
+
 } // namespace nnhaul
 
 // ---- the plugin entry point ----

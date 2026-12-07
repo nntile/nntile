@@ -274,9 +274,10 @@ void engine_init_simulated(const Workers &workers,
 
     R.inv = std::make_unique<NodeInventory>(
         devices, cardinalities, matrix, limits, kinds);
-    // The same planner selection as execute mode: NNHAUL_PLANNER must be
-    // honored or the simulated plan is a different program.
-    R.planner_plugin = planner::load_from_env();
+    // The same planner selection as execute mode: the planner set in
+    // process or named by NNHAUL_PLANNER must be honored, or the
+    // simulated plan is a different program.
+    R.planner_plugin = planner::select();
     engine_set_default_nodes(R);
     R.seed.clear();
     R.sim_derivation = std::make_unique<Derivation>(*R.inv);

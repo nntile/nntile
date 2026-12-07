@@ -1896,10 +1896,11 @@ void engine_init(const Workers &workers,
     // the pools' soft limits for the planner's growth.
     R.inv = std::make_unique<NodeInventory>(
         devices.size(), cardinalities, R.peer_bits, limits, kind_names);
-    // An external lowering planner, when NNHAUL_PLANNER names one. It is
-    // loaded once and lives as long as the process; the in-tree LRU path
-    // is used when the variable is unset.
-    R.planner_plugin = planner::load_from_env();
+    // An external lowering planner: the one set_planner named, else the
+    // one NNHAUL_PLANNER names. A loaded one is loaded once and lives as
+    // long as the process; the in-tree LRU path is used when there is
+    // neither.
+    R.planner_plugin = planner::select();
 
     // Step 6: lanes — the host worker, the deferral bridge over it,
     // then the transfer channels per connected ordered pair (the

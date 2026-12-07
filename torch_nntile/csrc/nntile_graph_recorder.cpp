@@ -32,6 +32,7 @@
 #include <nntile/tensor/ops/contiguous_view.hh>
 #include <nntile/tensor/tensor_graph_tiling.hh>
 #include <nntile/tile/append_tensor_graph_phase.hh>
+#include <nntile/tile/compiler.hh>
 #include <nntile/tile/graph.hh>
 #include <nntile/tile/lower_staging_tensor.hh>
 #include <nntile/tensor/phase_codec.hh>
@@ -668,7 +669,10 @@ void lower_io_staging_locked(nntile::TensorGraph::TensorNode *staging)
         g_exec->session_tiling =
             std::make_shared<nntile::TensorGraphTiling>();
     }
-    g_exec->session_tiling->ensure_phase_layouts(*g_graph, staging_phase);
+    // The compiler chooses the staging tensor's layout; the lowering of
+    // a staging tensor is not a phase and stays the engine's own.
+    nntile::compiler::compiler().choose_tiling(
+        *g_graph, staging_phase, *g_exec->session_tiling);
     nntile::lower_staging_tensor_immediate(
         *g_graph,
         staging,
@@ -1367,13 +1371,15 @@ void compile_graph_locked()
         g_exec->session_tiling =
             std::make_shared<nntile::TensorGraphTiling>();
     }
-    g_exec->session_tiling->ensure_phase_layouts(*g_graph, phase);
+    nntile::compiler::TensorToTileCompiler const &selected =
+        nntile::compiler::compiler();
+    selected.choose_tiling(*g_graph, phase, *g_exec->session_tiling);
     g_timing.compile_tiling_s += seconds_since(t_part);
 
     t_part = SteadyClock::now();
     try
     {
-        nntile::append_tensor_graph_phase(
+        selected.compile_phase(
             *g_graph,
             phase,
             g_exec->session_tiling,
@@ -2762,7 +2768,7 @@ std::string format_info_locked()
            << " (avg "
            << avg_ms(g_timing.compile_seal_s, g_timing.compile_calls)
            << " ms)\n";
-        ss << "    from_phase:   " << g_timing.compile_tiling_s << "s"
+        ss << "    choose_tiling: " << g_timing.compile_tiling_s << "s"
            << " (avg "
            << avg_ms(g_timing.compile_tiling_s, g_timing.compile_calls)
            << " ms)\n";
