@@ -7,17 +7,21 @@
  * lanes of the node inventory.
  *
  * @file src/engine.hh
- * RuntimeState over the NodeInventory: the nine-step init's products
+ * RuntimeState over the NodeInventory: the init's products
  * — the inventory, per-device event pools, the lanes and channels,
- * the host pool, the per-node workspaces and library handles — the
- * registration tables (one executable per task instance and node,
- * scalar-argument blobs as registration-time facts), the pending task
- * chain, the pipeline's seed (the predecessor's checked exit fold), and
- * the engine's acts: close-and-plan, the host acquires
+ * the host pool, the per-node workspaces and the device kind's
+ * resources — the registration tables (one executable per task
+ * instance and node, scalar-argument blobs as registration-time
+ * facts), the pending task chain, the pipeline's seed (the
+ * predecessor's checked exit fold), and the engine's acts:
+ * close-and-plan, the host acquires
  * as host-node tasks, the dead-handle retirement, and
- * the simulate exposure. No worker thread beyond the host node's lane,
- * no watchdog, no prefetch, no sim world — the previous engine's
- * reactive machinery is deleted with it.
+ * the simulate exposure. The device kind is a WorkerBackend
+ * (nnhaul/worker.hh): the engine holds its pools, lanes, channels and
+ * resources through the vendor-free interfaces and names no vendor
+ * type — this header includes no vendor header. No worker thread
+ * beyond the host node's lane, no watchdog, no prefetch, no sim world
+ * — the previous engine's reactive machinery is deleted with it.
  *
  * @version 2.0.0
  * */
@@ -26,13 +30,12 @@
 
 #pragma once
 
-#include "cuda_backend.hh"
-#include <cublas_v2.h>
 #include "host_pool.hh"
 #include "inventory.hh"
 #include "lru_planner.hh"
 #include "nnhaul/nnhaul.hh"
 #include "nnhaul/test_hooks.hh"
+#include "nnhaul/worker.hh" // the device kind's provider interface
 #include "plan_executor.hh"
 #include "plan_trace.hh"
 #include "task.hh"
@@ -103,14 +106,16 @@ inline bool boundary_breakdown_on()
 }
 
 // NNHAUL_LIMIT_CUDA_MEM as bytes, 0 when unset; garbage is a loud init
-// error. Public (the env-robustness test's surface); cuda_backend.cc
-// carries its own internal copy for the arena chain.
+// error. Public (the env-robustness test's surface); the arena's
+// sizing rule (src/sizing.hh) reads it.
 std::size_t limit_cuda_mem_bytes();
 std::size_t prealloc_mib(char const *knob_name);
 
 // The cuBLAS workspace size (NNHAUL_CUBLAS_WORKSPACE_MB, cached once
 // per process; a parse failure or an out-of-range value clamps to the
-// 4-GiB ceiling instead of wrapping the MiB shift).
+// 4-GiB ceiling instead of wrapping the MiB shift). A knob of the CUDA
+// device kind, which reads it when it makes a node's resources; it
+// stays a pure parser here, on the env-robustness test's surface.
 std::size_t cublas_workspace_bytes();
 
 // THE CAP/WORKSPACE COMPOSITION: an explicit cap
@@ -156,24 +161,25 @@ inline double now_us()
 // ---- the in-codelet TLS  ----
 
 // The RUNNING node's facts, set at launch dispatch by the registered
-// body (the CUDA launch fn on the engine thread, the host resolver on
+// body (the device launcher on the engine thread, the host resolver on
 // the host worker thread) and valid only inside the codelet window:
-// the previous single-device TLS (engine.hh:150-162 of the old engine)
-// generalized to per-node fields. The host node's entry carries no
-// stream and no library handles — those accessors throw inside a CPU
-// body; the node id and the host flag are always valid.
+// the previous single-device TLS generalized to per-node fields. This
+// is the vendor-free half; the vendor half of a device kind (its
+// stream and library handles) is the kind's own, set by its launcher
+// over the same window and read through the kind's accessors
+// (nnhaul/cuda.hh). The host node's entry carries no workspace — those
+// accessors throw inside a CPU body; the node id and the host flag are
+// always valid.
 struct Tls
 {
     bool in_kernel = false;
     bool host_node = false;
     NodeId node = 0;
-    cudaStream_t stream = nullptr;
-    cublasHandle_t cublas = nullptr;
     void *workspace = nullptr;
     std::size_t workspace_bytes = 0;
     void *copy_desc = nullptr;
     std::size_t copy_desc_bytes = 0;
-    int device = 0; // the running node's CUDA ordinal (0 for the host)
+    int device = 0; // the running node's ordinal in its kind (0 for the host)
 };
 extern thread_local Tls tls;
 
@@ -265,24 +271,9 @@ struct HostTaskReg
     std::function<void(void *const *)> engine_fn; // null for user tasks
 };
 
-// One device-node registration is the CudaLaunchFn itself (memoized
-// per (symbol, node), capturing the symbol's facts plus the node's
-// TLS facts).
-
-// ---- the per-device fixed workspaces and handles  ----
-
-struct DeviceFacts
-{
-    int ordinal = 0;
-    void *workspace = nullptr;      // gather/scatter, NNHAUL_WORKSPACE_MB
-    std::size_t workspace_bytes = 0;
-    void *copy_desc = nullptr;      // the 1-MiB copy-descriptor scratch
-    std::size_t copy_desc_bytes = 0;
-    void *cublas_workspace = nullptr;
-    std::size_t cublas_workspace_bytes = 0;
-    cublasHandle_t cublas = nullptr;
-    std::uint64_t alloc_count = 0; // driver allocations (init acts)
-};
+// One device-node registration is the lane's registered body itself
+// (memoized per (symbol, node), the kind's launcher over the symbol's
+// facts).
 
 // ---- one pinned host acquire run  ----
 
@@ -325,29 +316,33 @@ struct RuntimeState
     //      releases them EXPLICITLY in its own order — the barriers first,
     //      then the host worker's stop, the event pools, the
     //      streams (channels, then the execution lanes with their
-    //      arenas), the library handles and fixed workspaces, the host
-    //      pool; contexts stay the process exit's act — so this
-    //      declaration order carries NO teardown meaning. It serves
-    //      INIT's exception unwinding only: a partially built runtime
-    //      destroys whatever exists, bridge before the host lane it
-    //      parks on, lanes before the pools their streams bind.
+    //      arenas), the device kind's resources (its library handles
+    //      and fixed workspaces), the host pool; contexts stay the
+    //      process exit's act — so this declaration order carries NO
+    //      teardown meaning. It serves INIT's exception unwinding only:
+    //      a partially built runtime destroys whatever exists, the
+    //      kind's resources before the lanes whose streams they hold,
+    //      bridge before the host lane it parks on, lanes before the
+    //      pools their streams bind. The host-mint twin's stream is the
+    //      recorder's (the kind's), held by the executor: it goes with
+    //      the executor, after the host worker stopped and before the
+    //      event pools.
 
-    std::vector<int> ordinals;             // step 1: the selected ordinals
-    std::vector<std::uint8_t> peer_bits;   // step 1: the probed matrix
+    std::unique_ptr<WorkerBackend> kind; // the device kind of this run
+    std::vector<std::string> device_names; // probed, one per device node
+    std::vector<std::uint8_t> peer_bits;   // the probed matrix
     std::unique_ptr<NodeInventory> inv;    // the run's static inventory
-    std::vector<std::unique_ptr<CudaEventPool>> event_pools; // step 7
+    std::vector<std::unique_ptr<EventPool>> event_pools; // step 7
+    std::unique_ptr<HostMemory> host_memory; // the host pool's source
     std::unique_ptr<HostPool> host_pool;   // step 5
     std::unique_ptr<HostWorkerLane> host_lane; // step 6
     std::unique_ptr<DeferralBridge> bridge;    // step 6, after the host lane
-    cudaStream_t host_mint_stream = nullptr;  // the mint record
-                                              // stream (device 0, empty
-                                              // by construction)
-    std::vector<std::unique_ptr<CudaExecLane>> exec_lanes; // step 4 (arenas)
+    std::vector<std::unique_ptr<ExecLane>> exec_lanes; // step 4 (arenas)
     // Dense in channel-lane id order (the inventory numbers the
     // connected pairs in ascending (a, b) order; the executor walks
     // the same order).
     std::vector<std::unique_ptr<TransferChannel>> channels; // step 6
-    std::vector<DeviceFacts> dev; // step 8, one per device node
+    std::vector<std::unique_ptr<NodeResources>> dev; // step 8, per device node
 
     // The registration tables (run-scoped; ONE entry per TASK SYMBOL
     // — the many instances of one symbol share it — never per instance:
@@ -676,12 +671,18 @@ void engine_retire_ops(RuntimeState &R,
 void engine_register_batch(RuntimeState &R, Task *first,
     std::vector<TaskId> &symbols);
 
-// The device launch body factory (the CudaLaunchFn the engine
-// registers per (symbol, node): TLS facts, the Buffer views from the
-// symbol's shapes, the launch counter, the codelet's CUDA body).
+// The CUDA kind, the one device kind this tree has; defined in
+// src/cuda_backend.cc and linked only when the kind is built
+// (NNHAUL_CUDA_BACKEND).
+std::unique_ptr<WorkerBackend> make_cuda_worker_backend();
+
+// The device launch body factory (the LaunchFn the engine registers
+// per (symbol, node)): the vendor-free half of the TLS facts, the
+// Buffer views from the symbol's shapes, the launch counter, the
+// codelet's CUDA body run through the kind's launcher.
 // `body_name` is the breakdown histogram's stable codelet-name node
 // (null when unknown — the histogram bucket "?").
-CudaLaunchFn engine_device_body(RuntimeState &R, NodeId node,
+LaunchFn engine_device_body(RuntimeState &R, NodeId node,
     Codelet &codelet, void const *cl_data, std::size_t cl_size,
     std::vector<BufShape> shapes,
     std::string const *body_name = nullptr);

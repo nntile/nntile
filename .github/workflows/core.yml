@@ -1,0 +1,102 @@
+# @copyright (c) 2022-present Skolkovo Institute of Science and Technology
+#                              (Skoltech), Russia. All rights reserved.
+#                 2023-2026    Artificial Intelligence Research Institute
+#                              (AIRI), Russia. All rights reserved.
+#
+# NNTile is software framework for fast training of big neural networks on
+# distributed-memory heterogeneous systems with GPU acceleration.
+#
+# @file .github/workflows/core.yml
+# The tree built without a CUDA toolkit, on a GitHub-hosted runner: the
+# three `core` presets (configure, build, and the tier0 and tier1 suites
+# that need no device), the check that the core libraries name no CUDA
+# library, and the layered build of four tier-0 tests against the
+# installed core package. It uses no secrets, so a fork's pull request
+# runs it too; the suites that need a device stay in nnhaul.yml.
+#
+# @version 2.0.0
+
+name: Core (without CUDA)
+
+on:
+  pull_request:
+    branches: [main, nntile-2.0]
+    paths: &core_paths
+      - "nnhaul/**"
+      - "nntile/**"
+      - "cmake/**"
+      - "CMakeLists.txt"
+      - "CMakePresets.json"
+      - ".github/workflows/core.yml"
+  push:
+    branches: [main, nntile-2.0]
+    paths: *core_paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: Build and test without a CUDA toolkit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # Every test that compiles without CUDA is built here, including
+      # those that cannot run without a device: compiling them is what
+      # proves the test tree needs no vendor header.
+      - name: Configure and build (core presets)
+        run: |
+          set -eu
+          cmake --preset core
+          cmake --build --preset core
+
+      - name: Run the tier0 and tier1 suites
+        run: ctest --preset core
+
+      - name: The core libraries name no CUDA library
+        run: |
+          set -eu
+          for lib in build-core/nnhaul/libnnhaul.so build-core/nntile/libnntile.so; do
+            deps=$(ldd "${lib}")
+            for forbidden in libcudart libcublas libcuda; do
+              if printf '%s\n' "${deps}" | grep -q "${forbidden}"; then
+                echo "::error::${lib} names ${forbidden}"
+                exit 1
+              fi
+            done
+          done
+          echo "ok: neither core library names libcudart, libcublas or libcuda"
+
+      # The installed package's headers and export targets, as a consumer
+      # sees them: the tree's own test suite against the install, through
+      # the required find_package(nntile) that loads both package configs.
+      - name: The layered build (four tier-0 tests against the installed package)
+        run: |
+          set -eu
+          prefix="$(mktemp -d)/nntile-core"
+          cmake --install build-core --prefix "${prefix}"
+          cmake -S . -B build-layered -GNinja \
+            -DNNTILE_ENABLE_CUDA=OFF \
+            -DBUILD_LIBNNTILE=OFF \
+            -DBUILD_LIBTORCH_NNTILE=OFF -DBUILD_TORCH_NNTILE=OFF \
+            -DBUILD_TESTING=ON \
+            -DNNTILE_PREFIX="${prefix}" \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          for target in \
+            tests_nntile_constants \
+            tests_tensor_phase_codec \
+            tests_tile_remote_execution_driver \
+            tests_tensor_ops_gather
+          do
+            cmake --build build-layered --target "${target}"
+            (cd build-layered && ctest -R "^${target}\$" --output-on-failure)
+          done

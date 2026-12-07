@@ -16,7 +16,11 @@
 #include "nnhaul/profile.hh"
 #include "nnhaul/simulate.hh"
 #include "nnhaul/test_hooks.hh"
+// The CUDA runtime is needed by the two device-gated cases only; they
+// exist when the CUDA device kind is built.
+#ifdef NNHAUL_CUDA_BACKEND
 #include <cuda_runtime.h>
+#endif
 
 #include <cstdint>
 #include <cmath>
@@ -569,6 +573,49 @@ void test_env_init_simulation()
 }
 
 
+// node_name() over a simulated inventory: the host node is "host", and
+// a device node carries the name the kind's probe read — which a
+// simulated inventory has none of, so it carries the kind's name
+// instead. A name really probed from a device is the CUDA suites'
+// business (test_engine_smoke).
+void test_node_names()
+{
+    // Without a runtime the accessor is loud.
+    bool threw = false;
+    try
+    {
+        (void) nnhaul::node_name(0);
+    }
+    catch (nnhaul::Error const &err)
+    {
+        threw = std::string(err.what()).find(
+                    "nnhaul::node_name before nnhaul::init") !=
+            std::string::npos;
+    }
+    CHECK(threw);
+    nnhaul::init_simulated(2);
+    CHECK(std::string(nnhaul::node_name(0)) == "cuda");
+    CHECK(std::string(nnhaul::node_name(1)) == "cuda");
+    CHECK(std::string(nnhaul::node_name(nnhaul::host_worker())) == "host");
+    // An id that names no node is loud too, on either side of the range.
+    for (nnhaul::WorkerId bad : {nnhaul::WorkerId(-1), nnhaul::WorkerId(3)})
+    {
+        threw = false;
+        try
+        {
+            (void) nnhaul::node_name(bad);
+        }
+        catch (nnhaul::Error const &err)
+        {
+            threw = std::string(err.what()).find("no such node") !=
+                std::string::npos;
+        }
+        CHECK(threw);
+    }
+    nnhaul::shutdown();
+}
+
+
 void test_profile_roundtrip_and_precedence()
 {
     auto &prof = nnhaul::Profile::global();
@@ -640,6 +687,10 @@ void test_profile_only_drives_simulation()
     std::remove(path);
 }
 
+#ifdef NNHAUL_CUDA_BACKEND
+// The two device-gated cases: each collects profile samples from a
+// real init() on a device, so each is compiled only with the CUDA
+// device kind and returns early where the host has no device.
 void test_profile_collects_execution()
 {
     int devices = 0;
@@ -721,6 +772,35 @@ void test_profile_collects_device_pump()
     }
     CHECK(found);
 }
+#else
+// A build without a device kind executes nothing: execute-mode init()
+// says so, leaves no runtime behind, and does not fall back to
+// simulation — the simulated inventory is the caller's choice.
+void test_init_without_a_device_kind()
+{
+    unsetenv("NNHAUL_SIMULATE");
+    nnhaul::set_simulation_mode(false);
+    bool threw = false;
+    try
+    {
+        nnhaul::init(0, 1, 0, 0);
+    }
+    catch (nnhaul::Error const &err)
+    {
+        threw = true;
+        CHECK(std::string(err.what()).find(
+                  "no device kind is registered; build with "
+                  "NNTILE_ENABLE_CUDA=ON or use a simulated inventory") !=
+              std::string::npos);
+    }
+    CHECK(threw);
+    CHECK(!nnhaul::is_simulated());
+    // What the build can do is the caller's to start.
+    nnhaul::init_simulated(1);
+    CHECK(nnhaul::is_simulated());
+    nnhaul::shutdown();
+}
+#endif
 
 void test_profile_default_path()
 {
@@ -1201,10 +1281,15 @@ int main()
     reset_profile_path();
     test_whole_run_host_tasks();
     test_env_init_simulation();
+    test_node_names();
     test_profile_roundtrip_and_precedence();
     test_profile_only_drives_simulation();
+#ifdef NNHAUL_CUDA_BACKEND
     test_profile_collects_execution();
     test_profile_collects_device_pump();
+#else
+    test_init_without_a_device_kind();
+#endif
     test_profile_editing_and_strict_load();
     test_profile_default_path();
     test_env_profile_malformed_and_untouched_save();

@@ -51,7 +51,7 @@
 
 #pragma once
 
-#include "backend.hh" // StampFact, EventHandle — the stamp facts
+#include <nnhaul/backend.hh> // StampFact, EventHandle — the stamp facts
 #include "timing.hh"  // SimTraceRecord, LaneFrame — the simulated side of the join
 
 #include <cstddef>

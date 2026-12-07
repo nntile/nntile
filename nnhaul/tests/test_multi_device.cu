@@ -929,7 +929,7 @@ struct Fx
                     "boundary fixture: no host task is ever issued");
             }),
         bridge(host),
-        hpool(kChunksPerNode),
+        hpool(kChunksPerNode, 0, cuda_pinned_memory()),
         d2h(0, HostChannelDirection::DeviceToHost, pool),
         h2d(0, HostChannelDirection::HostToDevice, pool)
     {

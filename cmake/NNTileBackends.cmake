@@ -1,20 +1,18 @@
 # @copyright (c) 2022-present Skolkovo Institute of Science and Technology
 #                              (Skoltech), Russia. All rights reserved.
 #
-# NNTile 2.0 backend: NNHaul only. libnnhaul is a GPU-only runtime with one
-# CUDA worker and no CPU workers; every codelet is chunk-addressable.
+# NNTile 2.0 backend: NNHaul only. libnnhaul is one runtime whose device
+# kinds sit behind one provider interface (CUDA is the only kind today);
+# every codelet is chunk-addressable.
+# The CUDA device kind follows NNTILE_ENABLE_CUDA: OFF builds the
+# vendor-free runtime (plan, check, simulate) and links no CUDA library.
 #
 # Exports the `nnhaul` link target (in-tree subproject or NNHAUL_ROOT).
-
-# NNTile 2.0 has no CPU backend and no second runtime; CUDA is enabled
-# unconditionally by the top-level configure.
-
-# No CPU worker exists, so no host BLAS is linked.
 
 # The parent's architecture list governs the subproject; set the default
 # before nnhaul enables CUDA so it is not detected per build.
 # @version 2.0.0
-if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+if(NNTILE_ENABLE_CUDA AND NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
     set(CMAKE_CUDA_ARCHITECTURES "70;75;80;86;89;90" CACHE STRING
         "Semicolon-separated CUDA SM versions for NVCC")
 endif()
@@ -87,10 +85,13 @@ if(NNHAUL_ROOT STREQUAL "")
         # test/example toggles follow NNTile's BUILD_TESTING instead of
         # being independent cache switches; keep them INTERNAL so the
         # configure surface has no way to look like a backend choice.
+        # The CUDA device kind follows the tree's one switch.
         set(NNHAUL_BUILD_TESTS ${BUILD_TESTING} CACHE INTERNAL
             "embedded nnhaul: follows BUILD_TESTING" FORCE)
         set(NNHAUL_BUILD_EXAMPLES OFF CACHE INTERNAL
             "embedded nnhaul: examples are not installed" FORCE)
+        set(NNHAUL_ENABLE_CUDA ${NNTILE_ENABLE_CUDA} CACHE INTERNAL
+            "embedded nnhaul: follows NNTILE_ENABLE_CUDA" FORCE)
         add_subdirectory("${PROJECT_SOURCE_DIR}/nnhaul")
         message(STATUS "nnhaul: using the in-tree subproject")
     endif()
@@ -115,7 +116,9 @@ else()
             "engine; point NNHAUL_ROOT at a shared build/install, or drop "
             "NNHAUL_ROOT to use the in-tree shared nnhaul.")
     endif()
-    find_package(CUDAToolkit REQUIRED)
+    if(NNTILE_ENABLE_CUDA)
+        find_package(CUDAToolkit REQUIRED)
+    endif()
     get_filename_component(_nnhaul_libdir "${NNHAUL_LIBRARY}" DIRECTORY)
     list(APPEND CMAKE_INSTALL_RPATH "${_nnhaul_libdir}")
     set(CMAKE_INSTALL_RPATH "${CMAKE_INSTALL_RPATH}")
@@ -123,8 +126,11 @@ else()
     set_target_properties(nnhaul PROPERTIES
         IMPORTED_LOCATION "${NNHAUL_LIBRARY}")
     target_include_directories(nnhaul INTERFACE
-        "${NNHAUL_INCLUDE_DIR}"
-        ${CUDAToolkit_INCLUDE_DIRS})
+        "${NNHAUL_INCLUDE_DIR}")
+    if(NNTILE_ENABLE_CUDA)
+        target_include_directories(nnhaul INTERFACE
+            ${CUDAToolkit_INCLUDE_DIRS})
+    endif()
     # defs.h carries the configured chunk class; linking a libnnhaul built
     # with a different one would dispatch with mismatched chunk arithmetic.
     if(EXISTS "${NNHAUL_ROOT}/include/nnhaul/defs.h")
@@ -142,7 +148,9 @@ else()
             "Point it at a nnhaul build directory or install prefix; the "
             "generated defs.h carries the chunk class and must match.")
     endif()
-    target_link_libraries(nnhaul INTERFACE
-        CUDA::cudart
-        CUDA::cublas)
+    if(NNTILE_ENABLE_CUDA)
+        target_link_libraries(nnhaul INTERFACE
+            CUDA::cudart
+            CUDA::cublas)
+    endif()
 endif()

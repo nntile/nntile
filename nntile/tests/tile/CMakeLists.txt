@@ -111,6 +111,11 @@ foreach(test IN LISTS TESTS_TILE_CATCH2)
 endforeach()
 
 foreach(test IN LISTS TESTS_TILE_ROOT_CATCH2)
+    # The wire framing only: tier0, the libraries and no runtime.
+    set(_tile_labels "")
+    if(test STREQUAL "remote_execution_driver")
+        set(_tile_labels "tier0")
+    endif()
     add_test_set(TARGET_NAME tests_tile_${test}
         EXEC_NAME test_${test}
         SOURCES ${test}.cc
@@ -119,6 +124,10 @@ foreach(test IN LISTS TESTS_TILE_ROOT_CATCH2)
         COV_NAME coverage_tile_${test}
         COV_GLOBAL coverage_tile coverage
     )
+    if(_tile_labels)
+        set_tests_properties(tests_tile_${test} PROPERTIES
+            LABELS "${_tile_labels}")
+    endif()
     target_include_directories(tests_tile_${test} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/..)

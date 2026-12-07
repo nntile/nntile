@@ -467,6 +467,13 @@ void set_default_cuda_worker(WorkerId id);
  * node (host_worker()) by default, else a loud nnhaul::Error. */
 void set_default_cpu_worker(WorkerId id);
 
+/*! The name of one node of the initialized runtime: a device node's
+ * is the one the device kind's probe read from its driver (the GPU
+ * model), falling back to the kind's name when the driver gave none;
+ * the host node's is "host". Loud nnhaul::Error before init and for an
+ * id that names no node. The pointer stays valid until shutdown(). */
+const char *node_name(WorkerId id);
+
 /*! The duration model's loading surface (the model is supplied by the user): sets D(T, N) — the
  * modeled duration in microseconds of the codelet's task symbol on the named
  * node. Writes the codelet wildcard entry `codelet=<name>@node=<n>` in

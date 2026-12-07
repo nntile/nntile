@@ -22,7 +22,6 @@
 // SPDX-License-Identifier: MIT
 
 #include "engine.hh"
-#include <nnhaul/cuda.hh>
 #include <nnhaul/profile.hh>
 
 #include <algorithm>
@@ -623,16 +622,9 @@ void insert(Codelet &codelet,
     R->queue.append_chain(t, t);
 }
 
-// ---- the in-codelet accessors (the RUNNING node's facts) ----
-
-cudaStream_t cuda_stream()
-{
-    if (!tls.in_kernel || tls.stream == nullptr)
-    {
-        throw Error("nnhaul::cuda_stream is only valid inside a CUDA codelet");
-    }
-    return tls.stream;
-}
+// ---- the in-codelet accessors (the RUNNING node's facts; the vendor
+//      ones, cuda_stream() and cublas_handle(), live with the CUDA
+//      kind in src/cuda_backend.cc) ----
 
 void *workspace_ptr()
 {
@@ -667,7 +659,7 @@ bool workspace_region(void **base, std::size_t *bytes)
         return true;
     }
     RuntimeState *R = rt.get();
-    if (R == nullptr || R->dev.empty() || R->dev[0].workspace == nullptr)
+    if (R == nullptr || R->dev.empty() || R->dev[0]->facts.workspace == nullptr)
     {
         if (base != nullptr)
         {
@@ -682,23 +674,13 @@ bool workspace_region(void **base, std::size_t *bytes)
     // Outside a codelet, node 0's workspace is the historical region.
     if (base != nullptr)
     {
-        *base = R->dev[0].workspace;
+        *base = R->dev[0]->facts.workspace;
     }
     if (bytes != nullptr)
     {
-        *bytes = R->dev[0].workspace_bytes;
+        *bytes = R->dev[0]->facts.workspace_bytes;
     }
     return true;
-}
-
-cublasHandle_t cublas_handle()
-{
-    if (!tls.in_kernel || tls.cublas == nullptr)
-    {
-        throw Error(
-            "nnhaul::cublas_handle is only valid inside a CUDA codelet");
-    }
-    return tls.cublas;
 }
 
 int device_index()
@@ -759,6 +741,35 @@ void set_default_cpu_worker(WorkerId id)
     }
     std::lock_guard<std::mutex> lock(R->mu);
     R->default_cpu_node = R->inv->host_id();
+}
+
+const char *node_name(WorkerId id)
+{
+    RuntimeState *R = rt.get();
+    if (R == nullptr)
+    {
+        throw Error("nnhaul::node_name before nnhaul::init");
+    }
+    if (id < 0 || static_cast<std::size_t>(id) >= R->inv->node_count())
+    {
+        throw Error("nnhaul::node_name(" + std::to_string(id) +
+                    "): no such node (the runtime has 0.." +
+                    std::to_string(R->inv->node_count() - 1) + ")");
+    }
+    if (R->inv->is_host(static_cast<NodeId>(id)))
+    {
+        return "host";
+    }
+    // A simulated inventory probed nothing: it has no kind object and
+    // no device names, and its device nodes are CUDA nodes, as
+    // init_simulated documents them.
+    char const *const kind = R->kind != nullptr ? R->kind->name() : "cuda";
+    std::size_t const index = static_cast<std::size_t>(id);
+    if (index < R->device_names.size() && !R->device_names[index].empty())
+    {
+        return R->device_names[index].c_str();
+    }
+    return kind;
 }
 
 // ---- the duration model's loading surface  ----
@@ -1025,11 +1036,12 @@ Stats stats()
             : (n < R->exec_lanes.size() && R->exec_lanes[n] != nullptr
                     ? R->exec_lanes[n]->segment_count()
                     : 0) +
-                R->dev[n].alloc_count; // arena segments + fixed carves
+                R->dev[n]->facts.alloc_count; // arena segments + fixed carves
         p.workspace_bytes = p.host
             ? 0
-            : R->dev[n].workspace_bytes + R->dev[n].cublas_workspace_bytes +
-                R->dev[n].copy_desc_bytes;
+            : R->dev[n]->facts.workspace_bytes +
+                R->dev[n]->facts.reserved_bytes +
+                R->dev[n]->facts.copy_desc_bytes;
         s.node.push_back(p);
     }
     // The per-lane busy counters: the tracer's own facts when it

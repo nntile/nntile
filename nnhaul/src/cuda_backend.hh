@@ -2,32 +2,34 @@
  *                              (Skoltech), Russia. All rights reserved.
  *
  * NNHaul is a task-based dynamic execution engine. This file is the
- * CUDA backend: CudaExecLane, CudaHostChannel, CudaPeerChannel,
- * CudaEventPool — plus the init-time device selection, peer probe, and
- * peer-enable helpers.
+ * CUDA device kind: CudaExecLane, CudaHostChannel, CudaPeerChannel,
+ * CudaEventPool, the pinned host memory, the init-time device
+ * selection, peer probe, and peer-enable helpers, and the
+ * CudaWorkerBackend that hands all of them to the engine through the
+ * provider interface of nnhaul/worker.hh.
  *
  * @file src/cuda_backend.hh
  * The vendor home: vendor specifics live in this file and
  * src/cuda_backend.cc ONLY — never in the engine's abstractions, never
- * in src/backend.hh. The engine plane above speaks only backend.hh's
- * vendor-free surface; everything below speaks only the CUDA runtime:
- * one cudaStreamNonBlocking stream per lane, cudaEventRecord /
- * cudaStreamWaitEvent for ordering markers and gates, cudaLaunchHostFunc
- * for host callbacks, cudaMemcpyAsync / cudaMemcpyPeerAsync of exactly
- * the submitted span (the occupied span of the source chunk — the whole
- * class for a full chunk, the tail chunk's payload remainder), one
- * cudaEventDisableTiming event per provisioned handle — no timing on
- * the mint events, and no event or lane state read mid-flight anywhere;
- * the stamp mechanism keeps its own timing-enabled events per lane,
- * whose device-clock differences are read ONLY at the queue-close join,
- * post-barrier — the read delivered to the engine as facts, the one
- * blocking join remaining being the barrier at queue close and run end.
- * NOTHING here names logical chunks, tiles, plans, or scheduling —
- * lanes, bytes, and registrations only; every plan concept is the
- * engine plane's. Nothing is allocated after construction but the one
- * stamp
- * provision's growth to its working set (recycled at the harvests, never
- * shrunk) — the same harness-fact discipline as the host lane's
+ * in nnhaul/backend.hh or nnhaul/worker.hh. The engine plane above
+ * speaks only that vendor-free surface; everything below speaks only
+ * the CUDA runtime: one cudaStreamNonBlocking stream per lane,
+ * cudaEventRecord / cudaStreamWaitEvent for ordering markers and
+ * gates, cudaLaunchHostFunc for host callbacks, cudaMemcpyAsync /
+ * cudaMemcpyPeerAsync of exactly the submitted span (the occupied span
+ * of the source chunk — the whole class for a full chunk, the tail
+ * chunk's payload remainder), one cudaEventDisableTiming event per
+ * provisioned handle — no timing on the mint events, and no event or
+ * lane state read mid-flight anywhere; the stamp mechanism keeps its
+ * own timing-enabled events per lane, whose device-clock differences
+ * are read ONLY at the queue-close join, post-barrier — the read
+ * delivered to the engine as facts, the one blocking join remaining
+ * being the barrier at queue close and run end. NOTHING here names
+ * logical chunks, tiles, plans, or scheduling — lanes, bytes, and
+ * registrations only; every plan concept is the engine plane's.
+ * Nothing is allocated after construction but the one stamp
+ * provision's growth to its working set (recycled at the harvests,
+ * never shrunk) — the same harness-fact discipline as the host lane's
  * unbounded FIFO.
  *
  * @version 2.0.0
@@ -37,11 +39,13 @@
 
 #pragma once
 
-#include "backend.hh"
+#include "host_pool.hh" // HostMemory, the host pool's source
+#include <nnhaul/worker.hh> // the provider interface, and <nnhaul/backend.hh>
 
 #include <nnhaul/defs.h>
 
 #include <cuda_runtime.h> // the vendor home of the whole backend
+#include <cublas_v2.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -96,11 +100,11 @@ class CudaEventPool final : public EventPool
     CudaEventPool &operator=(CudaEventPool &&) = delete;
 
     // Extend the provision to new_provision events
-    // (never shrink — loud on a smaller ask); the bitmap grows and
+    // (never shrink — a smaller ask is a no-op); the bitmap grows and
     // the new events are created on this device. Called by the engine
     // when the chunk pools grow (the ceiling's slot term grows with
     // them), engine thread only.
-    void extend(std::size_t new_provision);
+    void extend(std::size_t new_provision) override;
 
     // Leases one handle; exhaustion is a CONFIGURATION fault —
     // loud, with a census naming the provision and its sizing rule.
@@ -127,21 +131,6 @@ class CudaEventPool final : public EventPool
 
     std::size_t provision() const { return provision_; }
     int ordinal() const { return ordinal_; }
-
-    // The sizing arithmetic, as the engine's init calls it: `m_p[i]` is
-    // the op count of plan i (|COPY| + |TILE_OP| ops, at most one mint
-    // per op); under depth-2 pipelining the typical outstanding set is
-    // mints(p) + mints(p+1) <= 2 * max_p m_p, so the per-device
-    // provision MUST be pow2ceil(2 * max_p m_p) FLOORED at 1024 (the
-    // floor keeps small runs off the ceiling), NNHAUL_EVENT_POOL
-    // overriding (a positive count; garbage is a loud init error). The
-    // same rule sizes the host node's flag array. The displacement
-    // ceiling — outstanding <= C_total * (1 + L), reachable only by
-    // adversarial queues — is the number a deployment must plan for: a
-    // deployment whose queues can reach it MUST raise NNHAUL_EVENT_POOL
-    // to it at init. Pure: reads the knob, touches no device.
-    static std::size_t suggest_event_provision(
-        std::vector<std::size_t> const &m_p);
 
   private:
     int ordinal_;
@@ -338,15 +327,37 @@ class CudaExecLane final : public ExecLane
     // freed until the lane's death.
     std::size_t alloc_event(std::size_t chunks);
 
-    // The planning-time growth: the tile through the ladder, then the
-    // remaining budget as one more event under a soft limit. Returns
-    // how many chunks were added.
-    std::size_t grow_to_wall(std::size_t tile_chunks);
-
     // ENSURE wrapper for the init-time preallocation ask.
     std::size_t grow(std::size_t n);
 
-    bool hard_capped() const { return hard_capped_; }
+    // The registration surface: one body per TaskId on this node.
+    // A null body or a double registration is a loud census — one
+    // symbol, one body, resolved at INIT.
+    //
+    // Two shapes of body. The engine's (ExecLane::register_task) is
+    // vendor-free: it carries its node's state itself, through the
+    // launcher the kind made for it, and receives only the operand
+    // addresses. A raw CUDA body (the conformance suites) takes the
+    // lane's own stream besides.
+    void register_task(TaskId task, LaunchFn fn) override;
+    void register_task(TaskId task, CudaLaunchFn fn);
+
+    // The arena of the node (ExecLane's surface): the chunks held, a
+    // chunk's address, the growth ladder and its walls.
+    void *addr(ChunkId chunk) const override;
+    std::size_t cardinality() const override
+    {
+        return chunks_.size();
+    }
+    std::size_t segment_count() const override // driver allocations
+    {
+        return segments_.size();
+    }
+    std::size_t grow_to_wall(std::size_t tile_chunks) override;
+    bool hard_capped() const override
+    {
+        return hard_capped_;
+    }
     std::size_t limit_chunks() const { return limit_; }
 
     // Releases the arena and the stream (the engine's shutdown
@@ -366,23 +377,10 @@ class CudaExecLane final : public ExecLane
     // out-of-pool chunk is a defect, loud. The NodeId is this lane's
     // own device — the arena is per node, so the address needs only
     // the chunk.
-    void *addr(ChunkId chunk) const;
-
-    std::size_t cardinality() const { return chunks_.size(); }
-    std::size_t segment_count() const // driver allocations (one per grow)
-    {
-        return segments_.size();
-    }
     int ordinal() const { return ops_.ordinal(); }
-    // The lane's own stream — the binding target (the
-    // per-device library handles the engine binds to this lane's
-    // stream at init).
+    // The lane's own stream — the binding target (the kind binds the
+    // node's library handle to it when it makes the node's resources).
     cudaStream_t stream() const { return ops_.stream(); }
-
-    // The registration surface: one body per TaskId on this node.
-    // A null body or a double registration is a loud census — one
-    // symbol, one body, resolved at INIT.
-    void register_task(TaskId task, CudaLaunchFn fn);
 
     // Appends the registered body's enqueues on the lane's stream.
     // An unregistered TaskId is refused loudly at submission; a
@@ -433,17 +431,6 @@ class CudaExecLane final : public ExecLane
         ops_.profile_stream_boundary();
     }
     void barrier() override { ops_.barrier(); }
-
-
-    // The SOFT-CEILING precedence for this device's arena growth, in
-    // BYTES (see the .cc's note): NNHAUL_LIMIT_CUDA_MEM (MiB) wins
-    // when set; else a positive init argument; else 0 =
-    // unlimited-until-hard-failure. A SUB-CLASS cap is a loud init
-    // error: every tile costs a whole chunk. Pure — it reads only the
-    // env knob and the argument, and touches no device.
-    static std::size_t suggest_limit_bytes(
-        int ordinal, std::size_t api_cap_bytes,
-        std::size_t fixed_reserve_bytes = 0);
 
   private:
     CudaLaneOps ops_;
@@ -692,5 +679,83 @@ std::vector<std::uint8_t> probe_peer_matrix(
 // caller defect, loud.
 void enable_peer_access(std::vector<int> const &ordinals,
     std::vector<std::uint8_t> const &peer_bits);
+
+// ---- the host pool's pinned source  ----
+
+// The host pool's memory under the CUDA kind: page-locked segments
+// (cudaHostAlloc), DMA-stable for the host-device channels. The
+// pinning is verified at both ends of a segment; a segment is zeroed
+// by its own allocation, so allocated == resident == pinned.
+class CudaPinnedMemory final : public HostMemory
+{
+  public:
+    void *allocate(std::size_t bytes) override;
+    bool deallocate(void *ptr, std::size_t bytes) noexcept override;
+};
+
+// The process-wide pinned source (it carries no state). The kind
+// hands it to the engine (CudaWorkerBackend::make_host_memory); the
+// suites that build real lanes by hand (host_pool, multi_device,
+// plan_executor, backend_conformance) hand it to their own HostPool,
+// since a host pool under this kind holds pinned segments.
+HostMemory &cuda_pinned_memory();
+
+// ---- a device node's resources  ----
+
+// What the CUDA kind owns for one device node beside its arena: the
+// contiguous gather/scatter workspace, the 1-MiB copy-descriptor
+// scratch, the cuBLAS handle with its workspace (both bound to the
+// node's execution lane's stream), which the node's codelets read
+// through the vendor accessors of nnhaul/cuda.hh. Released by the
+// destructor, in the order the engine's shutdown always used.
+class CudaNodeResources final : public NodeResources
+{
+  public:
+    cudaStream_t stream = nullptr; // the node's execution lane
+    cublasHandle_t cublas = nullptr;
+    void *cublas_workspace = nullptr;
+    std::size_t cublas_workspace_bytes = 0;
+
+    ~CudaNodeResources() override;
+};
+
+// ---- the CUDA device kind  ----
+
+// Hands the engine everything CUDA: its eight obligations, realized by
+// the classes above. Stateless — a run's resources live in the objects
+// the engine keeps.
+class CudaWorkerBackend final : public WorkerBackend
+{
+  public:
+    char const *name() const override;
+
+    // 1 probe
+    std::vector<DeviceSpec> probe(int count) override;
+    std::vector<std::uint8_t> probe_peers(
+        std::vector<DeviceSpec> const &devices) override;
+    void enable_peers(std::vector<DeviceSpec> const &devices,
+        std::vector<std::uint8_t> const &peer_bits) override;
+    // 2 event pool          3 execution lane
+    std::unique_ptr<EventPool> make_event_pool(DeviceSpec const &device,
+        std::size_t provision) override;
+    std::unique_ptr<ExecLane> make_exec_lane(DeviceSpec const &device,
+        LaneConfig const &config, EventPool &pool) override;
+    // 4 channels
+    std::unique_ptr<TransferChannel> make_channel(Endpoint const &src,
+        Endpoint const &dst, EventPool &home) override;
+    // 5 resources           6 launcher
+    std::unique_ptr<NodeResources> make_node_resources(
+        DeviceSpec const &device, ExecLane const &lane,
+        std::size_t workspace_bytes) override;
+    BodyLauncher make_launcher(NodeResources const &node,
+        Codelet::Kernel body) override;
+    // 7 host-mint twin     8 host memory
+    std::function<void(EventHandle)> make_host_mint_recorder(
+        DeviceSpec const &device, EventPool &pool) override;
+    std::unique_ptr<HostMemory> make_host_memory() override;
+};
+
+// The CUDA kind, the one this build links; defined in src/cuda_backend.cc.
+std::unique_ptr<WorkerBackend> make_cuda_worker_backend();
 
 } // namespace nnhaul

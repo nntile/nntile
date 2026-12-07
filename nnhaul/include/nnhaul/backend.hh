@@ -4,9 +4,10 @@
  * NNHaul is a task-based dynamic execution engine. This file is the
  * abstract backend surface: a fixed set of backend operations rendered
  * as vendor-free C++ interfaces — the whole engine-side surface of the
- * backend contract.
+ * backend contract, and the part of a device kind's contract
+ * (nnhaul/worker.hh) that one lane or one pool realizes.
  *
- * @file src/backend.hh
+ * @file include/nnhaul/backend.hh
  * The abstract backend surface: EventHandle and NotifyHook, StampFact,
  * ExecLane, TransferChannel, and EventPool. The surface is CLOSED: the
  * engine uses exactly these operations and nothing more, speaks only
@@ -30,9 +31,13 @@
 
 #pragma once
 
-#include "plan.hh" // TaskId; NodeId via inventory.hh
+#include <nnhaul/defs.h>
+#include <nnhaul/nnhaul.hh>     // NodeId, Error
+#include <nnhaul/planner.hh>    // TaskId, ChunkId
 
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <stdexcept>
 #include <string>
 
@@ -72,6 +77,12 @@ struct StampFact
 // order.
 class EventPool;
 
+/*! The registered body of one task on one lane: it receives the
+ * engine-resolved array of operand chunk addresses. The body carries its
+ * node's own state itself (a device kind's launcher hands it the stream
+ * and the library handles); the lane never interprets the body. */
+using LaunchFn = std::function<void(void *const *operand_addrs)>;
+
 class ExecLane
 {
   public:
@@ -91,6 +102,16 @@ class ExecLane
         void *const *operand_addrs, std::string const * /*key*/)
     {
         launch(task, node, operand_addrs);
+    }
+
+    //! The registration surface: one body per TaskId on this lane,
+    //! resolved at INIT. A null body or a double registration is a loud
+    //! census, never serviced. Only an execution lane of a device node
+    //! registers; the default refusal states which lane cannot.
+    virtual void register_task(TaskId /*task*/, LaunchFn /*fn*/)
+    {
+        throw std::runtime_error(
+            "exec lane: task registration is unsupported by this lane");
     }
 
     // Appends an ordering marker immediately AFTER the op's device
@@ -184,6 +205,56 @@ class ExecLane
     //! A stream-position boundary with no cost to publish (a wait or a
     //! plan start): the next task's delta starts here.
     virtual void profile_stream_boundary() {}
+
+    // ---- the arena of the node this lane executes: its chunks, their
+    //      addresses and the growth ladder. The lane owns them (one
+    //      arena per device node, beside the lane's own stream). Only an
+    //      execution lane of a device node has an arena; the host node's
+    //      pool is the engine's own, and the default refusals below
+    //      state which lane was asked.
+
+    //! One chunk's address — valid and stable from the chunk's
+    //! allocation to the run's death, and directly sourceable and
+    //! sinkable by the transfer channels. An out-of-arena chunk is a
+    //! defect, loud.
+    virtual void *addr(ChunkId /*chunk*/) const
+    {
+        throw std::runtime_error(
+            "exec lane: a chunk arena is unsupported by this lane");
+    }
+
+    //! Chunks held so far.
+    virtual std::size_t cardinality() const
+    {
+        throw std::runtime_error(
+            "exec lane: a chunk arena is unsupported by this lane");
+    }
+
+    //! Allocations the arena is made of (one per growth).
+    virtual std::size_t segment_count() const
+    {
+        throw std::runtime_error(
+            "exec lane: a chunk arena is unsupported by this lane");
+    }
+
+    //! The planning-time growth: the demanding tile through the ladder
+    //! (tile-sized first, single chunks on fallback), then, under a
+    //! soft limit, the remaining budget as one more event. An unlimited
+    //! arena serves the demand only. Idempotent at the walls. Returns
+    //! how many chunks were added.
+    virtual std::size_t grow_to_wall(std::size_t /*tile_chunks*/)
+    {
+        throw std::runtime_error(
+            "exec lane: a chunk arena is unsupported by this lane");
+    }
+
+    //! True once an allocation failed at the hard limit: the arena
+    //! never grows again.
+    virtual bool hard_capped() const
+    {
+        throw std::runtime_error(
+            "exec lane: a chunk arena is unsupported by this lane");
+    }
 
     // Joins the lane's whole tail. The engine raises barriers only at
     // queue close and run end.
@@ -298,6 +369,16 @@ class EventPool
     // stream order and cannot delay the join. An async failure's text
     // names the device; the executor wraps it with the census.
     virtual void join(EventHandle e) = 0;
+
+    // Raises the provision to `new_provision` handles, never lowers it
+    // (a smaller ask is a no-op). The engine calls it whenever the slot
+    // space grows, engine thread only; leases in flight survive.
+    virtual void extend(std::size_t /*new_provision*/)
+    {
+        throw std::runtime_error(
+            "event pool: extending the provision is unsupported by this "
+            "pool");
+    }
 };
 
 } // namespace nnhaul

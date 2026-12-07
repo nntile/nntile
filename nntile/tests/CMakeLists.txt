@@ -144,7 +144,7 @@ if(BUILD_TESTING)
             EXEC_NAME test_constants
             SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/constants.cc
             LINK_LIBRARIES nntile::nntile
-            LABELS "SUBSYSTEM_KERNEL;smoke"
+            LABELS "SUBSYSTEM_KERNEL;smoke;tier0"
             COV_ENABLE ${BUILD_COVERAGE}
             COV_NAME coverage_nntile_constants
             COV_GLOBAL coverage
@@ -188,5 +188,7 @@ if(BUILD_LIBNNTILE)
             -DNNTILE_NNHAUL_EXTERNAL=${NNTILE_NNHAUL_EXTERNAL}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/verify_install.cmake
     )
-    set_tests_properties(tests_nntile_install PROPERTIES LABELS "smoke")
+    # tier0: the install layout is the same without a CUDA device kind.
+    set_tests_properties(tests_nntile_install PROPERTIES
+        LABELS "smoke;tier0")
 endif()

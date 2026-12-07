@@ -7,8 +7,14 @@
 # @file nntile/tests/nnhaul/CMakeLists.txt
 # Kernel-versus-wrapper comparisons on the NNHaul backend. These test the
 # nntile side of the integration (nntile + nnhaul), not NNHaul alone.
+# They exist only in a build with the CUDA device kind: their harness
+# includes the vendor header and they execute CUDA codelets.
 #
 # @version 2.0.0
+
+if(NOT NNTILE_ENABLE_CUDA)
+    return()
+endif()
 
 function(nnhaul_wrapper_test name)
     set(target "tests_nnhaul_${name}")

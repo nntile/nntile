@@ -12,7 +12,8 @@
  * memory, else free minus a driver margin floored at four classes; a
  * sub-class cap is a loud init error; the pool is whole class blocks
  * only. NodePoolStats are the observable face — the old flat Stats fields
- * died with the single-stream engine).
+ * died with the single-stream engine). The sizing rule's own arithmetic
+ * (src/sizing.hh) is test_sizing's: it needs no device.
  *
  * @version 2.0.0
  * */
@@ -42,79 +43,10 @@ void gpu_write(void **buffers, void *cl_args) noexcept
         nnhaul::cuda_stream());
 }
 
-// The arena helper's precedence arithmetic, per device, before any
-// runtime exists (the knob and the argument need no init; the free
-// queries need a CUDA context, which cudaMemGetInfo establishes).
-void check_suggest_limit_bytes()
-{
-    std::size_t const cls = nnhaul::chunk_class_bytes();
-
-    // No knob, an explicit two-class cap: honored exactly
-    // as the SOFT LIMIT (nothing is allocated; growth ends there).
-    nnhaul::CudaExecLane::suggest_limit_bytes(0, 2 * cls); // no throw.
-    CHECK(nnhaul::CudaExecLane::suggest_limit_bytes(0, 2 * cls) ==
-          2 * cls);
-
-    // A non-multiple limit reports the raw value (whole-blocks-only is
-    // the pool's own init arithmetic, /chunk_class_bytes() at the caller).
-    CHECK(nnhaul::CudaExecLane::suggest_limit_bytes(
-              0, 2 * cls + cls / 2) == 2 * cls + cls / 2);
-
-    // The knob wins absolutely over the argument.
-    setenv("NNHAUL_LIMIT_CUDA_MEM",
-        std::to_string((3 * cls) >> 20).c_str(),
-        1);
-    CHECK(nnhaul::CudaExecLane::suggest_limit_bytes(0, 8 * cls) ==
-          3 * cls);
-    unsetenv("NNHAUL_LIMIT_CUDA_MEM");
-
-    // No knob, no argument: UNLIMITED (0) — growth ends at
-    // the hard limit only (the old whole-free-VRAM pre-carve path is
-    // deleted machinery).
-    CHECK(nnhaul::CudaExecLane::suggest_limit_bytes(0, 0) == 0);
-
-    // A sub-class limit backs zero chunks — loud, whichever arm named it.
-    bool threw = false;
-    try
-    {
-        (void) nnhaul::CudaExecLane::suggest_limit_bytes(0, cls / 2);
-    }
-    catch (std::runtime_error const &err)
-    {
-        threw = true;
-        CHECK(std::string(err.what()).find("sub-class limit") !=
-              std::string::npos);
-    }
-    CHECK(threw);
-
-    // An integer-MiB knob can only name a sub-class cap when the class is
-    // larger than 1 MiB. At smaller classes the argument arm above already
-    // covers the sub-class rule.
-    if(cls > (std::size_t{1} << 20))
-    {
-        setenv("NNHAUL_LIMIT_CUDA_MEM", "1", 1);
-        threw = false;
-        try
-        {
-            (void) nnhaul::CudaExecLane::suggest_limit_bytes(0, 8 * cls);
-        }
-        catch (std::runtime_error const &err)
-        {
-            threw = true;
-            CHECK(std::string(err.what()).find("sub-class limit") !=
-                  std::string::npos);
-        }
-        CHECK(threw);
-        unsetenv("NNHAUL_LIMIT_CUDA_MEM");
-    }
-}
-
 } // namespace
 
 int main()
 {
-    check_suggest_limit_bytes();
-
     // ---- the argument arm: a two-class device pool, whole blocks ----
     {
         std::size_t const tile = nnhaul::chunk_class_bytes();

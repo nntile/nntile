@@ -2,10 +2,12 @@
  *                              (Skoltech), Russia. All rights reserved.
  *
  * NNHaul is a task-based dynamic execution engine. This file is the
- * CUDA backend's acts: the event provision's lease discipline, the
- * shared stream tail's ordering operations, the arena lane's addresses and
- * registration table, the two transfer channels' span-exact copies,
- * and the init-time selection, probe, and enable.
+ * CUDA device kind: the event provision's lease discipline, the
+ * shared stream tail's ordering operations, the arena lane's addresses
+ * and registration table, the two transfer channels' span-exact
+ * copies, the pinned host memory, the per-node resources and the
+ * launcher, and the init-time selection, probe, and enable — handed to
+ * the engine through CudaWorkerBackend.
  *
  * @file src/cuda_backend.cc
  * The acts behind src/cuda_backend.hh: cudaEventRecord /
@@ -13,11 +15,13 @@
  * over one non-blocking stream per lane; the span-exact
  * cudaMemcpyAsync / cudaMemcpyPeerAsync (exactly the occupied span the
  * engine submitted); one cudaMalloc arena with stable chunk addresses;
- * per-(node, TaskId) registration; and the init-time helpers —
- * NNHAUL_DEVICES selection, the cudaDeviceCanAccessPeer probe (the
- * run's ONLY device introspection), and the post-context
- * cudaDeviceEnablePeerAccess. Every failure is a loud census, never
- * serviced; no event or lane state is ever read.
+ * per-(node, TaskId) registration; the vendor half of a running
+ * codelet's thread-local state behind nnhaul::cuda_stream() and
+ * nnhaul::cublas_handle(); and the init-time helpers — NNHAUL_DEVICES
+ * selection with the device names, the cudaDeviceCanAccessPeer probe
+ * (the run's only device introspection after the names), the contexts,
+ * and the cudaDeviceEnablePeerAccess over them. Every failure is a
+ * loud census, never serviced; no event or lane state is ever read.
  *
  * @version 2.0.0
  * */
@@ -26,7 +30,9 @@
 
 #include "clock.hh"
 #include "cuda_backend.hh"
+#include "engine.hh" // tls (the vendor-free half of the codelet state)
 
+#include <nnhaul/cuda.hh>
 #include <nnhaul/profile.hh>
 
 #include <algorithm>
@@ -36,6 +42,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <limits>
 #include <memory>
@@ -87,28 +94,9 @@ class CudaDeviceGuard
     bool active_ = false;
 };
 
-// The smallest power of two >= v (pow2ceil(0) == pow2ceil(1) == 1).
-// Exact for v <= 2^63; the provision arithmetic's inputs are plan op
-// counts, far below any wrap.
-std::size_t pow2ceil(std::size_t v)
-{
-    if (v <= 1)
-    {
-        return 1;
-    }
-    --v;
-    v |= v >> 1;
-    v |= v >> 2;
-    v |= v >> 4;
-    v |= v >> 8;
-    v |= v >> 16;
-    v |= v >> 32;
-    return v + 1;
-}
-
 // A provision of zero is a configuration fault; validating before any
 // resource exists keeps the failure clean (the host lane's same
-// refusal).
+// refusal). The rule itself is src/sizing.cc's.
 std::size_t checked_provision(std::size_t n)
 {
     if (n == 0)
@@ -121,63 +109,51 @@ std::size_t checked_provision(std::size_t n)
     return n;
 }
 
-// NNHAUL_EVENT_POOL as a positive handle count, 0 when unset; the
-// knob OVERRIDES the sizing arithmetic. Read per
-// call, so scenarios can set and unset it around inits.
-std::size_t event_pool_override()
+// The vendor half of the RUNNING codelet's thread-local state; the
+// engine's Tls is the vendor-free half. The launcher sets it around
+// the body call; it is valid only inside the codelet window, and the
+// public vendor accessors below read it.
+struct CudaTls
 {
-    char const *e = std::getenv("NNHAUL_EVENT_POOL");
-    if (e == nullptr)
-    {
-        return 0;
-    }
-    char *end = nullptr;
-    errno = 0;
-    long const v = std::strtol(e, &end, 10);
-    if (end == e || *end != '\0' || errno == ERANGE || v <= 0)
-    {
-        throw std::runtime_error(
-            "NNHAUL_EVENT_POOL must be a positive event-handle count "
-            "");
-    }
-    if (static_cast<unsigned long long>(v) >
-        static_cast<unsigned long long>(
-            std::numeric_limits<std::size_t>::max()))
-    {
-        throw std::runtime_error("NNHAUL_EVENT_POOL is impossibly large");
-    }
-    return static_cast<std::size_t>(v);
-}
+    cudaStream_t stream = nullptr;
+    cublasHandle_t cublas = nullptr;
+};
 
-// NNHAUL_LIMIT_CUDA_MEM as bytes, 0 when unset; garbage is a loud
-// init error (the same parse as engine.cc's
-// limit_cuda_mem_bytes).
-std::size_t limit_cuda_mem_bytes()
+thread_local CudaTls g_cuda_tls;
+
+std::vector<int> ordinals_of(std::vector<DeviceSpec> const &devices)
 {
-    char const *e = std::getenv("NNHAUL_LIMIT_CUDA_MEM");
-    if (e == nullptr)
+    std::vector<int> ordinals;
+    ordinals.reserve(devices.size());
+    for (DeviceSpec const &device : devices)
     {
-        return 0;
+        ordinals.push_back(device.ordinal);
     }
-    char *end = nullptr;
-    errno = 0;
-    long mib = std::strtol(e, &end, 10);
-    if (end == e || *end != '\0' || errno == ERANGE || mib <= 0)
-    {
-        throw std::runtime_error(
-            "NNHAUL_LIMIT_CUDA_MEM must be a positive number of MiB");
-    }
-    // A long of MiB can exceed size_t once shifted; reject the absurd
-    // rather than wrap the cap.
-    if (static_cast<unsigned long>(mib) >
-        (std::numeric_limits<std::size_t>::max() >> 20))
-    {
-        throw std::runtime_error("NNHAUL_LIMIT_CUDA_MEM is impossibly large");
-    }
-    return static_cast<std::size_t>(mib) << 20;
+    return ordinals;
 }
 
 } // namespace
+
+// ---- the public vendor accessors (nnhaul/cuda.hh) ----
+
+cudaStream_t cuda_stream()
+{
+    if (!tls.in_kernel || g_cuda_tls.stream == nullptr)
+    {
+        throw Error("nnhaul::cuda_stream is only valid inside a CUDA codelet");
+    }
+    return g_cuda_tls.stream;
+}
+
+cublasHandle_t cublas_handle()
+{
+    if (!tls.in_kernel || g_cuda_tls.cublas == nullptr)
+    {
+        throw Error(
+            "nnhaul::cublas_handle is only valid inside a CUDA codelet");
+    }
+    return g_cuda_tls.cublas;
+}
 
 // ---- CudaEventPool  ----
 
@@ -355,29 +331,6 @@ cudaEvent_t CudaEventPool::raw(EventHandle e) const
             std::to_string(provision_) + " — refused at submission");
     }
     return events_[e];
-}
-
-std::size_t CudaEventPool::suggest_event_provision(
-    std::vector<std::size_t> const &m_p)
-{
-    std::size_t const override_count = event_pool_override();
-    if (override_count != 0)
-    {
-        return override_count;
-    }
-    std::size_t max_m = 0;
-    for (std::size_t v : m_p)
-    {
-        max_m = std::max(max_m, v);
-    }
-    // Depth-2 pipelining's typical outstanding set is
-    // mints(p) + mints(p+1) <= 2 * max_p m_p; pow2ceil of it, floored
-    // at 1024.
-    std::size_t const twice =
-        (max_m > std::numeric_limits<std::size_t>::max() / 2u)
-            ? std::numeric_limits<std::size_t>::max()
-            : 2u * max_m;
-    return std::max<std::size_t>(1024u, pow2ceil(twice));
 }
 
 // ---- CudaLaneOps  ----
@@ -1216,14 +1169,24 @@ void *CudaExecLane::addr(ChunkId chunk) const
     return chunks_[static_cast<std::size_t>(chunk)];
 }
 
+namespace
+{
+
+// The null-body refusal, one wording for the two shapes of body.
+std::string null_body_refusal(int ordinal, TaskId task)
+{
+    return "cuda exec lane (device " + std::to_string(ordinal) +
+        "): registration of task " + std::to_string(task) +
+        " with a null body refused — one symbol, one body";
+}
+
+} // namespace
+
 void CudaExecLane::register_task(TaskId task, CudaLaunchFn fn)
 {
     if (!fn)
     {
-        throw std::runtime_error(
-            "cuda exec lane (device " + std::to_string(ops_.ordinal()) +
-            "): registration of task " + std::to_string(task) +
-            " with a null body refused — one symbol, one body");
+        throw std::runtime_error(null_body_refusal(ops_.ordinal(), task));
     }
     auto [it, inserted] = tasks_.emplace(task, std::move(fn));
     if (!inserted)
@@ -1234,6 +1197,23 @@ void CudaExecLane::register_task(TaskId task, CudaLaunchFn fn)
             " registered twice — one symbol, one body, resolved at "
             "INIT ");
     }
+}
+
+void CudaExecLane::register_task(TaskId task, LaunchFn fn)
+{
+    // The engine's body carries its node's state itself (the launcher
+    // the kind made holds the stream and the handles), so the lane's
+    // own stream is not handed to it. The null refusal is this
+    // overload's own: once wrapped, an empty body is a non-empty
+    // wrapper. The double registration is the raw registration's.
+    if (!fn)
+    {
+        throw std::runtime_error(null_body_refusal(ops_.ordinal(), task));
+    }
+    register_task(task, CudaLaunchFn(
+        [fn = std::move(fn)](cudaStream_t, void *const *addrs) {
+            fn(addrs);
+        }));
 }
 
 void CudaExecLane::launch(
@@ -1260,42 +1240,6 @@ void CudaExecLane::launch(
     it->second(ops_.stream(), operand_addrs);
 }
 
-
-std::size_t CudaExecLane::suggest_limit_bytes(int ordinal,
-    std::size_t api_cap_bytes, std::size_t)
-{
-    // The cap precedence as the SOFT CEILING on demand growth — no
-    // bytes are allocated here, the arena grows per chunk until this
-    // limit or the hard limit:
-    //   (1) NNHAUL_LIMIT_CUDA_MEM (wins absolutely, throws on bad
-    //       values);
-    //   (2) else a positive init argument — honored exactly;
-    //   (3) else 0 — unlimited: growth ends at the first cudaMalloc
-    //       failure only. Nothing is pre-carved at init.
-    std::size_t cap = 0;
-    std::size_t const env_cap = limit_cuda_mem_bytes(); // throws on bad
-    if (env_cap != 0)
-    {
-        cap = env_cap;
-    }
-    else if (api_cap_bytes != 0)
-    {
-        cap = api_cap_bytes;
-    }
-    if (cap != 0 && cap < chunk_class_bytes())
-    {
-        // A sub-class cap backs zero chunks — every tile costs a
-        // whole chunk_class_bytes() chunk.
-        throw std::runtime_error(
-            "device arena limit of " + std::to_string(cap) +
-            " bytes on device " + std::to_string(ordinal) +
-            " is below the one chunk class of " +
-            std::to_string(chunk_class_bytes()) +
-            " bytes — a sub-class limit is a loud init error "
-            "");
-    }
-    return cap;
-}
 
 // ---- CudaHostChannel  ----
 
@@ -1549,7 +1493,8 @@ std::vector<std::uint8_t> probe_peer_matrix(
     }
     std::size_t const k = ordinals.size();
     std::vector<std::uint8_t> bits(k * k, 0u);
-    // The run's ONLY device introspection : one probe
+    // The run's only device introspection after the probe's names
+    // (CudaWorkerBackend::probe) : one probe
     // per ordered pair, the answer recorded FAITHFULLY — a pair may
     // be unidirectional, never mirrored; the diagonal is no channel.
     for (std::size_t i = 0; i < k; ++i)
@@ -1626,6 +1571,379 @@ void enable_peer_access(std::vector<int> const &ordinals,
             }
         }
     }
+}
+
+// ---- the host pool's pinned source  ----
+
+void *CudaPinnedMemory::allocate(std::size_t bytes)
+{
+    void *seg = nullptr;
+    if (cudaHostAlloc(&seg, bytes, cudaHostAllocDefault) != cudaSuccess
+        || seg == nullptr)
+    {
+        return nullptr;
+    }
+    // The pinning VERIFICATION (DMA-stability), both ends.
+    unsigned flags = 0;
+    if (cudaHostGetFlags(&flags, seg) != cudaSuccess
+        || (bytes > chunk_class_bytes()
+            && cudaHostGetFlags(&flags,
+                   static_cast<char *>(seg) + bytes - chunk_class_bytes())
+                   != cudaSuccess))
+    {
+        cudaFreeHost(seg);
+        return nullptr;
+    }
+    // Fault the fresh segment by its own allocation: allocated ==
+    // resident == pinned.
+    std::memset(seg, 0, bytes);
+    return seg;
+}
+
+bool CudaPinnedMemory::deallocate(void *ptr, std::size_t bytes) noexcept
+{
+    if (cudaFreeHost(ptr) != cudaSuccess)
+    {
+        std::fprintf(stderr,
+            "[nnhaul] host pool: cudaFreeHost of a %zu-block "
+            "segment failed (diagnostic; teardown continues)\n",
+            bytes / chunk_class_bytes());
+    }
+    return true; // reported here, once
+}
+
+HostMemory &cuda_pinned_memory()
+{
+    static CudaPinnedMemory the_pinned;
+    return the_pinned;
+}
+
+// ---- a device node's resources  ----
+
+CudaNodeResources::~CudaNodeResources()
+{
+    // The engine releases the node's resources after the pools, the
+    // channels and the lanes are gone; this order is the one its
+    // shutdown always kept: the handle first (unbound from the stream
+    // it was bound to), then the fixed workspaces.
+    (void) cudaSetDevice(facts.device);
+    if (cublas != nullptr)
+    {
+        (void) cublasSetStream(cublas, nullptr);
+        cublasDestroy(cublas);
+        cublas = nullptr;
+    }
+    if (cublas_workspace != nullptr)
+    {
+        (void) cudaFree(cublas_workspace);
+        cublas_workspace = nullptr;
+    }
+    if (facts.workspace != nullptr)
+    {
+        (void) cudaFree(facts.workspace);
+        facts.workspace = nullptr;
+    }
+    if (facts.copy_desc != nullptr)
+    {
+        (void) cudaFree(facts.copy_desc);
+        facts.copy_desc = nullptr;
+    }
+}
+
+// ---- the CUDA device kind  ----
+
+namespace
+{
+
+// The mint twin's record stream: one empty non-blocking stream on the
+// device whose events are recorded on it. It lives as long as the
+// recorders holding it — with the executor, which the engine destroys
+// after the host worker stopped and before the event pools go.
+class HostMintStream
+{
+  public:
+    explicit HostMintStream(int ordinal)
+        : ordinal_(ordinal)
+    {
+        // The engine's resources step leaves the LAST selected
+        // ordinal current, so pin the ordinal for the stream creation
+        // and restore the caller.
+        int prev_device = -1;
+        (void) cudaGetDevice(&prev_device);
+        (void) cudaSetDevice(ordinal);
+        cudaError_t const err = cudaStreamCreateWithFlags(
+            &stream_, cudaStreamNonBlocking);
+        (void) cudaSetDevice(prev_device);
+        if (err != cudaSuccess)
+        {
+            throw Error(std::string("init: the host-mint twins' "
+                                    "record stream: ") +
+                        cudaGetErrorString(err));
+        }
+    }
+
+    // A diagnostic only; a destructor never throws. The stream goes
+    // in its own device's context: the caller's current device may be
+    // another one's (the engine destroys the executor, and with it
+    // the recorders, on its own thread).
+    ~HostMintStream()
+    {
+        (void) cudaSetDevice(ordinal_);
+        (void) cudaStreamDestroy(stream_);
+    }
+
+    HostMintStream(HostMintStream const &) = delete;
+    HostMintStream &operator=(HostMintStream const &) = delete;
+
+    cudaStream_t stream() const { return stream_; }
+
+  private:
+    int ordinal_ = 0;
+    cudaStream_t stream_ = nullptr;
+};
+
+} // namespace
+
+char const *CudaWorkerBackend::name() const
+{
+    return "cuda";
+}
+
+// 1 probe
+
+std::vector<DeviceSpec> CudaWorkerBackend::probe(int count)
+{
+    // The selection is pure (no device is touched) and its errors come
+    // first, as they always did; the names are then the first thing
+    // read from the driver. A name the driver does not give is left
+    // empty: a device the selection names but the driver lacks is
+    // probe_peers' census, not this one's.
+    std::vector<int> const ordinals = select_devices(count);
+    std::vector<DeviceSpec> devices;
+    devices.reserve(ordinals.size());
+    for (int ordinal : ordinals)
+    {
+        DeviceSpec device;
+        device.ordinal = ordinal;
+        cudaDeviceProp prop{};
+        if (cudaGetDeviceProperties(&prop, ordinal) == cudaSuccess)
+        {
+            device.name = prop.name;
+        }
+        else
+        {
+            (void) cudaGetLastError();
+        }
+        devices.push_back(std::move(device));
+    }
+    return devices;
+}
+
+std::vector<std::uint8_t> CudaWorkerBackend::probe_peers(
+    std::vector<DeviceSpec> const &devices)
+{
+    return probe_peer_matrix(ordinals_of(devices));
+}
+
+void CudaWorkerBackend::enable_peers(
+    std::vector<DeviceSpec> const &devices,
+    std::vector<std::uint8_t> const &peer_bits)
+{
+    std::vector<int> const ordinals = ordinals_of(devices);
+    // Contexts: each selected device's primary context made current
+    // (the lane constructors re-bind as they create streams; this step
+    // owns the INITIALIZATION itself).
+    for (int ordinal : ordinals)
+    {
+        cudaError_t err = cudaSetDevice(ordinal);
+        if (err != cudaSuccess)
+        {
+            throw Error(std::string("nnhaul::init: cudaSetDevice(") +
+                        std::to_string(ordinal) +
+                        "): " + cudaGetErrorString(err));
+        }
+    }
+    // Peer-enable: after the contexts, on the probed pairs.
+    enable_peer_access(ordinals, peer_bits);
+}
+
+// 2 event pool          3 execution lane
+
+std::unique_ptr<EventPool> CudaWorkerBackend::make_event_pool(
+    DeviceSpec const &device, std::size_t provision)
+{
+    return std::make_unique<CudaEventPool>(device.ordinal, provision);
+}
+
+std::unique_ptr<ExecLane> CudaWorkerBackend::make_exec_lane(
+    DeviceSpec const &device, LaneConfig const &config, EventPool &pool)
+{
+    // The pool is this kind's own, made for the same device.
+    return std::make_unique<CudaExecLane>(device.ordinal,
+        config.limit_chunks, config.initial_chunks,
+        static_cast<CudaEventPool &>(pool));
+}
+
+// 4 channels
+
+std::unique_ptr<TransferChannel> CudaWorkerBackend::make_channel(
+    Endpoint const &src, Endpoint const &dst, EventPool &home)
+{
+    // `home` is the pool of the device among the endpoints, this
+    // kind's own; a channel's stream lives on that device.
+    CudaEventPool &events = static_cast<CudaEventPool &>(home);
+    if (src.host)
+    {
+        // host -> device: the stream on the pair's single device.
+        return std::make_unique<CudaHostChannel>(dst.device.ordinal,
+            HostChannelDirection::HostToDevice, events);
+    }
+    if (dst.host)
+    {
+        return std::make_unique<CudaHostChannel>(src.device.ordinal,
+            HostChannelDirection::DeviceToHost, events);
+    }
+    return std::make_unique<CudaPeerChannel>(src.device.ordinal,
+        dst.device.ordinal, events);
+}
+
+// 5 resources           6 launcher
+
+std::unique_ptr<NodeResources> CudaWorkerBackend::make_node_resources(
+    DeviceSpec const &device, ExecLane const &lane,
+    std::size_t workspace_bytes)
+{
+    // The gather/scatter workspace (NNHAUL_WORKSPACE_MB's size came
+    // with the call), the cuBLAS workspace (this kind's own knob) and
+    // the 1-MiB copy-descriptor scratch are per device, beside the
+    // arena, never chunks. A failure past the first allocation unwinds
+    // through the node's own destructor: what was not made yet is a
+    // null pointer there.
+    auto node = std::make_unique<CudaNodeResources>();
+    CudaNodeResources &f = *node;
+    f.facts.device = device.ordinal;
+    f.stream = static_cast<CudaExecLane const &>(lane).stream();
+    cudaError_t err = cudaSetDevice(f.facts.device);
+    if (err != cudaSuccess)
+    {
+        throw Error(std::string("nnhaul::init: cudaSetDevice(") +
+                    std::to_string(f.facts.device) +
+                    "): " + cudaGetErrorString(err));
+    }
+    f.facts.workspace_bytes = workspace_bytes;
+    err = cudaMalloc(&f.facts.workspace, f.facts.workspace_bytes);
+    if (err != cudaSuccess)
+    {
+        throw Error("workspace cudaMalloc of " +
+            std::to_string(f.facts.workspace_bytes) +
+            " bytes on device " + std::to_string(f.facts.device) +
+            " failed: " + cudaGetErrorString(err));
+    }
+    f.facts.alloc_count += 1;
+    f.facts.copy_desc_bytes = std::size_t{1} << 20; // 1 MiB, as today
+    err = cudaMalloc(&f.facts.copy_desc, f.facts.copy_desc_bytes);
+    if (err != cudaSuccess)
+    {
+        throw Error("chunk-copy descriptor cudaMalloc on device " +
+            std::to_string(f.facts.device) + " failed: " +
+            cudaGetErrorString(err));
+    }
+    f.facts.alloc_count += 1;
+    cublasStatus_t blas_err = cublasCreate(&f.cublas);
+    if (blas_err != CUBLAS_STATUS_SUCCESS)
+    {
+        throw Error("cublasCreate failed on device " +
+            std::to_string(f.facts.device));
+    }
+    // The handle is bound to that device's
+    // execution lane's stream.
+    if (cublasSetStream(f.cublas, f.stream) != CUBLAS_STATUS_SUCCESS)
+    {
+        throw Error("cublasSetStream failed on device " +
+            std::to_string(f.facts.device));
+    }
+    std::size_t const cublas_ws_bytes = cublas_workspace_bytes();
+    if (cublas_ws_bytes > 0)
+    {
+        f.cublas_workspace_bytes = cublas_ws_bytes;
+        f.facts.reserved_bytes = cublas_ws_bytes;
+        err = cudaMalloc(&f.cublas_workspace, cublas_ws_bytes);
+        if (err != cudaSuccess)
+        {
+            throw Error("cublas workspace cudaMalloc on device " +
+                        std::to_string(f.facts.device) + ": " +
+                        cudaGetErrorString(err));
+        }
+        f.facts.alloc_count += 1;
+        if (cublasSetWorkspace(f.cublas, f.cublas_workspace,
+                cublas_ws_bytes) != CUBLAS_STATUS_SUCCESS)
+        {
+            throw Error("cublasSetWorkspace failed on device " +
+                        std::to_string(f.facts.device));
+        }
+    }
+    return node;
+}
+
+BodyLauncher CudaWorkerBackend::make_launcher(NodeResources const &node,
+    Codelet::Kernel body)
+{
+    // `node` is this kind's own object. The body carries the node's
+    // vendor state by value, so it depends on nothing that moves.
+    CudaNodeResources const &f =
+        static_cast<CudaNodeResources const &>(node);
+    CudaTls const vendor{f.stream, f.cublas};
+    return [vendor, body](void **buffers, void *cl_args) {
+        // The vendor half of the RUNNING node's state, valid only
+        // inside the codelet window the engine opened (its own half is
+        // set already).
+        CudaTls const save = g_cuda_tls;
+        g_cuda_tls = vendor;
+        body(buffers, cl_args);
+        g_cuda_tls = save;
+    };
+}
+
+// 7 host-mint twin     8 host memory
+
+std::function<void(EventHandle)> CudaWorkerBackend::make_host_mint_recorder(
+    DeviceSpec const &device, EventPool &pool)
+{
+    // The twins' seam: a dedicated EMPTY stream on the pool's device —
+    // the host worker's record twin is a cudaEventRecord on it AT the
+    // mint's FIFO position, so the event's completion IS that position
+    // (nothing else precedes it on the stream) and device consumers
+    // wait stream-side. The stream goes with the last recorder
+    // holding it.
+    std::shared_ptr<HostMintStream> const stream =
+        std::make_shared<HostMintStream>(device.ordinal);
+    CudaEventPool *const events = static_cast<CudaEventPool *>(&pool);
+    int const ordinal = device.ordinal;
+    return [stream, events, ordinal](EventHandle e) {
+        // The record runs on the host worker thread, whose current
+        // device is not necessarily the table's device 0 ordinal.
+        (void) cudaSetDevice(ordinal);
+        cudaError_t const err =
+            cudaEventRecord(events->raw(e), stream->stream());
+        if (err != cudaSuccess)
+        {
+            throw std::runtime_error(
+                std::string("host-mint record twin: ") +
+                cudaGetErrorString(err));
+        }
+    };
+}
+
+std::unique_ptr<HostMemory> CudaWorkerBackend::make_host_memory()
+{
+    // Pinned pages: the host-device channels copy the host pool's
+    // blocks by DMA. The object is the engine's; it carries no state.
+    return std::unique_ptr<HostMemory>(new CudaPinnedMemory());
+}
+
+std::unique_ptr<WorkerBackend> make_cuda_worker_backend()
+{
+    return std::make_unique<CudaWorkerBackend>();
 }
 
 } // namespace nnhaul

@@ -11,6 +11,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "engine.hh"
+#include "sizing.hh"
 #include "planner_api.hh"
 #include <nnhaul/profile.hh>
 
@@ -207,8 +208,8 @@ void engine_init_simulated(int ncuda,
         std::size_t bytes = 0;
         try
         {
-            bytes = CudaExecLane::suggest_limit_bytes(
-                static_cast<int>(d), cuda_cap_bytes_each, 0);
+            bytes = suggest_device_limit_bytes(
+                static_cast<int>(d), cuda_cap_bytes_each);
         }
         catch (std::exception const &e)
         {

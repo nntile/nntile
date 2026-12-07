@@ -40,10 +40,14 @@ if(NOT BUILD_SHARED_LIBS)
         "-DBUILD_SHARED_LIBS=ON.")
 endif()
 option(BUILD_LIBNNTILE "Build the core C++ libnntile library" ON)
-# NNTile 2.0 has exactly one runtime: NNHaul. It is CUDA-only and its
-# codelets are chunked-only. There is no backend switch.
-# NNTile 2.0 has no CUDA switch: the NNHaul backend and every chunked
-# kernel entry point require CUDA, enabled unconditionally below.
+# NNTile 2.0 has exactly one runtime, NNHaul, and its codelets are
+# chunked-only. CUDA is its one device kind and it is opt-out: OFF keeps
+# the vendor-free core (the planner, the checker, the simulator and the
+# test tree) and builds no device kind and no CUDA kernel, so such a
+# build plans and simulates but cannot execute a device codelet. There is
+# no automatic downgrade: ON without a CUDA compiler stops the configure.
+option(NNTILE_ENABLE_CUDA
+    "Build the CUDA device kind and the CUDA kernels (needs a CUDA toolkit)" ON)
 # Default ON: the user-facing product is the torch_nntile pip wheel (needs
 # LibTorch on CMAKE_PREFIX_PATH). Layered CI and Torch-less configures must
 # pass -DBUILD_LIBTORCH_NNTILE=OFF -DBUILD_TORCH_NNTILE=OFF.
@@ -146,41 +150,60 @@ set(JSON_Install ON CACHE BOOL "Install nlohmann_json with NNTile" FORCE)
 add_subdirectory("external")
 
 # Tests-only layered build against an installed nntile: adopt the
-# installed product's CUDA choice before it is enabled
-# against this machine, otherwise the test tree can build NNHaul tests
-# for an NNHaul install (or the reverse).
+# installed product's CUDA choice before the switch is applied against
+# this machine. A CUDA-free install has no CUDA kernels to link the
+# kernel tests' CUDA sections against, so its test tree builds without
+# them even on a machine that has a toolkit.
 if(BUILD_TESTING AND NOT BUILD_LIBNNTILE AND NOT BUILD_LIBTORCH_NNTILE
         AND NOT BUILD_TORCH_NNTILE)
     find_package(nntile QUIET CONFIG HINTS "${NNTILE_PREFIX}")
-    if(DEFINED NNTILE_BUILT_WITH_CUDA AND NOT NNTILE_BUILT_WITH_CUDA)
-        message(FATAL_ERROR
-            "the installed nntile was built without CUDA; NNTile 2.0 is "
-            "CUDA-only, so its tests cannot run against it")
+    if(DEFINED NNTILE_BUILT_WITH_CUDA AND NOT NNTILE_BUILT_WITH_CUDA
+            AND NNTILE_ENABLE_CUDA)
+        message(STATUS
+            "the installed nntile was built without CUDA; building its "
+            "tests without CUDA too")
+        set(NNTILE_ENABLE_CUDA OFF CACHE BOOL
+            "Build the CUDA device kind and the CUDA kernels (needs a CUDA toolkit)"
+            FORCE)
     endif()
 endif()
 
-set(NNTILE_USE_CUDA ON)
-set(NNTILE_LINK_CUDA ON)
-include(CheckLanguage)
-check_language(CUDA)
-if(CMAKE_CUDA_COMPILER)
-    if(CMAKE_CUDA_ARCHITECTURES)
-        set(CMAKE_CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}"
-            CACHE STRING "Semicolon-separated CUDA SM versions for NVCC"
-            FORCE)
+# NNTILE_USE_CUDA reaches the sources through nntile/defs.h; NNTILE_LINK_CUDA
+# puts cuBLAS on the link line of libnntile and its tests.
+set(NNTILE_USE_CUDA ${NNTILE_ENABLE_CUDA})
+set(NNTILE_LINK_CUDA ${NNTILE_ENABLE_CUDA})
+if(NNTILE_ENABLE_CUDA)
+    include(CheckLanguage)
+    check_language(CUDA)
+    if(CMAKE_CUDA_COMPILER)
+        if(CMAKE_CUDA_ARCHITECTURES)
+            set(CMAKE_CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}"
+                CACHE STRING "Semicolon-separated CUDA SM versions for NVCC"
+                FORCE)
+        else()
+            set(CMAKE_CUDA_ARCHITECTURES "70;75;80;86;89;90"
+                CACHE STRING "Semicolon-separated CUDA SM versions for NVCC"
+                FORCE)
+        endif()
+        enable_language(CUDA)
+        find_package(CUDAToolkit 12.0 REQUIRED)
+        # Prefer pip nvidia-*-cu12 for cublas/cudart when wheel CI (or a
+        # local build) exports NVIDIA_* paths / NNTILE_CUDA_FROM_PIP.
+        include("${PROJECT_SOURCE_DIR}/cmake/NNTilePreferPipCuda.cmake")
     else()
-        set(CMAKE_CUDA_ARCHITECTURES "70;75;80;86;89;90"
-            CACHE STRING "Semicolon-separated CUDA SM versions for NVCC"
-            FORCE)
+        message(FATAL_ERROR
+            "NNTILE_ENABLE_CUDA is ON but no CUDA compiler was found. "
+            "Build with the core preset (cmake --preset core) or pass "
+            "-DNNTILE_ENABLE_CUDA=OFF for a build without CUDA.")
     endif()
-    enable_language(CUDA)
-    find_package(CUDAToolkit 12.0 REQUIRED)
-    # Prefer pip nvidia-*-cu12 for cublas/cudart when wheel CI (or a
-    # local build) exports NVIDIA_* paths / NNTILE_CUDA_FROM_PIP.
-    include("${PROJECT_SOURCE_DIR}/cmake/NNTilePreferPipCuda.cmake")
-else()
-    message(FATAL_ERROR
-        "no CUDA compiler was found; NNTile 2.0 is CUDA-only.")
+    # Shared cudart for every consumer of libnntile: the nnhaul branch
+    # already pulls CUDA::cudart (shared) via the imported nnhaul target,
+    # while the NNHaul-only path silently took nvcc's static default - two
+    # different cudart instances across wheels of the same library, and a
+    # baked-in launch path that no interposition or profiler can see. Set
+    # before the NNHaul targets are created: a target-free variable is
+    # captured at creation.
+    set(CMAKE_CUDA_RUNTIME_LIBRARY Shared)
 endif()
 
 # A layered build (BUILD_LIBNNTILE=OFF) must discover the installed
@@ -191,14 +214,6 @@ if(NOT BUILD_LIBNNTILE)
     find_package(nntile QUIET CONFIG HINTS "${NNTILE_PREFIX}")
 endif()
 
-# Shared cudart for every consumer of libnntile: the nnhaul branch already
-# pulls CUDA::cudart (shared) via the imported nnhaul target, while the
-# NNHaul-only path silently took nvcc's static default - two different
-# cudart instances across wheels of the same library, and a baked-in launch
-# path that no interposition or profiler can see. Set before the NNHaul
-# targets are created: a target-free variable is captured at creation.
-set(CMAKE_CUDA_RUNTIME_LIBRARY Shared)
-
 include("${PROJECT_SOURCE_DIR}/cmake/NNTileBackends.cmake")
 
 # An external NNHAUL_ROOT is not copied into this install prefix, so the
@@ -207,9 +222,6 @@ set(NNTILE_NNHAUL_EXTERNAL FALSE)
 if(NOT NNHAUL_ROOT STREQUAL "")
     set(NNTILE_NNHAUL_EXTERNAL TRUE)
 endif()
-
-
-# No CPU worker exists, so no host BLAS is linked.
 
 if(BUILD_COVERAGE)
     include(CodeCoverage)

@@ -25,6 +25,16 @@ set(TESTS
     "transpose"
 )
 
+# A test's tier is its label in the suite of a build without a CUDA
+# device kind (`ctest -L tier0`): tier0 needs the libraries and no
+# runtime. These suites are tier0 there, where they carry their CPU
+# sections only. With CUDA they also carry their CUDA sections, which
+# need a device, so they carry no tier there and belong to a GPU runner.
+set(KERNEL_TEST_TIER "")
+if(NOT NNTILE_ENABLE_CUDA)
+    set(KERNEL_TEST_TIER "tier0")
+endif()
+
 # Setup a target for coverage of kernels
 if(BUILD_COVERAGE)
     setup_target_for_coverage_lcov(NAME coverage_kernel
@@ -43,7 +53,7 @@ foreach(test IN LISTS TESTS)
         COV_ENABLE ${BUILD_COVERAGE}
         COV_NAME coverage_kernel_${test}
         COV_GLOBAL coverage_kernel coverage
-        LABELS ${labels}
+        LABELS ${labels} ${KERNEL_TEST_TIER}
     )
 endforeach()
 
@@ -114,7 +124,7 @@ foreach(test IN LISTS TESTS_CATCH2)
         COV_ENABLE ${BUILD_COVERAGE}
         COV_NAME coverage_kernel_${test}
         COV_GLOBAL coverage_kernel coverage
-        LABELS ${labels}
+        LABELS ${labels} ${KERNEL_TEST_TIER}
     )
 endforeach()
 

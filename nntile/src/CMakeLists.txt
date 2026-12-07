@@ -17,8 +17,8 @@
 # Base of the NNTile sources
 set(BASE_SRC "context.cc")
 
-# Generic low-level CPU kernels (contiguous test/reference implementations;
-# the product runtime schedules CUDA codelets only)
+# Generic low-level CPU kernels (contiguous test/reference
+# implementations), in every build
 set(KERNEL_CPU_SRC
     "kernel/adam_step/cpu.cc"
     "kernel/adamw_step/cpu.cc"
@@ -81,7 +81,8 @@ set(KERNEL_CPU_SRC
     "kernel/swap_two_axes/cpu.cc"
 )
 
-# CUDA-specific low-level kernels
+# CUDA-specific low-level kernels, only in a build with the CUDA device
+# kind (NNTILE_ENABLE_CUDA)
 set(KERNEL_CUDA_SRC
     "kernel/adam_step/cuda.cu"
     "kernel/adamw_step/cuda.cu"
@@ -409,10 +410,16 @@ function(nntile_add_objs name parent_lib)
     target_link_libraries(${parent_lib} PRIVATE ${name})
 endfunction()
 
-# libnntile: kernel .. tensor (+ runtime, context).
-if(KERNEL_CPU_SRC OR KERNEL_CUDA_SRC)
-    nntile_add_objs(nntile_objs_kernel nntile
-        ${KERNEL_CPU_SRC} ${KERNEL_CUDA_SRC})
+# libnntile: kernel .. tensor (+ runtime, context). The kernels are two
+# object targets along the two lists: the CPU kernels are in every
+# build, the CUDA kernels only in a build with the CUDA device kind.
+if(KERNEL_CPU_SRC)
+    nntile_add_objs(nntile_objs_kernel_cpu nntile
+        ${KERNEL_CPU_SRC})
+endif()
+if(KERNEL_CUDA_SRC AND NNTILE_ENABLE_CUDA)
+    nntile_add_objs(nntile_objs_kernel_cuda nntile
+        ${KERNEL_CUDA_SRC})
 endif()
 nntile_add_objs(nntile_objs_nnhaul nntile
     ${NNHAUL_SRC})

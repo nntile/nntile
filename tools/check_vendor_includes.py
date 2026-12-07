@@ -27,13 +27,14 @@ including them is free.
 
 Each vendor include must be covered by the allowlist below:
 - an ANY entry permits vendor includes anywhere in the file;
-- a GUARDED entry permits them only inside an active
-  ``NNTILE_USE_CUDA`` conditional, never in its ``#else`` branch.
+- a GUARDED entry permits them only inside an active conditional on one
+  of the build's CUDA macros (``NNTILE_USE_CUDA`` in nntile,
+  ``NNHAUL_CUDA_BACKEND`` in nnhaul), never in its ``#else`` branch.
 
 Every entry must cover at least one vendor include, so an entry goes away
-in the change that makes it unnecessary. The TRANSITIONAL group holds the
-files the CUDA-free build (PR 2 of the modular-workers plan) makes
-vendor-free; that change is not done while the group is not empty.
+in the change that makes it unnecessary. Everything else in the tree
+compiles without a CUDA toolkit; a vendor include outside the allowlist
+is what would break that build.
 
 Usage: check_vendor_includes.py [--list] [path ...]
 With paths, those files are checked instead of the tracked ones, and stale
@@ -51,13 +52,15 @@ import sys
 VENDOR_PREFIXES = ("cuda", "cublas", "cusparse", "cusolver", "nvrtc")
 SOURCE_SUFFIXES = (".cc", ".hh", ".h", ".cu", ".cuh", ".cpp", ".hpp", ".c", ".in")
 SKIP_PREFIXES = ("external/",)
-CUDA_MACRO = "NNTILE_USE_CUDA"
+# The macros that are defined when the build has CUDA: nntile's switch
+# (nntile/defs.h) and nnhaul's ("the CUDA device kind is linked").
+CUDA_MACROS = ("NNTILE_USE_CUDA", "NNHAUL_CUDA_BACKEND")
 # Where the public headers of the two libraries live, for includes written
 # from the library root (<nnhaul/x.hh>, "nntile/x.hh").
 INCLUDE_ROOTS = {"nnhaul/": "nnhaul/include/", "nntile/": "nntile/include/"}
 
 ANY = "anywhere"
-GUARDED = "inside an NNTILE_USE_CUDA guard"
+GUARDED = "inside a CUDA guard"
 
 # (group, mode, patterns); a pattern may contain the glob wildcards * and ?
 ALLOWLIST = (
@@ -89,7 +92,6 @@ ALLOWLIST = (
         "nnhaul/tests/test_queue_admission.cc",
         "nnhaul/tests/test_runtime_cycles.cc",
         "nnhaul/tests/test_sgemm.cc",
-        "nnhaul/tests/test_simulate.cc",
         "nnhaul/tests/test_trace_lanes.cc",
         "nntile/src/kernel/*.cu",
         "nntile/tests/nnhaul/*.hh",
@@ -99,26 +101,16 @@ ALLOWLIST = (
         "nntile/tests/kernel/gelu_chunk_benchmark.cc",
     )),
     # Files that must build without CUDA and reach vendor declarations only
-    # inside their NNTILE_USE_CUDA conditionals: the codelet units, the
-    # public kernel headers (each includes its CUDA half inside the guard),
-    # the base types (the CUDA half-precision types) and the chunk helpers.
+    # inside their CUDA conditionals: the codelet units, the public kernel
+    # headers (each includes its CUDA half inside the guard), the base
+    # types (the CUDA half-precision types), the chunk helpers, and the
+    # engine's simulate suite (its two device-gated cases).
     ("guarded blocks", GUARDED, (
         "nntile/src/nnhaul/*.cc",
         "nntile/include/nntile/kernel/*.hh",
         "nntile/include/nntile/base_types.hh",
         "nntile/include/nntile/nnhaul/chunk_units.hh",
-    )),
-    # Not yet vendor-free. Removed by the change that makes each of them
-    # stop reaching the toolkit: the engine units that name vendor types or
-    # include the backend, and one engine test that includes engine.hh.
-    ("TRANSITIONAL", ANY, (
-        "nnhaul/src/api.cc",
-        "nnhaul/src/engine.cc",
-        "nnhaul/src/engine.hh",
-        "nnhaul/src/host_pool.cc",
-        "nnhaul/src/simulate.cc",
-        "nnhaul/tests/test_env_robustness.cc",
-        "nntile/src/remote_execution_driver.cc",
+        "nnhaul/tests/test_simulate.cc",
     )),
 )
 
@@ -155,18 +147,19 @@ def code_of(line: str, in_block: bool) -> tuple[str, bool]:
 
 
 def first_branch(directive: str, rest: str) -> str:
-    """How the conditional's first branch relates to NNTILE_USE_CUDA."""
+    """How the conditional's first branch relates to the CUDA macros."""
     words = rest.split()
     if directive in ("ifdef", "ifndef") and words:
-        if words[0] == CUDA_MACRO:
+        if words[0] in CUDA_MACROS:
             return CUDA if directive == "ifdef" else ANTI
         return NEUTRAL
     if directive == "if":
         expr = re.sub(r"\s+", "", rest)
-        if expr == "defined(%s)" % CUDA_MACRO:
-            return CUDA
-        if expr == "!defined(%s)" % CUDA_MACRO:
-            return ANTI
+        for macro in CUDA_MACROS:
+            if expr == "defined(%s)" % macro:
+                return CUDA
+            if expr == "!defined(%s)" % macro:
+                return ANTI
     return NEUTRAL
 
 
@@ -174,7 +167,8 @@ def includes_of(path: str, known: set[str]) -> list[tuple[int, str, str | None, 
     """(line, header, resolved file, guarded) for every include of a file.
 
     ``resolved`` is the file of this tree the include names, or None when it
-    is a toolkit or system header.
+    is a toolkit or system header; ``guarded`` is true inside an active
+    conditional on a CUDA macro.
     """
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as handle:
@@ -286,7 +280,8 @@ def scan(tree: Tree, whole_tree: bool) -> tuple[list[str], dict[str, int], int]:
                     f"vendor include outside the allowlist: {path}:{number}: {why}")
             elif entry[1] == GUARDED and not guarded:
                 errors.append(
-                    f"vendor include outside an {CUDA_MACRO} guard: "
+                    f"vendor include outside a CUDA guard "
+                    f"({' or '.join(CUDA_MACROS)}): "
                     f"{path}:{number}: {why} (entry: {entry[0]})")
             else:
                 key = f"{entry[0]}: {entry[2]}"
@@ -327,11 +322,6 @@ def main(argv: list[str]) -> int:
         groups[group] = groups.get(group, 0) + count
     summary = ", ".join(f"{name} {count}" for name, count in sorted(groups.items()))
     print(f"vendor includes: {total}, all inside the allowlist ({summary})")
-    transitional = sorted(name.split(": ")[1] for name in covered
-                          if name.startswith("TRANSITIONAL: "))
-    if transitional:
-        print("reaching a vendor header without a guard, not vendor-free yet: "
-              + ", ".join(transitional))
     return 0
 
 

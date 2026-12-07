@@ -94,10 +94,23 @@ set(TESTS_TENSOR_ROOT_CATCH2
 )
 
 
+# The structure-only op tests (no runtime, no device) are tier0: they
+# need the libraries alone. axis_descriptor and phase_codec likewise.
+set(TESTS_TENSOR_STRUCTURE_ONLY
+    "gather"
+    "invalidate"
+    "randn"
+    "scatter"
+    "unregister"
+)
+
 foreach(test IN LISTS TESTS_TENSOR_CATCH2)
     set(_tg_labels graph)
     if(test STREQUAL "add")
         set(_tg_labels "graph smoke")
+    endif()
+    if(test IN_LIST TESTS_TENSOR_STRUCTURE_ONLY)
+        string(APPEND _tg_labels " tier0")
     endif()
     add_test_set(TARGET_NAME tests_tensor_ops_${test}
         EXEC_NAME test_${test}
@@ -120,6 +133,7 @@ foreach(test IN LISTS TESTS_TENSOR_ROOT_CATCH2)
         COV_ENABLE ${BUILD_COVERAGE}
         COV_NAME coverage_tensor_${test}
         COV_GLOBAL coverage_tensor coverage
+        LABELS tier0
     )
     target_include_directories(tests_tensor_${test} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/..)

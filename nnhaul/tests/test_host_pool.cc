@@ -21,6 +21,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "../src/host_pool.hh"
+#include "../src/cuda_backend.hh" // cuda_pinned_memory()
 #include "check.hh"
 
 #include <cuda_runtime.h>
@@ -241,7 +242,8 @@ int main()
         std::size_t const want = (std::size_t{64} << 20) / chunk_class_bytes();
         // The preallocated head start: the limit ceilings growth, the
         // initial ask supplies the blocks at construction.
-        HostPool pool(HostPool::resolve_limit_blocks(0), want);
+        HostPool pool(HostPool::resolve_limit_blocks(0), want,
+            cuda_pinned_memory());
         CHECK(pool.block_count() == want);
         CHECK(pool.block_bytes() == chunk_class_bytes());
         CHECK(pool.pool_bytes() == want * chunk_class_bytes());
@@ -304,7 +306,8 @@ int main()
         // Limit from precedence 2; the allocation ladder: a 3-block
         // ask lands EXACTLY 3 blocks — one TILE-SIZED segment for the
         // whole ask — never past the limit.
-        HostPool pool(HostPool::resolve_limit_blocks(cap));
+        HostPool pool(HostPool::resolve_limit_blocks(cap), 0,
+            cuda_pinned_memory());
         std::size_t const got = pool.grow(3);
         CHECK(got == 3);
         CHECK(pool.block_count() == 3);
@@ -346,7 +349,7 @@ int main()
         // tile event (3) plus the remaining-budget event (5) — 8/8,
         // still ALLOCABLE (no error happened).
         {
-            HostPool pool(8);
+            HostPool pool(8, 0, cuda_pinned_memory());
             CHECK(pool.grow_to_wall(3) == 8);
             CHECK(pool.block_count() == 8);
             CHECK(!pool.growth_closed());
@@ -357,7 +360,7 @@ int main()
         // (2) An UNLIMITED pool serves the demand only — the tile
         // event lands exactly the ask, nothing more.
         {
-            HostPool pool(0);
+            HostPool pool(0, 0, cuda_pinned_memory());
             CHECK(pool.grow_to_wall(3) == 3);
             CHECK(pool.block_count() == 3);
             CHECK(pool.segment_count() == 1);
@@ -368,7 +371,7 @@ int main()
         // success keeps the pool ALLOCABLE and the next event tries
         // tile-wise AGAIN (a fresh 2-block segment lands whole).
         {
-            FlakyPool pool(8);
+            FlakyPool pool(8, 0, cuda_pinned_memory());
             pool.fail_multi = true;
             CHECK(pool.grow(3) == 3); // 3 singles, tile-wise failed
             CHECK(pool.block_count() == 3);
@@ -383,7 +386,7 @@ int main()
         // (4) A failed SINGLE-chunk allocation flips NON-ALLOCABLE,
         // permanently — even when the machine "heals" afterwards.
         {
-            FlakyPool pool(8);
+            FlakyPool pool(8, 0, cuda_pinned_memory());
             CHECK(pool.grow(3) == 3);
             pool.fail_all = true;
             CHECK(pool.alloc_event(2) == 0); // tile-wise AND single

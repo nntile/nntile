@@ -10,8 +10,9 @@
  * The engine's end-to-end smoke test : a tiny CUDA fill codelet
  * and a CPU codelet over 1 GPU + host, a small mixed batch closed by
  * signal_graph_end, byte results through host acquires, the planned ==
- * issued witness, kernel launches, the per-node pool stats, and the
- * simulate exposure — the chunk-graph engine's first proof.
+ * issued witness, kernel launches, the node names, the per-node pool
+ * stats, and the simulate exposure — the chunk-graph engine's first
+ * proof.
  *
  * @version 2.0.0
  * */
@@ -86,6 +87,16 @@ int main()
 
     CHECK(nnhaul::host_worker() == 1);
     CHECK(nnhaul::stats().memory_nodes == 2);
+
+    // The node names: the host node's, and the device node's as the
+    // kind's probe read it from the driver (the run uses device 0;
+    // nothing here sets NNHAUL_DEVICES).
+    {
+        cudaDeviceProp prop{};
+        CHECK(cudaGetDeviceProperties(&prop, 0) == cudaSuccess);
+        CHECK(std::string(nnhaul::node_name(0)) == prop.name);
+        CHECK(std::string(nnhaul::node_name(nnhaul::host_worker())) == "host");
+    }
 
     nnhaul::Codelet fill("smoke-fill", nullptr, cuda_fill, nullptr);
     nnhaul::Codelet scale("smoke-scale", host_scale, nullptr, nullptr);

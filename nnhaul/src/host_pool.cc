@@ -7,9 +7,11 @@
  *
  * @file src/host_pool.cc
  * The host node's pool's acts: the soft-limit precedence resolution,
- * per-block pinned allocation with the pinning verification, the
- * growth ladder, addr() over the block table, the census counts, and
- * the per-block cudaFreeHost teardown declared in host_pool.hh.
+ * the growth ladder over the memory source the pool was given (the
+ * aligned heap by default; a device kind hands its own), addr() over
+ * the block table, the census counts, and the teardown declared in
+ * host_pool.hh. No vendor header: pinning is the device kind's side of
+ * its HostMemory.
  *
  * @version 2.0.0
  * */
@@ -19,8 +21,7 @@
 #include "host_pool.hh"
 
 #include <cstring>
-
-#include <cuda_runtime.h>
+#include <new>
 
 #include <algorithm>
 #include <cerrno>
@@ -63,6 +64,37 @@ std::size_t fallback_blocks()
 }
 
 } // namespace
+
+// ---- the aligned heap source ----
+
+void *HeapMemory::allocate(std::size_t bytes)
+{
+    // One over-aligned allocation, zeroed like a pinned segment: a
+    // block's first reader sees the same bytes from either source.
+    void *seg = nullptr;
+    try
+    {
+        seg = ::operator new(bytes, std::align_val_t{64});
+    }
+    catch (...)
+    {
+        return nullptr; // the ladder owns the decision
+    }
+    std::memset(seg, 0, bytes);
+    return seg;
+}
+
+bool HeapMemory::deallocate(void *ptr, std::size_t /*bytes*/) noexcept
+{
+    ::operator delete(ptr, std::align_val_t{64});
+    return true;
+}
+
+HostMemory &heap_memory()
+{
+    static HeapMemory the_heap;
+    return the_heap;
+}
 
 // ---- the census counts ----
 
@@ -122,17 +154,18 @@ std::size_t HostPool::resolve_limit_blocks(std::size_t cpu_cap_bytes)
         return std::max<std::size_t>(1, cpu_cap_bytes / chunk_class_bytes());
     }
 
-    // (3) Unlimited: growth ends at the HARD limit
-    // (cudaHostAlloc failure) only. The old default
-    // (max(512, 2 x arena chunks)) is deleted machinery — no
-    // preallocated or pre-sized memory without an explicit ask.
+    // (3) Unlimited: growth ends at the HARD limit (a failed
+    // allocation) only. The old default (max(512, 2 x arena chunks))
+    // is deleted machinery — no preallocated or pre-sized memory
+    // without an explicit ask.
     return 0;
 }
 
 // ---- the pool's acts ----
 
-HostPool::HostPool(std::size_t limit_blocks, std::size_t initial_blocks)
-    : limit_blocks_(limit_blocks)
+HostPool::HostPool(std::size_t limit_blocks, std::size_t initial_blocks,
+    HostMemory &memory)
+    : limit_blocks_(limit_blocks), memory_(memory)
 {
     // Preallocation happens AT INIT and is
     // CHECKED against the soft limit: a head start greater than the
@@ -163,7 +196,8 @@ HostPool::HostPool(std::size_t limit_blocks, std::size_t initial_blocks)
     {
         for (Segment &seg : segments_)
         {
-            (void) cudaFreeHost(seg.base);
+            (void) memory_.deallocate(seg.base,
+                seg.blocks * chunk_class_bytes());
         }
         segments_.clear();
         blocks_.clear();
@@ -254,9 +288,10 @@ std::size_t HostPool::grow(std::size_t n)
     return alloc_event(n - blocks_.size());
 }
 
-// One allocation attempt of exactly `seg_blocks` whole blocks (the
-// pin verification and the fault-in ride along). Returns false
-// WITHOUT the mode decision (the ladder owns it).
+// One allocation attempt of exactly `seg_blocks` whole blocks through
+// the memory source (a device kind's source verifies what it lends,
+// such as the pinning, on its own side). Returns false WITHOUT the
+// mode decision (the ladder owns it).
 bool HostPool::allocate_segment(std::size_t seg_blocks)
 {
     if (seg_blocks == 0)
@@ -264,26 +299,11 @@ bool HostPool::allocate_segment(std::size_t seg_blocks)
         return false;
     }
     std::size_t const bytes = seg_blocks * chunk_class_bytes();
-    void *seg = nullptr;
-    if (cudaHostAlloc(&seg, bytes, cudaHostAllocDefault) != cudaSuccess
-        || seg == nullptr)
+    void *seg = memory_.allocate(bytes);
+    if (seg == nullptr)
     {
         return false;
     }
-    // The pinning VERIFICATION (DMA-stability), both ends.
-    unsigned flags = 0;
-    if (cudaHostGetFlags(&flags, seg) != cudaSuccess
-        || (seg_blocks > 1
-            && cudaHostGetFlags(&flags,
-                   static_cast<char *>(seg) + bytes - chunk_class_bytes())
-                   != cudaSuccess))
-    {
-        cudaFreeHost(seg);
-        return false;
-    }
-    // Fault the fresh segment by its own allocation: allocated ==
-    // resident == pinned.
-    std::memset(seg, 0, bytes);
     segments_.push_back(Segment{seg, seg_blocks});
     blocks_.reserve(blocks_.size() + seg_blocks);
     for (std::size_t b = 0; b < seg_blocks; ++b)
@@ -308,15 +328,17 @@ void HostPool::enter_non_allocable()
 
 HostPool::~HostPool()
 {
-    // Segments free as segments: one cudaFreeHost per
-    // allocation (a block is an interior pointer, never freed alone).
-    for (Segment &seg : segments_)
+    // Segments free as segments: one deallocation per segment
+    // through the memory source (a block is an interior pointer,
+    // never freed alone).
+    for (Segment const &seg : segments_)
     {
-        if (cudaFreeHost(seg.base) != cudaSuccess)
+        if (!memory_.deallocate(seg.base,
+                seg.blocks * chunk_class_bytes()))
         {
             std::fprintf(stderr,
-                "[nnhaul] host pool: cudaFreeHost of a %zu-block "
-                "segment failed (diagnostic; teardown continues)\n",
+                "[nnhaul] host pool: releasing a %zu-block segment "
+                "failed (diagnostic; teardown continues)\n",
                 seg.blocks);
         }
     }

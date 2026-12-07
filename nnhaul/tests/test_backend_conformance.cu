@@ -425,7 +425,8 @@ struct ConfFx
                 it->second(addrs);
             }),
         bridge(host),
-        hpool(0, chunks_), // unlimited, preallocated
+        // unlimited, preallocated
+        hpool(0, chunks_, cuda_pinned_memory()),
         d2h(0, HostChannelDirection::DeviceToHost, pool),
         h2d(0, HostChannelDirection::HostToDevice, pool),
         chunks(chunks_),
