@@ -68,3 +68,18 @@ set(NNHAUL_WRAPPER_TESTS
 foreach(name IN LISTS NNHAUL_WRAPPER_TESTS)
     nnhaul_wrapper_test(${name})
 endforeach()
+
+# The vendor umbrella <nntile/cuda.hh> and the engine's <nnhaul/cuda.hh>
+# compile the way a CUDA codelet includes them. No device work. CUDA-only
+# like the wrapper tests, because it includes vendor headers.
+add_executable(tests_nnhaul_cuda_header cuda_header.cc)
+target_link_libraries(tests_nnhaul_cuda_header PRIVATE nntile::nntile
+    CUDA::cudart CUDA::cublas)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(tests_nnhaul_cuda_header PRIVATE
+        $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Werror -Wpedantic>)
+endif()
+add_test(NAME tests_nnhaul_cuda_header COMMAND tests_nnhaul_cuda_header)
+set_tests_properties(tests_nnhaul_cuda_header PROPERTIES
+    TIMEOUT 60
+    LABELS "NNHAUL;SUBSYSTEM_KERNEL")

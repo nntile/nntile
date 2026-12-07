@@ -8,7 +8,8 @@
  *
  * @file include/nnhaul/nnhaul.hh
  * Public API: handles, codelets, task insertion, host acquires, and
- * runtime init/shutdown.
+ * runtime init/shutdown. Vendor-free: the CUDA accessors of a running
+ * codelet live in nnhaul/cuda.hh.
  *
  * @version 2.0.0
  * */
@@ -16,9 +17,6 @@
 // SPDX-License-Identifier: MIT
 
 #pragma once
-
-#include <cuda_runtime.h>
-#include <cublas_v2.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -254,8 +252,8 @@ class Codelet
   public:
     /*! Kernel body: receives the buffer array and the cl_args copy.
      * Must not throw. Runs on the node's execution lane inside the
-     * codelet window, with cuda_stream()/cublas_handle()/
-     * device_index() naming the RUNNING node. */
+     * codelet window, with cuda_stream()/cublas_handle() (declared in
+     * nnhaul/cuda.hh) and device_index() naming the RUNNING node. */
     using Kernel = void (*)(void **buffers, void *cl_args) noexcept;
     /*! Footprint key function: hashes cl_args into the diagnostic
      * history key. May be null. */
@@ -433,10 +431,6 @@ void insert(Codelet &codelet,
     WorkerId worker = worker_unspecified,
     bool sim = false);
 
-/*! The execution lane's stream of the RUNNING codelet's node
- * (in-codelet only, valid while its codelet body runs). */
-cudaStream_t cuda_stream();
-
 /*! The RUNNING node's preallocated contiguous device WORKSPACE
  * (in-codelet only). One buffer of NNHAUL_WORKSPACE_MB (default
  * 1024) per device, allocated at init OUTSIDE the chunk pools and
@@ -455,9 +449,6 @@ std::size_t workspace_bytes();
  * false when no runtime/workspace is initialized. */
 bool workspace_region(void **base, std::size_t *bytes);
 
-/*! The cuBLAS handle of the RUNNING codelet's node, bound to that
- * node's execution lane (in-codelet only). */
-cublasHandle_t cublas_handle();
 /*! The CUDA device ordinal of the RUNNING codelet's node
  * (in-codelet only). */
 int device_index();

@@ -22,6 +22,7 @@
                          // log's byte stamp derives from
 #include "check.hh"
 #include "nnhaul/test_hooks.hh"
+#include "nnhaul/cuda.hh"
 
 #include <cuda_runtime.h>
 

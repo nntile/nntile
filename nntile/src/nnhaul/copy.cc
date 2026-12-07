@@ -19,6 +19,7 @@
 // Other NNTile headers
 #ifdef NNTILE_USE_CUDA
 #include "nntile/kernel/copy/cuda.hh"
+#include <nnhaul/cuda.hh>
 #endif // NNTILE_USE_CUDA
 #include "nntile/nnhaul/chunk_units.hh"
 

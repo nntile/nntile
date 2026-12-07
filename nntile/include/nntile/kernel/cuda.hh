@@ -24,17 +24,21 @@
 #include <cuda_bf16.h>
 
 #include <cuda_fp8.h>
+#include <cuda_runtime.h>
 
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+
+// The base types the compute-type mapping below is defined on
+#include <nntile/base_types.hh>
 
 // One source of truth for the chunk class: the kernel-side
 // constant below must equal nnhaul::kChunkClassBytes (kernel translation
 // units see the public macro through the target's PUBLIC definition).
 // The value is restated inside the namespace to keep the public header
 // free of an engine alias.
-#include <nnhaul/nnhaul.hh>
+#include <nnhaul/defs.h>
 
 namespace nntile::kernel
 {

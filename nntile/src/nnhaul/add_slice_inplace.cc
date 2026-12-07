@@ -22,6 +22,9 @@
 // Other NNTile headers
 #include "nntile/kernel/add_slice_inplace.hh"
 #include "nntile/nnhaul/chunk_units.hh"
+#ifdef NNTILE_USE_CUDA
+#include <nnhaul/cuda.hh>
+#endif // NNTILE_USE_CUDA
 #include "nntile/nnhaul/ops/add_inplace.hh"
 #include "nntile/nnhaul/ops/scale_inplace.hh"
 #include "nntile/nnhaul/ops/scale_slice.hh"

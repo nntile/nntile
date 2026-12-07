@@ -22,6 +22,7 @@
 #include "check.hh"
 #include "../src/cuda_backend.hh"
 #include "nnhaul/test_hooks.hh"
+#include "nnhaul/cuda.hh"
 
 #include <cstdlib>
 #include <string>

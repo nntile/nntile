@@ -79,6 +79,7 @@
 #include "nnhaul/defs.h"
 #include "nnhaul/nnhaul.hh"
 #include "nnhaul/test_hooks.hh"
+#include "nnhaul/cuda.hh"
 
 #include <cuda_runtime.h>
 

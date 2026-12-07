@@ -18,6 +18,7 @@
 #include <cuda_runtime.h>
 #include "check.hh"
 #include "nnhaul/test_hooks.hh"
+#include "nnhaul/cuda.hh"
 
 namespace
 {

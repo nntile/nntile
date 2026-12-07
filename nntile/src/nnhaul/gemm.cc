@@ -24,11 +24,12 @@
 
 // Other NNTile headers
 #include "nntile/kernel/cublas.hh"
-#include "nntile/kernel/copy/cuda.hh"
 #include "nntile/nnhaul/chunk_units.hh"
 
 #ifdef NNTILE_USE_CUDA
+#include "nntile/kernel/copy/cuda.hh"
 #include "nntile/kernel/gemm/cuda.hh"
+#include <nnhaul/cuda.hh>
 #endif
 
 #include <string>

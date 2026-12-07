@@ -21,6 +21,9 @@
 // Other NNTile headers
 #include "nntile/kernel/sgd_step.hh"
 #include "nntile/nnhaul/chunk_units.hh"
+#ifdef NNTILE_USE_CUDA
+#include <nnhaul/cuda.hh>
+#endif // NNTILE_USE_CUDA
 
 //! NNHaul wrappers for one step of SGD with momentum optimizer
 namespace nntile::nnhaul

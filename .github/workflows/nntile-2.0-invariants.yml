@@ -7,7 +7,8 @@
 # GitHub-hosted runners have no CUDA device, so nothing here builds or runs
 # the product. It still checks the properties that make this tree "2.0":
 # CUDA-only configure guards, removed 1.x backend options, the disabled-family
-# scope, chunked coverage, and the absence of the removed runtime.
+# scope, chunked coverage, the vendor-include allowlist, and the absence of
+# the removed runtime.
 #
 # @version 2.0.0
 
@@ -83,3 +84,6 @@ jobs:
             exit 1
           fi
           echo "ok: ${coverage}"
+
+      - name: Vendor includes
+        run: python3 tools/check_vendor_includes.py

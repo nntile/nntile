@@ -27,6 +27,7 @@
 #pragma once
 
 #include "cuda_backend.hh"
+#include <cublas_v2.h>
 #include "host_pool.hh"
 #include "inventory.hh"
 #include "lru_planner.hh"

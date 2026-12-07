@@ -22,6 +22,9 @@
 // Other NNTile headers
 #include "nntile/kernel/adam_step.hh"
 #include "nntile/nnhaul/chunk_units.hh"
+#ifdef NNTILE_USE_CUDA
+#include <nnhaul/cuda.hh>
+#endif // NNTILE_USE_CUDA
 
 //! NNHaul wrappers for one step of Adam optimizer
 namespace nntile::nnhaul

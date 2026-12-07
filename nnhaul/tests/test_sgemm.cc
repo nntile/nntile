@@ -15,6 +15,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "check.hh"
+#include <nnhaul/cuda.hh>
 
 #include <vector>
 

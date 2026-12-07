@@ -60,7 +60,9 @@ lane model are summarised above; the trace format is documented in
 `nnhaul::cuda_stream()`, `nnhaul::cublas_handle()`,
 `nnhaul::workspace_ptr()` and
 `nnhaul::device_index()` are valid inside a codelet body and name the
-RUNNING node. CPU kernels are first-class TILE_OPs on the host node: a
+RUNNING node. The first two are declared in `nnhaul/cuda.hh`, the one public
+NNHaul header that includes CUDA headers; `nnhaul/nnhaul.hh` needs no CUDA
+toolkit. CPU kernels are first-class TILE_OPs on the host node: a
 two-body codelet's TILE_OP node selects the body (the host node
 dispatches the CPU body, a device node that device's CUDA body). The
 `Kind` enum is a diagnostic label only. Worker ids ARE node ids —
@@ -104,6 +106,7 @@ There is no MPI, no distributed layer, no disk spill.
 ## A minimal example
 
 ```cpp
+#include <nnhaul/cuda.hh>
 #include <nnhaul/nnhaul.hh>
 
 // A codelet carries its kernel bodies; the CUDA body runs on a
@@ -156,7 +159,8 @@ codelet with only a CPU body runs on the host node's lane
 (`worker_unspecified` resolves it there); `NNHAUL_SIGNAL_GRAPH_END`
 gates the pipelined close call for embedders. The full API is
 documented in Doxygen comments in
-[include/nnhaul/nnhaul.hh](include/nnhaul/nnhaul.hh).
+[include/nnhaul/nnhaul.hh](include/nnhaul/nnhaul.hh); the CUDA accessors
+of a running codelet in [include/nnhaul/cuda.hh](include/nnhaul/cuda.hh).
 
 ## Build and installation
 

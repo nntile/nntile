@@ -22,6 +22,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "engine.hh"
+#include <nnhaul/cuda.hh>
 #include <nnhaul/profile.hh>
 
 #include <algorithm>

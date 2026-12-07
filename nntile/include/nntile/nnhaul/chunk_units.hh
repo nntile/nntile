@@ -30,6 +30,7 @@
 
 #ifdef NNTILE_USE_CUDA
 #include <cuda_runtime.h>
+#include <nnhaul/cuda.hh>
 #endif
 
 namespace nntile::nnhaul::chunkunits

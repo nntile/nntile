@@ -1,0 +1,339 @@
+#!/usr/bin/env python3
+# @copyright (c) 2022-present Skolkovo Institute of Science and Technology
+#                              (Skoltech), Russia. All rights reserved.
+#                 2023-2026    Artificial Intelligence Research Institute
+#                              (AIRI), Russia. All rights reserved.
+#
+# NNTile is software framework for fast training of big neural networks on
+# distributed-memory heterogeneous systems with GPU acceleration.
+#
+# @file tools/check_vendor_includes.py
+# Enforce the vendor-include allowlist: only the CUDA code of the tree
+# includes vendor headers.
+#
+# @version 2.0.0
+
+"""Only the CUDA code of the tree reaches a vendor (CUDA) header.
+
+A vendor header is one whose include path starts with ``cuda``, ``cublas``,
+``cusparse``, ``cusolver`` or ``nvrtc``: the CUDA toolkit's headers. A file
+of this tree is *exposed* when it includes a vendor header with no
+``NNTILE_USE_CUDA`` conditional around that include, or when it includes an
+exposed file the same way. Including an exposed file hands the includer the
+vendor declarations, so every include of one counts as a vendor include
+here. Headers whose vendor part sits inside a guard (``nntile/cuda.hh``,
+``nntile/kernel/cuda.hh``, ``chunk_units.hh``, ...) are not exposed and
+including them is free.
+
+Each vendor include must be covered by the allowlist below:
+- an ANY entry permits vendor includes anywhere in the file;
+- a GUARDED entry permits them only inside an active
+  ``NNTILE_USE_CUDA`` conditional, never in its ``#else`` branch.
+
+Every entry must cover at least one vendor include, so an entry goes away
+in the change that makes it unnecessary. The TRANSITIONAL group holds the
+files the CUDA-free build (PR 2 of the modular-workers plan) makes
+vendor-free; that change is not done while the group is not empty.
+
+Usage: check_vendor_includes.py [--list] [path ...]
+With paths, those files are checked instead of the tracked ones, and stale
+entries are not reported (the other files of the tree are not scanned).
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import posixpath
+import re
+import subprocess
+import sys
+
+VENDOR_PREFIXES = ("cuda", "cublas", "cusparse", "cusolver", "nvrtc")
+SOURCE_SUFFIXES = (".cc", ".hh", ".h", ".cu", ".cuh", ".cpp", ".hpp", ".c", ".in")
+SKIP_PREFIXES = ("external/",)
+CUDA_MACRO = "NNTILE_USE_CUDA"
+# Where the public headers of the two libraries live, for includes written
+# from the library root (<nnhaul/x.hh>, "nntile/x.hh").
+INCLUDE_ROOTS = {"nnhaul/": "nnhaul/include/", "nntile/": "nntile/include/"}
+
+ANY = "anywhere"
+GUARDED = "inside an NNTILE_USE_CUDA guard"
+
+# (group, mode, patterns); a pattern may contain the glob wildcards * and ?
+ALLOWLIST = (
+    ("backend", ANY, (
+        "nnhaul/src/cuda_backend.hh",
+        "nnhaul/src/cuda_*.cc",
+    )),
+    ("vendor headers", ANY, (
+        "nnhaul/include/nnhaul/cuda.hh",
+        "nntile/include/nntile/cuda.hh",
+        "nntile/include/nntile/kernel/cuda.hh",
+        "nntile/include/nntile/kernel/cublas.hh",
+        "nntile/include/nntile/kernel/*/cuda.hh",
+    )),
+    # Sources that exist only for CUDA: the engine's CUDA tests (three .cu
+    # suites and the .cc tests that call the vendor API or the engine's
+    # vendor accessors), the nntile kernel sources, the nntile wrapper tests
+    # and their harness, and the three kernel tests that include the CUDA
+    # runtime directly.
+    ("CUDA-only sources", ANY, (
+        "nnhaul/tests/*.cu",
+        "nnhaul/tests/test_cpu_gpu_copy.cc",
+        "nnhaul/tests/test_cross_batch_survival.cc",
+        "nnhaul/tests/test_dtd_versions.cc",
+        "nnhaul/tests/test_engine_smoke.cc",
+        "nnhaul/tests/test_gpu_cap.cc",
+        "nnhaul/tests/test_host_pool.cc",
+        "nnhaul/tests/test_pipeline_depth2.cc",
+        "nnhaul/tests/test_queue_admission.cc",
+        "nnhaul/tests/test_runtime_cycles.cc",
+        "nnhaul/tests/test_sgemm.cc",
+        "nnhaul/tests/test_simulate.cc",
+        "nnhaul/tests/test_trace_lanes.cc",
+        "nntile/src/kernel/*.cu",
+        "nntile/tests/nnhaul/*.hh",
+        "nntile/tests/nnhaul/*.cc",
+        "nntile/tests/kernel/chunked_ab.cc",
+        "nntile/tests/kernel/chunked_ops.cc",
+        "nntile/tests/kernel/gelu_chunk_benchmark.cc",
+    )),
+    # Files that must build without CUDA and reach vendor declarations only
+    # inside their NNTILE_USE_CUDA conditionals: the codelet units, the
+    # public kernel headers (each includes its CUDA half inside the guard),
+    # the base types (the CUDA half-precision types) and the chunk helpers.
+    ("guarded blocks", GUARDED, (
+        "nntile/src/nnhaul/*.cc",
+        "nntile/include/nntile/kernel/*.hh",
+        "nntile/include/nntile/base_types.hh",
+        "nntile/include/nntile/nnhaul/chunk_units.hh",
+    )),
+    # Not yet vendor-free. Removed by the change that makes each of them
+    # stop reaching the toolkit: the engine units that name vendor types or
+    # include the backend, and one engine test that includes engine.hh.
+    ("TRANSITIONAL", ANY, (
+        "nnhaul/src/api.cc",
+        "nnhaul/src/engine.cc",
+        "nnhaul/src/engine.hh",
+        "nnhaul/src/host_pool.cc",
+        "nnhaul/src/simulate.cc",
+        "nnhaul/tests/test_env_robustness.cc",
+        "nntile/src/remote_execution_driver.cc",
+    )),
+)
+
+DIRECTIVE = re.compile(r"^\s*#\s*(ifdef|ifndef|if|else|elif|endif)\b(.*)$")
+INCLUDE = re.compile(r'^\s*#\s*include\s*([<"])([^>"]+)[>"]')
+
+CUDA, ANTI, NEUTRAL = "cuda", "anti", "neutral"
+
+
+def tracked() -> list[str]:
+    return subprocess.check_output(["git", "ls-files"], text=True).split()
+
+
+def code_of(line: str, in_block: bool) -> tuple[str, bool]:
+    """The line without comments, and whether a block comment stays open."""
+    out = []
+    while in_block or "/*" in line:
+        if in_block:
+            end = line.find("*/")
+            if end < 0:
+                return "".join(out), True
+            line = line[end + 2:]
+            in_block = False
+        else:
+            start = line.find("/*")
+            out.append(line[:start])
+            line = line[start + 2:]
+            in_block = True
+    cut = line.find("//")
+    if cut >= 0:
+        line = line[:cut]
+    out.append(line)
+    return "".join(out), False
+
+
+def first_branch(directive: str, rest: str) -> str:
+    """How the conditional's first branch relates to NNTILE_USE_CUDA."""
+    words = rest.split()
+    if directive in ("ifdef", "ifndef") and words:
+        if words[0] == CUDA_MACRO:
+            return CUDA if directive == "ifdef" else ANTI
+        return NEUTRAL
+    if directive == "if":
+        expr = re.sub(r"\s+", "", rest)
+        if expr == "defined(%s)" % CUDA_MACRO:
+            return CUDA
+        if expr == "!defined(%s)" % CUDA_MACRO:
+            return ANTI
+    return NEUTRAL
+
+
+def includes_of(path: str, known: set[str]) -> list[tuple[int, str, str | None, bool]]:
+    """(line, header, resolved file, guarded) for every include of a file.
+
+    ``resolved`` is the file of this tree the include names, or None when it
+    is a toolkit or system header.
+    """
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            lines = handle.read().split("\n")
+    except OSError:
+        return []
+    directory = posixpath.dirname(path)
+    found = []
+    stack: list[str] = []
+    in_block = False
+    for number, raw in enumerate(lines, 1):
+        line, in_block = code_of(raw, in_block)
+        directive = DIRECTIVE.match(line)
+        if directive:
+            kind, rest = directive.group(1), directive.group(2)
+            if kind in ("ifdef", "ifndef", "if"):
+                stack.append(first_branch(kind, rest))
+            elif kind == "else" and stack:
+                if stack[-1] == CUDA:
+                    stack[-1] = ANTI
+                elif stack[-1] == ANTI:
+                    stack[-1] = CUDA
+            elif kind == "elif" and stack:
+                stack[-1] = ANTI if stack[-1] == CUDA else NEUTRAL
+            elif kind == "endif" and stack:
+                stack.pop()
+            continue
+        include = INCLUDE.match(line)
+        if not include:
+            continue
+        header = include.group(2).strip()
+        candidates = [posixpath.normpath(posixpath.join(directory, header))]
+        for prefix, root in INCLUDE_ROOTS.items():
+            if header.startswith(prefix):
+                candidates.append(root + header)
+        candidates.append(header)
+        resolved = next((c for c in candidates if c in known and c != path), None)
+        found.append((number, header, resolved,
+                      CUDA in stack and ANTI not in stack))
+    return found
+
+
+class Tree:
+    """The scanned files with their includes and their vendor exposure."""
+
+    def __init__(self, paths: list[str]):
+        self.paths = [p for p in paths
+                      if not p.startswith(SKIP_PREFIXES)
+                      and p.endswith(SOURCE_SUFFIXES)]
+        self.known = set(self.paths)
+        self.includes = {p: includes_of(p, self.known) for p in self.paths}
+        self._exposed: dict[str, bool] = {}
+        for path in self.paths:
+            self._exposure(path, ())
+
+    def _exposure(self, path: str, chain: tuple[str, ...]) -> bool:
+        """Whether the file reaches a vendor header through unguarded
+        includes."""
+        if path in self._exposed:
+            return self._exposed[path]
+        self._exposed[path] = False  # an include cycle is not exposure
+        answer = False
+        for _number, header, resolved, guarded in self.includes.get(path, []):
+            if guarded:
+                continue
+            if header.lower().startswith(VENDOR_PREFIXES):
+                answer = True
+            elif resolved is not None and resolved not in chain \
+                    and self._exposure(resolved, chain + (path,)):
+                answer = True
+        self._exposed[path] = answer
+        return answer
+
+    def exposed(self, path: str) -> bool:
+        return self._exposed.get(path, False)
+
+
+def entry_for(path: str) -> tuple[str, str, str] | None:
+    for group, mode, patterns in ALLOWLIST:
+        for pattern in patterns:
+            if fnmatch.fnmatchcase(path, pattern):
+                return group, mode, pattern
+    return None
+
+
+def vendor_includes(tree: Tree, path: str):
+    """(line, header, why, guarded) for every vendor include of a file."""
+    for number, header, resolved, guarded in tree.includes[path]:
+        if header.lower().startswith(VENDOR_PREFIXES):
+            yield number, header, f"{header} (a vendor header)", guarded
+        elif resolved is not None and tree.exposed(resolved):
+            yield (number, header,
+                   f"{header} -> {resolved}, which reaches a vendor header "
+                   "without a guard", guarded)
+
+
+def scan(tree: Tree, whole_tree: bool) -> tuple[list[str], dict[str, int], int]:
+    """The violations, the vendor includes per allowlist entry, and their
+    number. Stale entries are reported for a whole-tree scan only."""
+    errors = []
+    covered: dict[str, int] = {}
+    total = 0
+    for path in tree.paths:
+        entry = entry_for(path)
+        for number, _header, why, guarded in vendor_includes(tree, path):
+            total += 1
+            if entry is None:
+                errors.append(
+                    f"vendor include outside the allowlist: {path}:{number}: {why}")
+            elif entry[1] == GUARDED and not guarded:
+                errors.append(
+                    f"vendor include outside an {CUDA_MACRO} guard: "
+                    f"{path}:{number}: {why} (entry: {entry[0]})")
+            else:
+                key = f"{entry[0]}: {entry[2]}"
+                covered[key] = covered.get(key, 0) + 1
+    if not whole_tree:
+        return errors, covered, total
+    for group, _mode, patterns in ALLOWLIST:
+        for pattern in patterns:
+            if f"{group}: {pattern}" not in covered:
+                errors.append(
+                    "stale allowlist entry covers no vendor include: "
+                    f"{group}: {pattern}")
+    return errors, covered, total
+
+
+def listing(tree: Tree) -> None:
+    for path in tree.paths:
+        for number, _header, why, guarded in vendor_includes(tree, path):
+            entry = entry_for(path)
+            where = entry[0] if entry else "NOT IN THE ALLOWLIST"
+            print(f"{path}:{number}: {why} "
+                  f"[{'guarded' if guarded else 'unguarded'}] -> {where}")
+
+
+def main(argv: list[str]) -> int:
+    if argv and argv[0] == "--list":
+        listing(Tree(argv[1:] or tracked()))
+        return 0
+    tree = Tree(argv or tracked())
+    errors, covered, total = scan(tree, whole_tree=not argv)
+    if errors:
+        for error in errors:
+            print(error, file=sys.stderr)
+        return 1
+    groups: dict[str, int] = {}
+    for name, count in covered.items():
+        group = name.split(":")[0]
+        groups[group] = groups.get(group, 0) + count
+    summary = ", ".join(f"{name} {count}" for name, count in sorted(groups.items()))
+    print(f"vendor includes: {total}, all inside the allowlist ({summary})")
+    transitional = sorted(name.split(": ")[1] for name in covered
+                          if name.startswith("TRANSITIONAL: "))
+    if transitional:
+        print("reaching a vendor header without a guard, not vendor-free yet: "
+              + ", ".join(transitional))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

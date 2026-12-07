@@ -15,6 +15,7 @@
  * */
 
 #include <nnhaul/nnhaul.hh>
+#include <nnhaul/cuda.hh>
 
 #include <cuda_runtime.h>
 

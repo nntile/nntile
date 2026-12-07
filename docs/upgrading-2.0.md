@@ -52,6 +52,30 @@ The Python signature no longer accepts `ncpu`/`ooc_*` keywords at all, so
 keyword callers get a `TypeError`. C++ keyword-less callers must be audited
 manually.
 
+## `cuda_stream()` and `cublas_handle()` moved to `nnhaul/cuda.hh`
+
+`nnhaul/nnhaul.hh` includes no CUDA header: the engine's public header now
+builds without the CUDA toolkit. The two accessors a codelet calls inside
+its CUDA body keep their names and are declared in `nnhaul/cuda.hh`:
+
+```cpp
+// before: one header for the engine and its CUDA accessors
+#include <nnhaul/nnhaul.hh>
+
+// now: the engine API, and the vendor accessors where CUDA is compiled in
+#include <nnhaul/nnhaul.hh>
+#ifdef NNTILE_USE_CUDA
+#include <nntile/cuda.hh> // nnhaul/cuda.hh and the kernel-side CUDA helpers
+#endif
+```
+
+`nnhaul::workspace_ptr()`, `nnhaul::workspace_bytes()` and
+`nnhaul::device_index()` stay in `nnhaul/nnhaul.hh`; they return no vendor
+type. A caller of `nnhaul::cuda_stream()` or `nnhaul::cublas_handle()` that
+does not include `nnhaul/cuda.hh` fails to compile ("`cuda_stream` is not a
+member of `nnhaul`"). `tools/check_vendor_includes.py` keeps the vendor
+headers inside an explicit allowlist.
+
 ## Other removals
 
 - `NNTILE_DISABLED_KERNELS`, kernel-family scopes, and the seven deleted

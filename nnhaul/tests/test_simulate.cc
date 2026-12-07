@@ -16,6 +16,7 @@
 #include "nnhaul/profile.hh"
 #include "nnhaul/simulate.hh"
 #include "nnhaul/test_hooks.hh"
+#include <cuda_runtime.h>
 
 #include <cstdint>
 #include <cmath>
