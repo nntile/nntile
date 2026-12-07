@@ -104,10 +104,11 @@ before-build = [
     "python -m pip install --no-cache-dir 'setuptools>=61,<82' wheel ninja numpy",
     "bash {package}/tools/ensure_torch_cuda.sh",
 ]
-# Fresh test venv, one torch install: the script runs there before the
-# wheel is (cu128 pulls nvidia-* transitively; the simulation wheel takes
-# CPU-only torch and no torchvision), and the wheel's install_requires
-# are then already satisfied.
+# Fresh test venv, one torch install: cibuildwheel 4.1.0, the version the
+# job pins, runs the script there before it installs the wheel, as the
+# job's log shows (cu128 pulls nvidia-* transitively; the simulation
+# wheel takes CPU-only torch and no torchvision), and the wheel's
+# install_requires are then already satisfied.
 before-test = [
     "bash {package}/tools/ensure_torch_cuda.sh",
 ]

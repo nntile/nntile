@@ -37,8 +37,8 @@ fi
 so="$("${python}" -c 'import os, torch_nntile; print(os.path.join(os.path.dirname(torch_nntile.__file__), "_C.so"))')"
 deps="$(ldd "${so}")"
 for forbidden in libcudart libcublas libcuda; do
-    if printf '%s\n' "${deps}" | grep -q "${forbidden}"; then
-        echo "torch_nntile: the simulation wheel's _C.so names ${forbidden}" >&2
+    if named="$(printf '%s\n' "${deps}" | grep -m1 "${forbidden}")"; then
+        echo "torch_nntile: the simulation wheel's _C.so names ${forbidden}: ${named}" >&2
         exit 1
     fi
 done

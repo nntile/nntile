@@ -512,7 +512,9 @@ def simulation_report(
     Ops are counted by kind and by lane over the whole run. An act the
     profile has no entry for is modeled at zero with an infinite rmse,
     and nothing else says so: those acts are listed here, by lane and
-    kind. A non-finite number is written as its name, since JSON has no
+    kind. Not listed are the host acts of a publish or a gather, which
+    the engine prices at zero by protocol and the profile never names.
+    A non-finite number is written as its name, since JSON has no
     literal for it.
     """
     lane_names = {lane["lane"]: lane["name"] for lane in result["lanes_full"]}

@@ -78,11 +78,18 @@ The same program with a simulated context plans and times every graph from
 a cost profile and computes nothing:
 
 ```python
-os.environ["NNHAUL_PROFILE_PATH"] = "gpu.profile"   # a cost profile
+os.environ["NNHAUL_PROFILE_PATH"] = "gpu.profile"   # a cost profile of a real run
 torch_nntile.init_context(ncuda=1, simulate=True)
 # ... the same recording, compile_graph(), run() and wait() ...
 estimate = torch_nntile.simulation_result()   # run_makespan, plans, trace
 ```
+
+A cost profile comes from a real run of the same program: `NNHAUL_PROFILE_PATH`
+on a real run saves one at that path when the run ends, and the GPU gate
+publishes the one of its GPT-2 workload
+([simulation.md](../nnhaul/docs/simulation.md)). A path that names no file
+starts an empty profile: every act is then priced at zero, and the
+estimate's `run_makespan_rmse` says so with an infinity.
 
 `torch_nntile/examples/train_gpt2.py train --simulate --simulation-report
 PATH` does this for the GPT-2 example and writes a JSON report: the plan

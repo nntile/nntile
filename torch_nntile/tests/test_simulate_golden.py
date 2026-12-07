@@ -134,6 +134,8 @@ def test_gpt2_smoke_simulated(tmp_path):
     assert report["environment"] == {
         "NNHAUL_PROFILE_PATH": env["NNHAUL_PROFILE_PATH"]
     }
+    # Derived by the example from --ncuda, under the one-compute-worker
+    # rule: what the report carries, not a reading of the engine.
     assert report["devices"] == {"0": "cuda", "1": "host"}
 
     # Structure: plans were built, and timed ops were counted. What the

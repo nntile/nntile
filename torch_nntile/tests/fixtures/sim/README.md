@@ -39,8 +39,9 @@ Recorded when the first fixture was made: the trace of the real smoke
 run beside the simulated report of the same command line. The test gates
 on the simulation's own invariants only; this is a finding, not a check.
 The real column is the `.real.json`. The simulation's totals are in the
-golden; its counts per plan were read from the per-op trace of that one
-run, which the report summarizes and no checked-in file holds.
+golden; its counts per plan were read from the per-op trace of the
+simulated run, which the report's file summarizes and no checked-in file
+holds.
 
 | | Real run | Simulation |
 |---|---|---|
