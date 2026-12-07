@@ -14,10 +14,12 @@
 
 //! Spins until the GPU's global nanosecond timer has advanced by `ns`
 //! since the call. A clock64() spin counts SM cycles, and their rate in
-//! wall time is whatever the power management makes of a one-thread
-//! kernel: 0.47 s nominal for 600M cycles on one GPU, and 62 s measured
-//! beside a looping fault. The timer is the host's wall clock whatever
-//! the SM clock does (300 ms stayed 300 ms in the same experiment).
+//! wall time is not fixed: the same 600M cycles took 0.47 s nominal on
+//! one GPU, and in two runs of this suite the host was still waiting
+//! for the kernel after 12 s (the 60 s alarm fired in three). The global
+//! timer is the host's wall clock whatever the SM clock does: 300 ms
+//! took 325 to 523 ms in 130 runs beside other processes' spinning
+//! kernels.
 __device__ __forceinline__ void wall_delay_ns(long long ns)
 {
     long long now = 0;
