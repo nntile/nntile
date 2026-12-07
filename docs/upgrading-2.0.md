@@ -133,10 +133,11 @@ simulated runtime keeps no body and refuses nothing.
 
 ## For a machine without a GPU: the simulation wheel
 
-The 1.x CPU wheels executed on the CPU; 2.0 has no wheel that does. What
-installs on a machine without CUDA is the simulation wheel,
+The 1.x CPU wheels executed on the CPU; 2.0 has no wheel that does. The
+wheel made for a machine without CUDA is the simulation wheel,
 `torch_nntile-2.0.0+sim`, built from the same source without CUDA against
-CPU-only torch. It records and compiles the same graphs, and its runtime
+CPU-only torch, and it brings no CUDA package. It records and compiles the
+same graphs, and its runtime
 plans and times them from the cost profile at `NNHAUL_PROFILE_PATH`
 without executing anything: `torch_nntile.simulation_result()` holds the
 estimate. The CUDA wheel has the same simulation, started there by

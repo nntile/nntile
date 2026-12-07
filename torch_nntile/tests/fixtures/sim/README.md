@@ -52,8 +52,9 @@ holds.
 - The real run uploads 41 tensors as two plans each: a host op, then one
   host-to-device copy. The simulation's first 41 plans hold the host op
   alone.
-- The three training-step plans have 123 to 145 more copies each in the
-  simulation: 369, 388 and 386 against 224, 264 and 263.
+- The plans of a training step (two in the epoch, and the isolated one
+  the example runs after the loss) have 123 to 145 more copies each in
+  the simulation: 369, 388 and 386 against 224, 264 and 263.
 
 So the simulation's makespan overstates the run's data movement. The
 tile ops are the same. The cause of the missing uploads was not

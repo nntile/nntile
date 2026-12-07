@@ -28,7 +28,9 @@ python="${WHEEL_PYTHON:-python}"
 "${python}" "${package}/tools/smoke_test_wheel.py"
 
 if "${python}" -c 'import torch_nntile, sys; sys.exit(0 if torch_nntile.built_with_cuda() else 1)'; then
-    # The CUDA wheel's tests need a GPU; the hosted wheel job has none.
+    # The CUDA wheel's leg stays what it was, the smoke test alone. Its
+    # real-mode tests need a GPU, which the hosted wheel job has none of,
+    # and the sim selection below is the simulation wheel's leg.
     exit 0
 fi
 

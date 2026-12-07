@@ -30,9 +30,11 @@ No axis tiling yet - full tensors on nntile.
 ``train --simulate`` runs the same op sequence with NNHaul in simulate-only
 mode: every plan is built and timed from a cost profile, no kernel runs and
 no value is computed (the final loss line says so, and no checkpoint is
-written). The profile comes from ``NNHAUL_PROFILE_PATH``; leave the other
-``NNHAUL_*`` variables unset, so that the replay runs under the
-environment the profile was measured in (the report echoes them). A key
+written). The profile comes from ``NNHAUL_PROFILE_PATH``, which a replay
+sets: left unset, the engine reads its default profile file, and nothing
+in the report says so. Leave the other ``NNHAUL_*`` variables unset, so
+that the replay runs under the environment the profile was measured in
+(the report echoes them). A key
 of the profile is shape-exact: another workload leaves its acts unpriced,
 modeled at zero. ``--simulation-report PATH`` writes what the simulation
 did: the plan count, the op counts by kind and by lane, the acts the
@@ -492,7 +494,9 @@ def inherited_nnhaul_env() -> dict[str, str]:
     the environment it ran in. The profile path is the one a replay must
     set; a replay leaves the others unset, as the harvested run did: a
     memory cap too small for the workload ends a simulated run, and a
-    chunk class changes a key only where a tile stops fitting one chunk.
+    chunk class changes a key by the chunks it counts: those of the
+    gate's profile, whose buffers are one chunk each, only once a tile
+    stops fitting one chunk.
     """
     return {
         name: value
@@ -1006,7 +1010,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Simulate-only run: NNHaul builds and times every plan from "
-            "the profile at NNHAUL_PROFILE_PATH; no kernel runs and no "
+            "the profile at NNHAUL_PROFILE_PATH (set it: left unset, the "
+            "engine reads its default profile); no kernel runs and no "
             "value is computed"
         ),
     )

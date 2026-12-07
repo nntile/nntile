@@ -187,13 +187,16 @@ both files as an artifact. A replay is the same program, with the same
 command line and no knob but `NNHAUL_PROFILE_PATH` naming a copy of that
 profile. Keys are shape-exact and name nodes: another workload leaves
 keys unmatched, and an unmatched key is silent (mean 0, an infinite
-rmse). A chunk class changes no key until a tile no longer fits one
-chunk, and a memory cap too small for the workload ends the simulated
-run instead of changing it.
+rmse). A key counts each buffer's chunks, and every buffer of the GPT-2
+smoke workload is one chunk at the engine's default class, the one the
+gate's smoke run uses: for it a chunk class changes no key until a tile
+no longer fits one chunk. A memory cap too small for the workload ends
+the simulated run instead of changing it.
 
 So a replay that must be complete says so itself. NNTile's is
-`torch_nntile/examples/train_gpt2.py train --simulate --simulation-report
-PATH`: its report lists the acts without a profile entry, by lane and
+`torch_nntile/examples/train_gpt2.py train`, with the real run's arguments
+and `--simulate --simulation-report PATH`: its report lists the acts
+without a profile entry, by lane and
 kind. `torch_nntile/tests/test_simulate_golden.py` runs it against the
 profile checked in under `torch_nntile/tests/fixtures/sim/` and compares
 the plan count, the op counts and the makespan with a golden file. The

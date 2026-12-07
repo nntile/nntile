@@ -143,7 +143,7 @@ float run_staged_gemm_graph(Index m, Index n, Index k)
     std::vector<fp32_t> bf(b.begin(), b.end());
     std::vector<fp32_t> c_ref(static_cast<std::size_t>(m * n),
         fp32_t(0.0f));
-    // The CUDA-only NNHaul build links no CBLAS: a naive reference
+    // NNHaul links no CBLAS in any build of this tree: a naive reference
     // serves the same purpose. Row-major throughout, matching the
     // tile shapes: A is m by k, B is k by n, C is m by n.
     for (Index i = 0; i < m; ++i)

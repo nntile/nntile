@@ -78,6 +78,7 @@ The same program with a simulated context plans and times every graph from
 a cost profile and computes nothing:
 
 ```python
+os.environ["NNTILE_ENABLE_LOCAL_COMPILER"] = "1"
 os.environ["NNHAUL_PROFILE_PATH"] = "gpu.profile"   # a cost profile of a real run
 torch_nntile.init_context(ncuda=1, simulate=True)
 # ... the same recording, compile_graph(), run() and wait() ...
@@ -91,8 +92,9 @@ publishes the one of its GPT-2 workload
 starts an empty profile: every act is then priced at zero, and the
 estimate's `run_makespan_rmse` says so with an infinity.
 
-`torch_nntile/examples/train_gpt2.py train --simulate --simulation-report
-PATH` does this for the GPT-2 example and writes a JSON report: the plan
+`torch_nntile/examples/train_gpt2.py train`, with the real run's arguments
+and `--simulate --simulation-report PATH`, does this for the GPT-2 example
+and writes a JSON report: the plan
 count, the op counts by kind and by lane, the acts the profile has no entry
 for, the makespan and its rmse. See [graph.md](graph.md#simulation).
 

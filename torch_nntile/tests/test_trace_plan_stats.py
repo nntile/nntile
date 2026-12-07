@@ -91,6 +91,39 @@ def test_counts_of_a_trace():
 
 
 @pytest.mark.sim
+def test_plans_are_paired_by_number_not_by_the_file_s_order():
+    # The engine sorts a trace by time. An upload is two plans that
+    # follow each other by number, wherever the file lists their events.
+    events = [host_op(0), upload_copy(1)]
+    backwards = {"traceEvents": list(reversed(events)), "metadata": {}}
+
+    assert _trace_plan_stats.plan_stats(backwards) == {
+        "batches": None,
+        "plans_with_a_timed_op": 2,
+        "ops_by_lane": {"exec(1)": {"tile_op": 1}, "chan(1,0)": {"copy": 1}},
+        "upload_plan_pairs": 1,
+        "host_op_only_plans": 1,
+        "one_host_to_device_copy_plans": 1,
+        "training_step_plans": [],
+    }
+
+
+@pytest.mark.sim
+def test_a_trace_that_lost_its_events_is_refused():
+    # The engine writes into a trace the count of the ops it completed.
+    # A trace with fewer events is not counted: its numbers would be
+    # nobody's.
+    events = [host_op(0), upload_copy(1)]
+    plan = {"batches": 2, "issued_ops": 2, "fired_ops": 2, "reconcile_ok": True}
+    whole = {"traceEvents": events, "metadata": {"plan": plan}}
+    assert _trace_plan_stats.plan_stats(whole)["plans_with_a_timed_op"] == 2
+
+    lost = {"traceEvents": events[:1], "metadata": {"plan": plan}}
+    with pytest.raises(ValueError, match="the engine completed 2"):
+        _trace_plan_stats.plan_stats(lost)
+
+
+@pytest.mark.sim
 def test_cli_prints_the_counts(tmp_path, capsys):
     trace = {"traceEvents": [host_op(0)], "metadata": {}}
     trace_file = tmp_path / "trace.json"
@@ -139,8 +172,14 @@ def test_counts_a_trace_the_engine_wrote(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert trace.is_file(), proc.stdout + proc.stderr
 
-    stats = _trace_plan_stats.plan_stats(
-        json.loads(trace.read_text(encoding="utf-8"))
-    )
+    written = json.loads(trace.read_text(encoding="utf-8"))
+    stats = _trace_plan_stats.plan_stats(written)
     assert stats["plans_with_a_timed_op"] >= 1, stats
     assert stats["ops_by_lane"]["exec(0)"]["tile_op"] >= 1, stats
+    # The metadata the tool reads beside the events: the engine's own
+    # count of the ops it completed is the number of events counted.
+    plan = written["metadata"]["plan"]
+    assert stats["batches"] == plan["batches"]
+    assert stats["batches"] >= 1
+    counted = sum(count for lane in stats["ops_by_lane"].values() for count in lane.values())
+    assert counted == plan["fired_ops"], (counted, plan)

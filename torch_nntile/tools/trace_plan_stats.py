@@ -19,6 +19,15 @@ of nnhaul.yml), and kept as ``<gpu>.real.json`` beside
 timed op, ops by lane and kind, the upload plans and the training-step
 plans. One compute worker is assumed, so the host is node 1.
 
+Plans are taken in the order of their numbers, not as the file lists
+them: the engine sorts a trace by time, and an upload is told by two
+plans that follow each other. A plan of 100 tile ops or more is a
+training step's (the smoke run's have 296 to 333, its other plans
+fewer). A trace is refused whose events do not add up to the ops the
+engine says it completed. The statistics of a trace over the whole run,
+the wall span and the lanes' busy fractions among them, are
+nnhaul/tools/trace_stats.py's.
+
 usage: trace_plan_stats.py <trace.json>
 """
 
@@ -31,7 +40,7 @@ import sys
 
 def plan_stats(trace: dict) -> dict:
     """The counts of one trace, over the events that carry a plan."""
-    per_plan: dict[int, collections.Counter] = collections.OrderedDict()
+    per_plan: dict[int, collections.Counter] = {}
     for event in trace["traceEvents"]:
         args = event.get("args") or {}
         if "kind" not in args or "plan_seq" not in args:
@@ -44,7 +53,17 @@ def plan_stats(trace: dict) -> dict:
     for counted in per_plan.values():
         totals.update(counted)
 
-    plans = list(per_plan.values())
+    plan = trace.get("metadata", {}).get("plan") or {}
+    # The engine's own witness: the ops it completed are the events
+    # counted here. A trace that lost events is refused, not counted.
+    fired = plan.get("fired_ops")
+    if fired is not None and fired != sum(totals.values()):
+        raise ValueError(
+            f"the trace holds {sum(totals.values())} timed ops, "
+            f"the engine completed {fired}"
+        )
+
+    plans = [per_plan[plan_seq] for plan_seq in sorted(per_plan)]
     host_op_only = [
         list(counted.items()) == [(("exec(1)", "tile_op"), 1)] for counted in plans
     ]
@@ -62,7 +81,7 @@ def plan_stats(trace: dict) -> dict:
     for (lane, kind), count in sorted(totals.items()):
         by_lane.setdefault(lane, {})[kind] = count
     return {
-        "batches": (trace.get("metadata", {}).get("plan") or {}).get("batches"),
+        "batches": plan.get("batches"),
         "plans_with_a_timed_op": len(per_plan),
         "ops_by_lane": by_lane,
         # An upload: a plan of one host op, then one of one host-to-device
