@@ -5,9 +5,10 @@
 # Hosted, GPU-free gate for NNTile 2.0.
 #
 # GitHub-hosted runners have no CUDA device, so nothing here builds or runs
-# the product. It still checks the properties that make this tree "2.0":
-# CUDA-only configure guards, removed 1.x backend options, the disabled-family
-# scope, chunked coverage, and the absence of the removed runtime.
+# the product (core.yml builds and runs the CUDA-free part of the tree). It
+# checks the properties that make this tree "2.0": the 2.0.0 header of
+# every file, the absence of the removed 1.x runtime and API, the
+# chunked-only kernel coverage, and the vendor-include rule.
 #
 # @version 2.0.0
 
@@ -29,7 +30,7 @@ concurrency:
 
 jobs:
   invariants:
-    name: CUDA-only and single-backend invariants
+    name: Header, vendor and backend invariants
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -62,6 +63,8 @@ jobs:
             "accumulate_attn_output|accumulate_maxsumexp|accumulate_hypot|accumulate\.cc"
           check_absent "deleted torch_nntile branch trigger" -nE \
             "branches:.*torch_nntile([, ]|$)"
+          check_absent "deleted 1.x execution schedule" -nE \
+            "ExecutionSchedule|execution_schedule\.(cc|hh)|execution_worker|(install|has|set)_execution_schedule"
 
       - name: Kernel coverage
         shell: bash
@@ -81,3 +84,6 @@ jobs:
             exit 1
           fi
           echo "ok: ${coverage}"
+
+      - name: Vendor includes
+        run: python3 tools/check_vendor_includes.py

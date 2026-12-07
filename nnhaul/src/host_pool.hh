@@ -6,10 +6,14 @@
  * executor issues exactly the planned operations.
  *
  * @file src/host_pool.hh
- * The host node's pool only: whole chunk_class_bytes() blocks pinned on
- * demand, addr() over the block table, and the census counts the loud
- * failures and test_hooks read. Residency is NOT here — it lives in
- * the binding table; the pool owns bytes, nothing else.
+ * The host node's pool only: whole chunk_class_bytes() blocks, addr()
+ * over the block table, and the census counts the loud failures and
+ * test_hooks read. Residency is NOT here — it lives in the binding
+ * table; the pool owns bytes, nothing else. Where the bytes come from
+ * is the HostMemory the pool is given (nnhaul/worker.hh): page-locked
+ * segments when the runtime's device kind copies them by DMA, aligned
+ * heap otherwise; the ladder, the limit and the block table are the
+ * same either way.
  *
  * @version 2.0.0
  * */
@@ -18,28 +22,29 @@
 
 #pragma once
 
-// The host side of the node inventory: the host node's pool IS pinned
-// pages — the host's implementation of the backend contract, with
-// DMA-stable addresses.
+// The host side of the node inventory: the host node's pool is
+// contiguous segments of whole blocks, with stable addresses for as
+// long as the pool lives — pinned pages under a kind that stages
+// host-device copies itself, heap memory otherwise.
 //
 // NO preallocated memory by default: the pool starts with ONLY the
 // blocks an explicit preallocation ask names (NNHAUL_PREALLOC_CPU_MEM;
 // default zero, CHECKED against the limit at init) and grows at
 // planning time through the TWO-PHASE ladder — every allocation event
-// TILE-WISE first (one cudaHostAlloc of the whole demanding tile's
-// blocks, pinned and faulted by its own allocation), single blocks for
-// that event only on fallback, a failed single-block allocation
-// flipping the pool NON-ALLOCABLE permanently — until the SOFT limit
-// (limit_blocks: the NNHAUL_LIMIT_CPU_MEM knob, else a positive
-// cpu_cap_bytes init argument, else 0 = unlimited) or the flip; the
-// run then works within the budget it has, and nothing is freed until
-// the pool's death. A block's address is VALID and STABLE from its
-// allocation to the pool's death (blocks never move); free/used
-// accounting is the binding table's business, not this pool's.
-// Single-threaded by contract — the engine's locks guard it; the pool
-// carries none.
+// TILE-WISE first (one segment for the whole demanding tile's blocks),
+// single blocks for that event only on fallback, a failed single-block
+// allocation flipping the pool NON-ALLOCABLE permanently — until the
+// SOFT limit (limit_blocks: the NNHAUL_LIMIT_CPU_MEM knob, else a
+// positive cpu_cap_bytes init argument, else 0 = unlimited) or the
+// flip; the run then works within the budget it has, and nothing is
+// freed until the pool's death. A block's address is VALID and STABLE
+// from its allocation to the pool's death (blocks never move);
+// free/used accounting is the binding table's business, not this
+// pool's. Single-threaded by contract — the engine's locks guard it;
+// the pool carries none.
 
 #include <nnhaul/defs.h>
+#include <nnhaul/worker.hh> // HostMemory, the pool's memory source
 
 #include <cstddef>
 #include <string>
@@ -84,15 +89,18 @@ class HostPool
     // only at the non-allocable flip); `initial_blocks` is the
     // explicit preallocation head start (default 0 — preallocate
     // nothing unless asked; NNHAUL_PREALLOC_CPU_MEM names it), CHECKED
-    // against the limit (a larger ask is a loud init
-    // fault, never clamped). Throws std::runtime_error, census-style,
-    // when the PREALLOCATION itself fails or under-delivers (an ask
-    // the machine cannot fully honor at init is a configuration
-    // fault, loud); ordinary growth later stops at the soft wall or
-    // the non-allocable flip, never thrown.
-    HostPool(std::size_t limit_blocks, std::size_t initial_blocks = 0);
+    // against the limit (a larger ask is a loud init fault, never
+    // clamped). `memory` is where the segments come from; it is
+    // borrowed and must outlive the pool (the default is the aligned
+    // heap). Throws std::runtime_error, census-style, when the
+    // PREALLOCATION itself fails or under-delivers (an ask the machine
+    // cannot fully honor at init is a configuration fault, loud);
+    // ordinary growth later stops at the soft wall or the non-allocable
+    // flip, never thrown.
+    HostPool(std::size_t limit_blocks, std::size_t initial_blocks = 0,
+        HostMemory &memory = heap_memory());
 
-    // Every block leaves: cudaFreeHost per block (a diagnostic stderr
+    // Every block leaves through the memory source (a diagnostic stderr
     // line if a free fails — a destructor never throws).
     ~HostPool();
 
@@ -163,10 +171,11 @@ class HostPool
     std::size_t contig_bytes(std::size_t block) const;
 
   protected:
-    // One allocation attempt of exactly `seg_blocks` blocks; false
-    // WITHOUT the mode decision (the ladder owns it). Test seam:
-    // overridable so the suite can script allocation failures (the
-    // ladder's fallback and flip paths are otherwise unreachable).
+    // One allocation attempt of exactly `seg_blocks` blocks, through
+    // the memory source; false WITHOUT the mode decision (the ladder
+    // owns it). Test seam: overridable so the suite can script
+    // allocation failures (the ladder's fallback and flip paths are
+    // otherwise unreachable).
     virtual bool allocate_segment(std::size_t seg_blocks);
 
   private:
@@ -175,7 +184,7 @@ class HostPool
     // non-allocable, permanently. One diagnostic line per process.
     void enter_non_allocable();
 
-    // Segments: one cudaHostAlloc of WHOLE BLOCKS each —
+    // Segments: one allocation of WHOLE BLOCKS each —
     // TILE-SIZED when the ladder's first rung lands (a tile's blocks
     // contiguous in one allocation), single-block in the fallback —
     // appended on demand, nothing at init. A segment's blocks are
@@ -189,6 +198,8 @@ class HostPool
     std::vector<void *> blocks_;
     std::size_t limit_blocks_ = 0;
     bool hard_capped_ = false;
+    // Borrowed: the source outlives the pool (the engine owns both).
+    HostMemory &memory_;
 
   public:
 };

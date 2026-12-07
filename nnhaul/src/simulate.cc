@@ -11,7 +11,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "engine.hh"
+#include "sizing.hh"
 #include "planner_api.hh"
+#include "worker_api.hh"
 #include <nnhaul/profile.hh>
 
 #include <algorithm>
@@ -132,13 +134,24 @@ void validate_chunk_env()
     }
 }
 
-std::vector<std::uint8_t> engine_sim_peer_matrix(int ncuda)
+std::vector<std::uint8_t> engine_sim_peer_matrix(
+    std::vector<std::string> const &kinds)
 {
-    if (ncuda < 1)
+    std::size_t const devices = kinds.size();
+    std::vector<std::uint8_t> peer = sim_peer_matrix(devices);
+    // No channel between devices of different kinds, as in execute
+    // mode (nnhaul::init's rule): their copies go through the host.
+    for (std::size_t a = 0; a < devices; ++a)
     {
-        return {};
+        for (std::size_t b = 0; b < devices; ++b)
+        {
+            if (kinds[a] != kinds[b])
+            {
+                peer[a * devices + b] = 0;
+            }
+        }
     }
-    return sim_peer_matrix(static_cast<std::size_t>(ncuda));
+    return peer;
 }
 
 bool simulation_mode_requested()
@@ -147,25 +160,42 @@ bool simulation_mode_requested()
         env_truthy("NNHAUL_SIMULATE");
 }
 
-void engine_init_simulated(int ncuda,
-    std::vector<std::uint8_t> const &peer,
-    std::size_t cpu_cap_bytes,
-    std::size_t cuda_cap_bytes_each)
+void engine_init_simulated(const Workers &workers,
+    std::vector<std::uint8_t> const &peer)
 {
     RuntimeState &R = *rt;
     warn_retired_knobs();
     R.generation = g_runtime_generation.fetch_add(
         1, std::memory_order_relaxed) + 1;
-    if (ncuda < 1)
+    // The description: validated by the caller before the runtime
+    // existed. Node d is the d-th device of the specs in order.
+    std::vector<std::string> kinds;
+    std::vector<std::size_t> caps;
+    for (WorkerSpec const &spec : workers.devices)
     {
-        throw Error("nnhaul::init_simulated: ncuda must be at least 1 "
-                    "(device nodes 0..k-1 plus the host)");
+        for (int i = 0; i < spec.count; ++i)
+        {
+            kinds.push_back(spec.kind);
+            caps.push_back(spec.cap_bytes_each);
+            R.device_names.push_back(spec.name);
+        }
     }
-    if (ncuda > 255)
-    {
-        throw Error("nnhaul::init_simulated: ncuda > 255 does not fit NodeId");
-    }
-    std::size_t const devices = static_cast<std::size_t>(ncuda);
+    std::size_t const devices = kinds.size();
+    // No channel between devices of different kinds, as in execute
+    // mode (nnhaul::init's rule): their copies go through the host,
+    // whatever a given matrix says.
+    auto disconnect_kinds = [&kinds, devices](std::vector<std::uint8_t> &m) {
+        for (std::size_t a = 0; a < devices; ++a)
+        {
+            for (std::size_t b = 0; b < devices; ++b)
+            {
+                if (kinds[a] != kinds[b])
+                {
+                    m[a * devices + b] = 0;
+                }
+            }
+        }
+    };
     std::vector<std::uint8_t> matrix;
     if (peer.empty())
     {
@@ -181,6 +211,7 @@ void engine_init_simulated(int ncuda,
         }
         matrix = peer;
     }
+    disconnect_kinds(matrix);
 
     R.profile_path = profile_path();
     if (!R.profile_path.empty())
@@ -199,7 +230,8 @@ void engine_init_simulated(int ncuda,
     R.sim_pass.reset();
     R.sim_derivation.reset();
 
-    std::size_t const host_limit = HostPool::resolve_limit_blocks(cpu_cap_bytes);
+    std::size_t const host_limit =
+        HostPool::resolve_limit_blocks(workers.host_cap_bytes);
     std::vector<std::size_t> limits;
     limits.reserve(devices + 1);
     for (std::size_t d = 0; d < devices; ++d)
@@ -207,8 +239,7 @@ void engine_init_simulated(int ncuda,
         std::size_t bytes = 0;
         try
         {
-            bytes = CudaExecLane::suggest_limit_bytes(
-                static_cast<int>(d), cuda_cap_bytes_each, 0);
+            bytes = suggest_device_limit_bytes(static_cast<int>(d), caps[d]);
         }
         catch (std::exception const &e)
         {
@@ -242,12 +273,11 @@ void engine_init_simulated(int ncuda,
     }
 
     R.inv = std::make_unique<NodeInventory>(
-        devices, cardinalities, matrix, limits);
+        devices, cardinalities, matrix, limits, kinds);
     // The same planner selection as execute mode: NNHAUL_PLANNER must be
     // honored or the simulated plan is a different program.
     R.planner_plugin = planner::load_from_env();
-    R.default_cuda_node = 0;
-    R.default_cpu_node = R.inv->host_id();
+    engine_set_default_nodes(R);
     R.seed.clear();
     R.sim_derivation = std::make_unique<Derivation>(*R.inv);
 
@@ -261,7 +291,7 @@ void engine_init_simulated(int ncuda,
     std::fprintf(stderr,
         "[nnhaul] init (simulate): %d device(s), %zu lanes, %zu peer "
         "bit(s)\n",
-        ncuda, lanes, static_cast<std::size_t>(
+        static_cast<int>(devices), lanes, static_cast<std::size_t>(
             std::count(matrix.begin(), matrix.end(), std::uint8_t{1})));
 }
 
@@ -825,31 +855,37 @@ SimulationResult simulation_result()
     return engine_simulation_result(*R);
 }
 
-void init_simulated(int ncuda, std::vector<std::uint8_t> const &peer,
-    std::size_t cpu_cap_bytes, std::size_t cuda_cap_bytes_each)
+void init_simulated(const Workers &workers,
+    std::vector<std::uint8_t> const &peer)
 {
     std::lock_guard<std::mutex> lock(api_mu);
     if (rt != nullptr)
     {
         throw Error("nnhaul::init was already called");
     }
-    if (ncuda < 1)
-    {
-        throw Error("nnhaul::init_simulated needs ncuda >= 1");
-    }
+    validate_workers(workers, "nnhaul::init_simulated");
     validate_chunk_env();
     (void)chunk_class();
     rt = std::make_unique<RuntimeState>();
     try
     {
-        engine_init_simulated(ncuda, peer, cpu_cap_bytes,
-            cuda_cap_bytes_each);
+        engine_init_simulated(workers, peer);
     }
     catch (...)
     {
         rt.reset();
         throw;
     }
+}
+
+void init_simulated(int ncuda, std::vector<std::uint8_t> const &peer,
+    std::size_t cpu_cap_bytes, std::size_t cuda_cap_bytes_each)
+{
+    Workers workers;
+    workers.devices.push_back(WorkerSpec{
+        kind_cuda, ncuda, cuda_cap_bytes_each, std::string()});
+    workers.host_cap_bytes = cpu_cap_bytes;
+    init_simulated(workers, peer);
 }
 
 } // namespace nnhaul

@@ -10,8 +10,9 @@
  * The engine's end-to-end smoke test : a tiny CUDA fill codelet
  * and a CPU codelet over 1 GPU + host, a small mixed batch closed by
  * signal_graph_end, byte results through host acquires, the planned ==
- * issued witness, kernel launches, the per-node pool stats, and the
- * simulate exposure — the chunk-graph engine's first proof.
+ * issued witness, kernel launches, the node names, the per-node pool
+ * stats, and the simulate exposure — the chunk-graph engine's first
+ * proof.
  *
  * @version 2.0.0
  * */
@@ -21,7 +22,9 @@
 #include "../src/plan.hh" // tile_chunk_span — the chunk span the copy
                          // log's byte stamp derives from
 #include "check.hh"
+#include "knobs.hh"
 #include "nnhaul/test_hooks.hh"
+#include "nnhaul/cuda.hh"
 
 #include <cuda_runtime.h>
 
@@ -79,12 +82,26 @@ void cuda_read(void **buffers, void *cl_args) noexcept
 
 int main()
 {
+    // The node names below are device 0's, as the run selects it, and
+    // the pool sizes are the guard's: the shell's knobs must not choose
+    // another runtime.
+    forget_runtime_knobs();
     // 1 GPU + host: the device pool of 8 chunks, the host pool bound
     // of 32 MiB (8 blocks).
     GpuRuntimeGuard guard(0, 1, std::size_t{32} << 20, 8 * nnhaul::chunk_class_bytes());
 
     CHECK(nnhaul::host_worker() == 1);
     CHECK(nnhaul::stats().memory_nodes == 2);
+
+    // The node names: the host node's, and the device node's as the
+    // kind's probe read it from the driver (the run uses device 0;
+    // the knob that would choose another is unset above).
+    {
+        cudaDeviceProp prop{};
+        CHECK(cudaGetDeviceProperties(&prop, 0) == cudaSuccess);
+        CHECK(std::string(nnhaul::node_name(0)) == prop.name);
+        CHECK(std::string(nnhaul::node_name(nnhaul::host_worker())) == "host");
+    }
 
     nnhaul::Codelet fill("smoke-fill", nullptr, cuda_fill, nullptr);
     nnhaul::Codelet scale("smoke-scale", host_scale, nullptr, nullptr);
@@ -123,18 +140,10 @@ int main()
     nnhaul::set_channel_rate(0, 1, 1); // device -> host, bytes per microsecond
     nnhaul::set_channel_rate(1, 0, 1); // host -> device
 
-    // The end-of-sequence hint closes the batch (untraced runs;
-    // traced runs keep the close-at-wait discipline and report the
-    // pending run alone).
+    // The end-of-sequence hint closes the batch, in a traced run as in an
+    // untraced one: the batch is issued here and its plan is pending.
     nnhaul::GraphEnd end = nnhaul::signal_graph_end();
-    if (!nnhaul::trace_enabled())
-    {
-        CHECK(end.issued_seq == 1);
-    }
-    else
-    {
-        CHECK(end.issued_seq == 0);
-    }
+    CHECK(end.issued_seq == 1);
     CHECK(end.run_pending);
     nnhaul::wait();
 

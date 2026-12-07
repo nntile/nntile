@@ -20,6 +20,9 @@
 // Other NNTile headers
 #include "nntile/kernel/gelutanh.hh"
 #include "nntile/nnhaul/chunk_units.hh"
+#ifdef NNTILE_USE_CUDA
+#include <nnhaul/cuda.hh>
+#endif // NNTILE_USE_CUDA
 
 namespace nntile::nnhaul
 {

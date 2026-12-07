@@ -44,8 +44,10 @@
  * device-fault drain-park (an illegal-address kernel whose fault
  * kills the notify a parked gate's chain waits on — the sync-first
  * close delivers the census naming the faulting op, no hang; a
- * forked, alarm-guarded child so a regression fails the check). GPU:
- * the
+ * forked, alarm-guarded child so a regression fails the check); and
+ * the registration refusals (a null body in either shape of body and
+ * a double registration are loud, and the body that stands runs).
+ * GPU: the
  * suite initializes CUDA — run under the suite's GPU lock.
  *
  * @version 2.0.0
@@ -347,7 +349,8 @@ struct Fx
                 }
             }),
         bridge(host),
-        hpool(0, kChunksPerNode), // unlimited, preallocated
+        // unlimited, preallocated
+        hpool(0, kChunksPerNode, cuda_pinned_memory()),
         d2h(0, HostChannelDirection::DeviceToHost, pool),
         h2d(0, HostChannelDirection::HostToDevice, pool)
     {
@@ -1338,6 +1341,55 @@ void scenario_copy_run_per_op()
     CHECK(fx.rec_d2h->runs[0].dst == fx.hpool.addr(0));
 }
 
+// ---- 13. the registration refusals: one symbol, one body. A null
+//          body in either shape — the engine's vendor-free one and the
+//          raw CUDA one — and a double registration are refused at
+//          registration, loudly; a refused registration leaves the
+//          table as it was, and the body that stands runs.
+
+void scenario_registration_refusals()
+{
+    Fx fx(false);
+    auto refused_saying = [](auto act, char const *needle) {
+        try
+        {
+            act();
+        }
+        catch (std::runtime_error const &err)
+        {
+            return std::string(err.what()).find(needle) != std::string::npos;
+        }
+        return false;
+    };
+    constexpr TaskId kFresh = 90;
+    // Null bodies: both shapes.
+    CHECK(refused_saying([&] { fx.gpu.register_task(kFresh, LaunchFn{}); },
+        "null body"));
+    CHECK(refused_saying(
+        [&] { fx.gpu.register_task(kFresh, CudaLaunchFn{}); }, "null body"));
+    // The engine's shape registers and carries its own counter: it
+    // gets the operand addresses and no stream.
+    auto ran = std::make_shared<int>(0);
+    fx.gpu.register_task(kFresh,
+        LaunchFn([ran](void *const *) { *ran += 1; }));
+    // Double registrations: each shape over the body that stands.
+    CHECK(refused_saying([&] {
+        fx.gpu.register_task(kFresh,
+            LaunchFn([](void *const *) {
+                throw std::runtime_error("the second body ran");
+            }));
+    }, "registered twice"));
+    CHECK(refused_saying([&] {
+        fx.gpu.register_task(kFresh,
+            CudaLaunchFn([](cudaStream_t, void *const *) {
+                throw std::runtime_error("the second body ran");
+            }));
+    }, "registered twice"));
+    // The body that stands is the first one's.
+    void *addrs[] = {fx.gpu.addr(0)};
+    fx.gpu.launch(kFresh, kGpu, addrs);
+    CHECK(*ran == 1);
+}
 } // namespace
 
 int main(int argc, char **argv)
@@ -1361,6 +1413,7 @@ int main(int argc, char **argv)
     scenario_copy_span_bytes();
     scenario_copy_span_recorded();
     scenario_copy_run_per_op();
+    scenario_registration_refusals();
 
     if (g_checks_failed != 0)
     {

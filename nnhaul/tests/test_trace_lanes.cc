@@ -38,6 +38,7 @@
 
 #include "check.hh"
 #include "nnhaul/test_hooks.hh"
+#include "nnhaul/cuda.hh"
 
 #include <cstdio>
 #include <cstdlib>

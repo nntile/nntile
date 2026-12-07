@@ -30,7 +30,9 @@
 
 #pragma once
 
-#include "backend.hh"
+#include <nnhaul/backend.hh>
+#include "inventory.hh" // LaneId
+#include "plan.hh"      // OpRef
 
 #include <atomic>
 #include <condition_variable>
@@ -166,11 +168,12 @@ class HostWorkerLane final : public ExecLane
     // A FIFO Mint — the atomic flag store is the whole mint,
     // host-visible alone; minting never allocates.
     // `record`, when given, fires AT THIS FIFO POSITION instead of the
-    // flag store: the engine binds a cudaEventRecord on
-    // a dedicated host-mint stream, so a DEVICE consumer waits the
-    // mint with a plain STREAM wait (cudaStreamWaitEvent), never a
-    // deferral gate — sync between streams is the non-blocking stream wait
-    // for event. A twin handle lives in a
+    // flag store: the engine binds the device kind's recorder (under
+    // the CUDA kind an event record on a dedicated host-mint stream),
+    // so a DEVICE consumer waits the
+    // mint with a plain STREAM wait (the non-blocking stream wait for
+    // an event), never a
+    // deferral gate. A twin handle lives in a
     // DEVICE pool: its flag index is meaningless here (touched never)
     // and the twin's completion signal IS the event record. The hook
     // must not block (the worker IS the lane position); a throw faults

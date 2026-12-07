@@ -715,11 +715,6 @@ std::vector<std::uint8_t> PhaseSession::flush(
         {
             if(compile_end > compile_begin)
             {
-                if(!d.runtime->has_execution_schedule())
-                {
-                    d.runtime->
-                        install_default_execution_schedule_if_missing();
-                }
                 d.runtime->execute_range(compile_begin, compile_end);
             }
             d.runtime->wait();

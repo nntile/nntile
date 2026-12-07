@@ -188,7 +188,7 @@ def init_context(
 ) -> None:
     """Configure NNHaul workers, or connect to nntile-server.
 
-    libnnhaul is GPU-only and creates one CUDA worker. Select the GPU with
+    torch_nntile starts NNHaul with one CUDA worker. Select the GPU with
     ``CUDA_VISIBLE_DEVICES``. There are no CPU-worker or disk
     out-of-core arguments in 2.0.
 

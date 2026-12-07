@@ -14,6 +14,9 @@
 
 #pragma once
 
+//! Defined when the build has the CUDA device kind (the CMake option
+//! NNTILE_ENABLE_CUDA): the CUDA kernels are built, the codelets carry
+//! their CUDA bodies, and a translation unit may use the CUDA
+//! toolkit's headers and libraries. Undefined otherwise: plans and
+//! their simulation still work, and nothing executes on a device.
 #cmakedefine NNTILE_USE_CUDA
-
-//! Kernel families switched off for this build (semicolon separated).

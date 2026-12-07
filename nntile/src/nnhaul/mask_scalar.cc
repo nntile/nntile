@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <chrono>
 #include <vector>
+#include <nnhaul/cuda.hh>
 #endif
 
 namespace nntile::nnhaul

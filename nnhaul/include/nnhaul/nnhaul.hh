@@ -8,7 +8,8 @@
  *
  * @file include/nnhaul/nnhaul.hh
  * Public API: handles, codelets, task insertion, host acquires, and
- * runtime init/shutdown.
+ * runtime init/shutdown. Vendor-free: the CUDA accessors of a running
+ * codelet live in nnhaul/cuda.hh.
  *
  * @version 2.0.0
  * */
@@ -16,9 +17,6 @@
 // SPDX-License-Identifier: MIT
 
 #pragma once
-
-#include <cuda_runtime.h>
-#include <cublas_v2.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -51,22 +49,30 @@ enum class Access
  *
  * CPU kernels are first-class TILE_OPs on the host node's execution
  * lane; a multi-implementation codelet's TILE_OP node selects the body
- * that runs (host node -> the CPU body, a device node -> that
- * device's CUDA body). The kind never gates execution; it labels task
+ * that runs (host node -> the CPU body, a device node -> the body bound
+ * for that node's kind). The kind never gates execution; it labels task
  * views and worker diagnostics.
  * */
 enum class Kind
 {
-    Cpu, //!< The host node's body class.
-    Cuda //!< A CUDA device node's body class.
+    Cpu,   //!< The host node's body class.
+    Cuda,  //!< A CUDA device node's body class.
+    Other  //!< A further kind; TaskView::kind_name carries its name.
 };
 
-/*! Memory-node identifier: devices 0..k-1 in ascending CUDA ordinal,
- * host k. Public because the planner interface names nodes. */
+//! The two built-in kind names, as the codelet API and kind_of() spell
+//! them. Any further kind is named by its WorkerSpec::kind.
+inline constexpr char kind_cpu[] = "cpu";
+inline constexpr char kind_cuda[] = "cuda";
+
+/*! Memory-node identifier: devices 0..k-1, host k. The device nodes are
+ * the WorkerSpecs' devices, the specs in the order given (see init):
+ * kind_of() says which kind a node is, and the ordinal a node names
+ * within its kind is the kind's to choose. Public because the planner
+ * interface names nodes. */
 using NodeId = std::uint8_t;
 
-/*! Worker identifier. A WorkerId IS a NodeId by identity: valid ids at submit are 0..k — devices 0..k-1 (ascending
- * CUDA ordinal), host k. */
+/*! Worker identifier. A WorkerId IS a NodeId by identity: valid ids at submit are 0..k — devices 0..k-1, host k. */
 using WorkerId = int;
 inline constexpr WorkerId worker_unspecified = -1; //!< "No worker".
 inline constexpr WorkerId cuda_worker = 0; //!< Device node 0.
@@ -234,14 +240,23 @@ struct Buffer
 /*! A codelet: a named task type carrying its kernel bodies.
  *
  * A Codelet object outlives every task inserted with it (register it
- * once next to your other statics, like any codelet). The TWO
- * bodies are ONE task symbol's two implementations: a task whose codelet has a CUDA body is runnable on
- * every device node, one whose codelet has a CPU body is runnable on
- * the host node, and the TILE_OP's node selects the body — the host
- * node dispatches cpu_, a device node dispatches cuda_ loaded in that
- * device's context at init. A codelet with neither body is runnable
- * nowhere; every TILE_OP naming it is the check-time fault
- * task-not-runnable.
+ * once next to your other statics, like any codelet). The constructor's
+ * two bodies are the host and the CUDA implementations of ONE task
+ * symbol, and the TILE_OP's node selects the body that runs: the host
+ * node dispatches cpu_, a device node the body bound for that node's
+ * kind (cuda_ on a CUDA node).
+ *
+ * A codelet SUPPORTS a kind, and it may carry a BODY for it; the two
+ * are not the same fact. Support is what plans are checked against in a
+ * simulated runtime, so a codelet that declares "cuda" without a body
+ * plans and simulates exactly as one that has it. A body is what
+ * execution needs: in an executing runtime, a task on a node whose kind
+ * the codelet supports but has no body for is the check-time fault
+ * task-not-runnable, raised before anything is issued. The constructor
+ * binds a body, and thereby declares the kind, for each non-null
+ * kernel; declare_kind() declares a kind without a body, for a build
+ * that plans for a kind whose bodies it does not contain. A codelet
+ * that supports no kind the inventory has is runnable nowhere.
  *
  * The scalar-argument blob (cl_args) of a task is a REGISTRATION-TIME
  * fact: it is copied at submit and travels with the task symbol;
@@ -254,8 +269,8 @@ class Codelet
   public:
     /*! Kernel body: receives the buffer array and the cl_args copy.
      * Must not throw. Runs on the node's execution lane inside the
-     * codelet window, with cuda_stream()/cublas_handle()/
-     * device_index() naming the RUNNING node. */
+     * codelet window, with cuda_stream()/cublas_handle() (declared in
+     * nnhaul/cuda.hh) and device_index() naming the RUNNING node. */
     using Kernel = void (*)(void **buffers, void *cl_args) noexcept;
     /*! Footprint key function: hashes cl_args into the diagnostic
      * history key. May be null. */
@@ -272,12 +287,39 @@ class Codelet
     /*! Unique id assigned at construction (the task symbol's TaskId
      * and a footprint key input). */
     std::uint32_t id() const;
-    /*! True when a CUDA kernel body is present (runnable on every
-     * device node). */
+    /*! True when a CUDA kernel body is bound (executes on CUDA nodes;
+     * the kind "cuda" is declared). */
     bool has_cuda() const;
-    /*! True when a CPU kernel body is present (runnable on the host
-     * node). */
+    /*! True when a CPU kernel body is bound (executes on the host
+     * node's lane; the kind "cpu" is declared). */
     bool has_cpu() const;
+    /*! Declares support for a kind without binding a body: the codelet
+     * is runnable in plans on the nodes of that kind. The kind is
+     * spelled as kind_of() spells it ("cpu", "cuda", or a further
+     * kind's name). Declaring twice changes nothing. Declare before
+     * the first insert() of a task of this codelet: a task symbol takes
+     * its runnable-node set when it is first seen, from the kinds it
+     * supports in a simulated runtime and from the bodies bound in an
+     * executing one, and every plan is checked against that set. */
+    void declare_kind(const char *kind);
+    /*! Binds the body that executes on the kind's nodes, and declares
+     * the kind. For "cpu" and "cuda" this is the constructor's slot; a
+     * null body unbinds, and the declaration stays. Bind before the
+     * first insert() of a task of this codelet: a task symbol takes its
+     * runnable-node set when it is first seen (see declare_kind). In an
+     * executing runtime a task symbol's registration on a node is final,
+     * with the body bound at it or with none, so from the codelet's
+     * first registration on a node of a kind until nnhaul::shutdown(),
+     * set_body() for that kind is a loud nnhaul::Error (other kinds stay
+     * free). A simulated runtime keeps no body: there set_body() is
+     * never refused. */
+    void set_body(const char *kind, Kernel body);
+    /*! True when the codelet is runnable in plans on the kind's nodes:
+     * the kind is declared, or a body is bound for it. */
+    bool supports_kind(const char *kind) const;
+    /*! True when a body is bound for the kind, so a task of this
+     * codelet can execute on the kind's nodes. */
+    bool has_body(const char *kind) const;
     /*! The codelet's diagnostic name. */
     std::string const &name() const;
 
@@ -410,12 +452,14 @@ class Handle
  * The worker id IS a node id: an EXPLICIT id must
  * name a node of the inventory, 0..k (devices 0..k-1, host k), else
  * the caller-defect "unknown worker id" error. worker_unspecified
- * resolves as follows — the lowest-numbered node of the codelet's
- * runnable-node set (a CUDA-body codelet resolves to the
- * set_default_cuda_worker default, device node 0 absent the setter; a
- * CPU-only codelet resolves to the host node) — evaluated once at
- * submit and recorded with the task; a codelet with neither body has
- * no runnable node and is a loud caller defect here. Assigning a
+ * resolves as follows — the default node of the first kind, in the
+ * order cuda, cpu, then the further kinds as declared, that the codelet
+ * supports and that has a node in the inventory (a codelet with a CUDA
+ * body or a declared cuda kind resolves to the set_default_cuda_worker
+ * default, device node 0 absent the setter; a CPU-only codelet to the
+ * host node) — evaluated once at submit and recorded with the task; a
+ * codelet that supports no kind the inventory has has no runnable node
+ * and is a loud caller defect here. Assigning a
  * codelet to a node where it cannot run is NOT rejected here — that
  * is the checker's task-not-runnable, with the census that fault
  * owns. Insert never censuses: submission is fast
@@ -432,10 +476,6 @@ void insert(Codelet &codelet,
     std::size_t cl_arg_size,
     WorkerId worker = worker_unspecified,
     bool sim = false);
-
-/*! The execution lane's stream of the RUNNING codelet's node
- * (in-codelet only, valid while its codelet body runs). */
-cudaStream_t cuda_stream();
 
 /*! The RUNNING node's preallocated contiguous device WORKSPACE
  * (in-codelet only). One buffer of NNHAUL_WORKSPACE_MB (default
@@ -455,9 +495,6 @@ std::size_t workspace_bytes();
  * false when no runtime/workspace is initialized. */
 bool workspace_region(void **base, std::size_t *bytes);
 
-/*! The cuBLAS handle of the RUNNING codelet's node, bound to that
- * node's execution lane (in-codelet only). */
-cublasHandle_t cublas_handle();
 /*! The CUDA device ordinal of the RUNNING codelet's node
  * (in-codelet only). */
 int device_index();
@@ -469,12 +506,42 @@ WorkerId host_worker();
 
 /*! Sets the default node for device-class resolution — the node a
  * worker_unspecified submit of a CUDA-body codelet resolves to
- * (the default device node). MUST name a DEVICE node (0..k-1), else
- * a loud nnhaul::Error. */
+ * (the default device node). MUST name a CUDA device node, else a loud
+ * nnhaul::Error. */
 void set_default_cuda_worker(WorkerId id);
 /*! Sets the default node for CPU-body resolution. MUST name the HOST
  * node (host_worker()) by default, else a loud nnhaul::Error. */
 void set_default_cpu_worker(WorkerId id);
+
+/*! Sets the default node of a kind: the node a worker_unspecified
+ * submit of a codelet whose first supported kind with a node here is
+ * this kind resolves to. `id` must name a node of the kind ("cuda" is
+ * set_default_cuda_worker's node, "cpu" the host node, a further kind
+ * one of its nodes; without a setter state the kind's lowest node is
+ * the default). Loud nnhaul::Error before init, for an unknown kind
+ * and for a node of another kind. */
+void set_default_worker(const char *kind, WorkerId id);
+
+/*! The kind of one node of the initialized runtime, spelled as the
+ * codelet API spells it: "cuda" for a CUDA device node, "cpu" for the
+ * host node, the kind's own name for a further kind. The pointer stays
+ * valid until shutdown(). Loud nnhaul::Error before init and for an id
+ * that names no node. */
+const char *kind_of(WorkerId node);
+
+/*! True for a device node — the nodes a compute worker owns, and the
+ * only ones a worker hint in the NNTile layer may name. The host node
+ * is not a compute node until the CPU worker exists, though CPU bodies
+ * run on its lane. False before init and for an id that names no node:
+ * a predicate, never a throw. */
+bool is_compute_node(WorkerId node);
+
+/*! The name of one node of the initialized runtime: a device node's
+ * is the one the device kind's probe read from its driver (the GPU
+ * model), else the name its WorkerSpec declared, else the kind's name;
+ * the host node's is "host". Loud nnhaul::Error before init and for an
+ * id that names no node. The pointer stays valid until shutdown(). */
+const char *node_name(WorkerId id);
 
 /*! The duration model's loading surface (the model is supplied by the user): sets D(T, N) — the
  * modeled duration in microseconds of the codelet's task symbol on the named
@@ -576,11 +643,66 @@ void wait();
  * NNHAUL_CHUNK_SIZE_MB (the runtime chunk class, initialized on
  * first use). RETIRED — a set knob warns once and is ignored:
  * NNHAUL_PLAN_CHECK (one check, always full) and NNHAUL_BATCH_FENCE
- * (the fence is gone with the registry). */
+ * (the fence is gone with the registry).
+ *
+ * This is the kept one-kind form of init(const Workers&): it starts
+ * `Workers{{WorkerSpec{kind_cuda, ncuda, cuda_cap_bytes_each, ""}},
+ * cpu_cap_bytes}`. */
 void init(int ncpu,
     int ncuda,
     std::size_t cpu_cap_bytes,
     std::size_t cuda_cap_bytes_each);
+
+/*! One kind's device nodes of a runtime: `count` device nodes of
+ * `kind`, each with the arena soft ceiling `cap_bytes_each`. `kind` is
+ * "cuda" or a kind registered with register_worker(), in-tree or loaded
+ * through NNHAUL_WORKERS (nnhaul/worker.hh) — never "cpu", the host
+ * node's own kind. A kind appears in one spec: its nodes are that
+ * spec's count. */
+struct WorkerSpec
+{
+    std::string kind;               //!< "cuda", or a registered kind; not "cpu".
+    int count = 1;                  //!< The kind's device nodes: every one the kind has.
+    std::size_t cap_bytes_each = 0; //!< 0 = unlimited; soft-limit precedence unchanged
+    std::string name;               //!< A declared device name: what node_name() reports when the probe gave none
+};
+
+/*! The device nodes of a runtime: node 0..k-1 in the order of
+ * `devices`, each spec's nodes consecutive; the host node is k. The
+ * description covers ncpu = 0 of the kept init(): the host node exists
+ * exactly once, and `host_cap_bytes` bounds its pool. */
+struct Workers
+{
+    std::vector<WorkerSpec> devices;   //!< Device nodes 0..k-1 in this order; host is k
+    std::size_t host_cap_bytes = 0;    //!< The host pool's soft ceiling; the new form describes ncpu = 0
+};
+
+/*! Starts the runtime over the inventory `workers` describes. Every
+ * kind it names must be registered: the CUDA kind is, when the build
+ * has it; a build without it refuses execute mode with "no device kind
+ * is registered" and never falls back to simulation. The caps, the
+ * knobs and the init order are the kept init()'s above, with
+ * NNHAUL_LIMIT_CUDA_MEM bounding the pool of every kind.
+ *
+ * Loud, before any runtime exists, for a kind that is not registered;
+ * for a malformed description — no device node, a count below 1, an
+ * empty kind, a spec named "cpu", a kind named by two specs, or more
+ * than 255 device nodes; for device nodes of two real
+ * kinds (a kind flagged test_only may join the real one — at most one
+ * real kind per runtime, until several real kinds share one); when a
+ * real kind's spec does not come first (the host-mint family is the
+ * kind of device node 0, and only that kind's lanes wait it natively);
+ * and for NNHAUL_DEVICES over an inventory of several kinds (it selects
+ * the devices of one kind). Two devices of different kinds get no
+ * channel between them: their copies go through the host, until
+ * several real kinds share a runtime. A lane waits the events of its
+ * own kind. Whether a device of one kind takes a tile from a device of
+ * another through the host is the receiving kind's to answer — a kind
+ * that cannot refuses the wait loudly, never runs it out of order.
+ * The CUDA kind cannot: besides such a transfer, it refuses any copy
+ * of its own that would have to wait another kind's op, a host block
+ * another kind's channel is still reading included. */
+void init(const Workers &workers);
 
 /*! Process-wide switch consulted by the NEXT init(): true makes init()
  * start the simulate-only runtime instead of probing CUDA. It is the
@@ -613,6 +735,18 @@ void init_simulated(int ncuda,
     std::vector<std::uint8_t> const &peer = {},
     std::size_t cpu_cap_bytes = 0,
     std::size_t cuda_cap_bytes_each = 0);
+
+/*! The same inventory for a simulate-only runtime: `Workers` names
+ * the device nodes, their kinds, caps and names, and a kind it names
+ * need not be registered — a simulated inventory needs names, not
+ * backends. The description obeys init(const Workers&)'s rules for a
+ * malformed one, refused the same way before any runtime exists.
+ * Caps are the specs' (`host_cap_bytes` for the host). An
+ * empty `peer` means fully connected WITHIN each kind and no channel
+ * ACROSS kinds; a given one is the k*k matrix of all device nodes,
+ * with its bits between devices of different kinds forced to 0. */
+void init_simulated(const Workers &workers,
+    std::vector<std::uint8_t> const &peer = {});
 
 /*! True while a simulate-only runtime is initialized. */
 bool is_simulated();

@@ -15,12 +15,11 @@
 
 #include <nntile/remote_execution_driver.hh>
 
-#include <nntile/backend_workers.hh>
+#include <nnhaul/nnhaul.hh> // node_name()
 #include <nntile/context.hh>
 #include <nntile/phase_session.hh>
 
 #include <arpa/inet.h>
-#include <cuda_runtime.h>
 #include <fcntl.h>
 #include <netdb.h>
 #include <poll.h>
@@ -329,13 +328,11 @@ std::int64_t parse_int_field(nlohmann::json const &header,
 
 std::string device_name_or_default()
 {
-    cudaDeviceProp prop{};
-    if(::cudaGetDeviceProperties(&prop, 0) == cudaSuccess &&
-        prop.name[0] != '\0')
-    {
-        return prop.name;
-    }
-    return "nntile-remote-engine";
+    // The engine read the node's name from the driver when it started
+    // (the device kind's probe); a daemon always has a runtime here,
+    // because start() initialises the engine above. A driver that gave
+    // no name leaves the kind's own, "cuda", as the default.
+    return ::nnhaul::node_name(0);
 }
 
 //! Process-wide guard: at most one live ExecutionDaemon, because the
@@ -1364,7 +1361,7 @@ void ExecutionDaemon::start()
 
         // CUDA is initialised last, after the listener is up and probed,
         // so a second daemon exits 3 without touching a context.
-        if(!g_backend_ready)
+        if(!context_initialized())
         {
             try
             {

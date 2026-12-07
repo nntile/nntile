@@ -19,7 +19,9 @@ usage, environment knobs, tests, and the documentation index.
 # NNHaul
 
 Task-based dynamic execution engine — a C++17 **chunk-graph
-multi-device executor** over k CUDA device nodes plus one host node.
+multi-device executor** over k device nodes plus one host node. CUDA is
+the device kind this tree has; others register or load (see *Worker
+kinds* below).
 
 > NNTile 2.0 pins `ncuda=1` (one CUDA device per process). The multi-device
 > executor described below is a standalone NNHaul capability and is not used
@@ -28,7 +30,7 @@ multi-device executor** over k CUDA device nodes plus one host node.
 ## General purpose
 
 NNHaul executes task graphs on **an inventory of memory nodes**: k
-CUDA devices plus the host. Tasks are submitted in topological order
+device nodes plus the host. Tasks are submitted in topological order
 with an explicit node assignment, and nothing launches at submit —
 submission is fast bookkeeping onto a pending chain. When the producer
 closes a batch (`signal_graph_end()`), the **LRU lowering planner**
@@ -60,14 +62,18 @@ lane model are summarised above; the trace format is documented in
 `nnhaul::cuda_stream()`, `nnhaul::cublas_handle()`,
 `nnhaul::workspace_ptr()` and
 `nnhaul::device_index()` are valid inside a codelet body and name the
-RUNNING node. CPU kernels are first-class TILE_OPs on the host node: a
+RUNNING node. The first two are declared in `nnhaul/cuda.hh`, the one public
+NNHaul header that includes CUDA headers; `nnhaul/nnhaul.hh` needs no CUDA
+toolkit. CPU kernels are first-class TILE_OPs on the host node: a
 two-body codelet's TILE_OP node selects the body (the host node
-dispatches the CPU body, a device node that device's CUDA body). The
-`Kind` enum is a diagnostic label only. Worker ids ARE node ids —
-devices 0..k-1, host k (`nnhaul::host_worker()`); `insert()` with
-`worker_unspecified` resolves to the device-class default for a CUDA body
-(node 0 unless `set_default_cuda_worker` changed it) and to the host node
-for a CPU-only body.
+dispatches the CPU body, a device node the body bound for the node's
+kind). The `Kind` enum is a diagnostic label only. Worker ids ARE node
+ids — devices 0..k-1, host k (`nnhaul::host_worker()`); `insert()` with
+`worker_unspecified` resolves to the default node of the first kind the
+codelet supports that has a node here — cuda, then cpu, then the further
+kinds. For a CUDA body that is node 0 unless `set_default_cuda_worker`
+changed it; a CPU-only body goes to the host node; a further kind's
+default node is moved by `set_default_worker(kind, node)`.
 There is no MPI, no distributed layer, no disk spill.
 
 ## Use cases
@@ -85,6 +91,21 @@ There is no MPI, no distributed layer, no disk spill.
   `NNHAUL_DEVICES` selects k devices; peer-probed channels carry
   device-to-device COPYs directly, and pairs without a hardware path
   stage through the host.
+- **Worker kinds.** A device kind provides device nodes through the
+  provider interface of `nnhaul/worker.hh`. The CUDA kind is built in
+  when the build has it; `nnhaul::init(const Workers&)` describes the
+  device nodes by kind, and `NNHAUL_WORKERS` loads further kinds from
+  libraries. One spec per kind, and one real kind per runtime for now
+  (a kind flagged `test_only` may join it); devices of different kinds
+  exchange tiles through the host. A lane waits the events of its own
+  kind: the CUDA kind waits CUDA events only, so in a runtime of two
+  kinds every wait it would owe the other kind is a loud refusal,
+  never a wrong order. A transfer between two kinds is the planner's
+  host staging hop, which takes a free host chunk and neither evicts
+  nor grows the host pool: on a fresh runtime, whose host pool starts
+  empty, the first such transfer needs `NNHAUL_PREALLOC_CPU_MEM` or an
+  earlier `acquire()`, and otherwise ends in the plan-time census
+  `pool-exhaustion`.
 - **Pipelined batch execution.** `signal_graph_end()` closes and
   issues a batch without waiting, so the next batch's host-side graph
   build overlaps this batch's device work (depth 2).
@@ -104,6 +125,7 @@ There is no MPI, no distributed layer, no disk spill.
 ## A minimal example
 
 ```cpp
+#include <nnhaul/cuda.hh>
 #include <nnhaul/nnhaul.hh>
 
 // A codelet carries its kernel bodies; the CUDA body runs on a
@@ -156,7 +178,8 @@ codelet with only a CPU body runs on the host node's lane
 (`worker_unspecified` resolves it there); `NNHAUL_SIGNAL_GRAPH_END`
 gates the pipelined close call for embedders. The full API is
 documented in Doxygen comments in
-[include/nnhaul/nnhaul.hh](include/nnhaul/nnhaul.hh).
+[include/nnhaul/nnhaul.hh](include/nnhaul/nnhaul.hh); the CUDA accessors
+of a running codelet in [include/nnhaul/cuda.hh](include/nnhaul/cuda.hh).
 
 ## Build and installation
 
@@ -176,6 +199,21 @@ target another one. A container works
 too (any image with the toolkit, CMake and Ninja); NNTile supplies
 its own images for the parent build.
 
+### Without a CUDA toolkit
+
+```bash
+cmake -S . -B build -GNinja -DNNHAUL_ENABLE_CUDA=OFF
+cmake --build build
+ctest --test-dir build -L "tier0|tier1" --output-on-failure
+```
+
+No device kind is linked in that build. It plans, checks and simulates
+(`init_simulated()`, `NNHAUL_SIMULATE`); an executing `init()` is
+refused until a kind is registered (`register_worker()`) or loaded
+(`NNHAUL_WORKERS`). The suites that need a device are not selected: run
+the ones that need none by their labels, as the parent tree's `core`
+preset does.
+
 ### Standalone build and install
 
 Prerequisites on `PATH`: `cmake` (≥ 3.18), `ninja`, a C++17 `g++`,
@@ -185,7 +223,7 @@ test time only.
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -GNinja
 cmake --build build
-ctest --test-dir build --output-on-failure   # 29 C++ + 2 Python tests
+ctest --test-dir build --output-on-failure   # the C++ and Python suites
 cmake --install build --prefix /opt/nnhaul   # or --prefix /usr/local
 ```
 
@@ -314,7 +352,9 @@ init or at first use (never a silent substitution).
 
 - `NNHAUL_DEVICES` — the CUDA ordinals behind device NodeIds 0..k-1
   (default: ordinals 0..k-1 ascending). A list naming a different
-  count than `init()`'s k is a loud init error.
+  count than `init()`'s k is a loud init error, and so is an inventory
+  of several kinds: the list names the devices of one kind, and such
+  an inventory has no single list to apply it to.
 - `NNHAUL_LIMIT_CUDA_MEM` — per-device arena SOFT LIMIT in MiB (the
   pool rule: pools start empty and grow on demand — TILE-SIZED acts,
   one chunk at a time as the fallback — until this soft limit or a
@@ -334,6 +374,13 @@ init or at first use (never a silent substitution).
   head start above the limit is a loud init error, never clamped).
   NO preallocation by default (the rule); the growth episode still runs
   at the first demand, past the head start, to the wall.
+- `NNHAUL_WORKERS` — `:`-separated libraries, each exporting
+  `nnhaul_worker_api_version()` and `nnhaul_create_worker()` (the
+  provider interface of `nnhaul/worker.hh`), loaded once per process
+  by `init(const Workers&)` in execute mode. A library that fails the
+  API-version or the engine-identity check (the planner loader's
+  checks) is a loud init error. A simulated inventory needs names,
+  not libraries.
 - `NNHAUL_SIMULATE` — `1` starts the whole runtime in simulate-only
   mode. `NNHAUL_SIM_PEERS` (`all` / `none` / `a>b,c>d`) selects the virtual
   peer matrix for that path (see `docs/simulation.md`).
@@ -388,8 +435,8 @@ in [docs/examples/](docs/examples/).
 
 ## Tests
 
-`ctest` in this repository runs the runtime suite (29 C++ and 2 Python
-tests): the unit suites over the plan-engine types — host
+`ctest` in this repository runs the runtime suite — C++ tests and two
+Python tests: the unit suites over the plan-engine types — host
 pool, binding table (including a 10k-transition churn against a
 reference fold), plan checker (the full fault table), dependency, the
 timing pass (hand-derived lane arithmetic), the tracer, the executor

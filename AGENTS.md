@@ -13,13 +13,15 @@
 
 # NNTile Development Guide
 
-NNTile 2.0 is a CUDA-only framework with one runtime: **NNHaul**.
+NNTile 2.0 has one runtime, **NNHaul**, and one compute kind, CUDA.
 Every tile is chunk-backed; there is no CPU backend, and no
-torch-native/ATen-on-nntile path.
+torch-native/ATen-on-nntile path. The tree also builds without a CUDA
+toolkit, as the core (see *Build*): no device kind is linked there, and
+it plans, checks and simulates.
 
 ## Environment
 
-- CUDA toolkit with `nvcc` and cuBLAS.
+- CUDA toolkit with `nvcc` and cuBLAS (none for the core build).
 - PyTorch matching `torch_nntile` (2.9.x), CMake >= 3.24, Ninja, g++.
 
 ## Build
@@ -38,7 +40,14 @@ cmake -S . -B build -GNinja \
 cmake --build build -j
 ```
 
-There is no CUDA switch: the build always enables CUDA.
+Core build, with no CUDA toolkit: `NNTILE_ENABLE_CUDA` (ON by default) is
+the CUDA switch, and the `core` preset turns it off.
+
+```bash
+cmake --preset core
+cmake --build --preset core -j
+ctest --preset core   # the tier0 and tier1 suites, the ones that need no device
+```
 
 ## Tests
 

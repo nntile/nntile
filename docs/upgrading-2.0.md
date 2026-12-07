@@ -52,12 +52,81 @@ The Python signature no longer accepts `ncpu`/`ooc_*` keywords at all, so
 keyword callers get a `TypeError`. C++ keyword-less callers must be audited
 manually.
 
+## `cuda_stream()` and `cublas_handle()` moved to `nnhaul/cuda.hh`
+
+`nnhaul/nnhaul.hh` includes no CUDA header: the engine's public header now
+builds without the CUDA toolkit. The two accessors a codelet calls inside
+its CUDA body keep their names and are declared in `nnhaul/cuda.hh`:
+
+```cpp
+// before: one header for the engine and its CUDA accessors
+#include <nnhaul/nnhaul.hh>
+
+// now: the engine API, and the vendor accessors where CUDA is compiled in
+#include <nnhaul/nnhaul.hh>
+#ifdef NNTILE_USE_CUDA
+#include <nntile/cuda.hh> // nnhaul/cuda.hh and the kernel-side CUDA helpers
+#endif
+```
+
+`nnhaul::workspace_ptr()`, `nnhaul::workspace_bytes()` and
+`nnhaul::device_index()` stay in `nnhaul/nnhaul.hh`; they return no vendor
+type. A caller of `nnhaul::cuda_stream()` or `nnhaul::cublas_handle()` that
+does not include `nnhaul/cuda.hh` fails to compile ("`cuda_stream` is not a
+member of `nnhaul`"). `tools/check_vendor_includes.py` keeps the vendor
+headers inside an explicit allowlist.
+
+## Worker kinds: a codelet supports kinds and binds a body for each
+
+A device kind implements the provider interface of `nnhaul/worker.hh`
+and registers itself with `nnhaul::register_worker()`, or is loaded from a
+library by `NNHAUL_WORKERS`. The CUDA kind is registered by a build that has
+it. A runtime's device nodes are described by kind:
+
+```cpp
+// before: the CUDA count alone
+nnhaul::init(0, ncuda, cpu_cap_bytes, cuda_cap_bytes_each);
+
+// now: the same inventory, by kind (the form above is kept)
+nnhaul::Workers workers;
+workers.devices.push_back(
+    nnhaul::WorkerSpec{nnhaul::kind_cuda, ncuda, cuda_cap_bytes_each, ""});
+workers.host_cap_bytes = cpu_cap_bytes;
+nnhaul::init(workers);
+```
+
+`nntile::Context` takes the same description (`Context(workers, verbose)`;
+`Context(ncuda, ...)` is kept). One spec per kind, and at most one real kind
+per runtime for now.
+
+A codelet's constructor binds the CPU and the CUDA bodies as before. A
+further kind's body is bound by `Codelet::set_body(kind, body)`, and a kind
+a build has no bodies for is declared by `Codelet::declare_kind(kind)`:
+a simulated runtime checks plans against the kinds a codelet supports, an
+executing one against the kinds it has a body for. Bind and declare before
+the first `insert()` of a task of the codelet: a task symbol takes its
+runnable-node set when it is first seen. In an executing runtime a task
+symbol's registration on a node is final, with the body bound at it or with
+none, so from the codelet's first registration on a node of a kind until
+`nnhaul::shutdown()`, `set_body()` for that kind is refused with an error. A
+simulated runtime keeps no body and refuses nothing.
+
+- `nnhaul::Kind` gains `Other`, for any kind beyond the two built-in names.
+  A `switch` over it needs the new value or a `default`; the kind's name is
+  in `TaskView::kind_name` and from `nnhaul::current_kind_name()`.
+- `NodePoolStats` gains `kind`; `nnhaul::kind_of(node)`,
+  `nnhaul::is_compute_node(node)` and `nnhaul::set_default_worker(kind,
+  node)` are new. Both structs and the enum changed layout: rebuild every
+  reader of `nnhaul/test_hooks.hh` and of `Kind`.
+
 ## Other removals
 
 - `NNTILE_DISABLED_KERNELS`, kernel-family scopes, and the seven deleted
   families (see `docs/unused-code.md`).
 - The logger service and `log_scalar` ops.
 - The 1.x distributed runtime and the CPU/macOS backends.
-- The `nntile` CUDA-free configure and `USE_CUDA` switch.
+- The 1.x CPU product configure and the `USE_CUDA` switch. (The tree does
+  build without a CUDA toolkit again, as the core only: the `core` presets
+  and `NNTILE_ENABLE_CUDA=OFF` build no device kind and no CPU product.)
 
 The full retained/deleted inventory is in `docs/unused-code.md`.

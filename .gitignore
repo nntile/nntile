@@ -18,6 +18,8 @@ build-tests/
 build-torch/
 build-nnhaul/
 build-sandbox-sim/
+build-core/
+build-layered/
 !docs/build
 .vscode
 __pycache__

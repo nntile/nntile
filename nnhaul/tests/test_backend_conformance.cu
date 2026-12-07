@@ -79,6 +79,7 @@
 #include "nnhaul/defs.h"
 #include "nnhaul/nnhaul.hh"
 #include "nnhaul/test_hooks.hh"
+#include "nnhaul/cuda.hh"
 
 #include <cuda_runtime.h>
 
@@ -90,6 +91,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <fstream>
@@ -424,7 +426,8 @@ struct ConfFx
                 it->second(addrs);
             }),
         bridge(host),
-        hpool(0, chunks_), // unlimited, preallocated
+        // unlimited, preallocated
+        hpool(0, chunks_, cuda_pinned_memory()),
         d2h(0, HostChannelDirection::DeviceToHost, pool),
         h2d(0, HostChannelDirection::HostToDevice, pool),
         chunks(chunks_),

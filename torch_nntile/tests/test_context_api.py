@@ -37,7 +37,7 @@ def test_init_context_rejects_more_than_one_cuda_worker_in_child():
         try:
             torch_nntile.init_context(ncuda=2)
         except RuntimeError as exc:
-            assert "one CUDA worker" in str(exc), str(exc)
+            assert "one compute worker" in str(exc), str(exc)
         else:
             raise SystemExit("init_context(ncuda=2) did not raise")
         """

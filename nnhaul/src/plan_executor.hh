@@ -113,7 +113,7 @@
 
 #pragma once
 
-#include "backend.hh"       // ExecLane, TransferChannel, EventPool
+#include <nnhaul/backend.hh>       // ExecLane, TransferChannel, EventPool
 #include "binding_table.hh" // the applied table
 #include "dependency.hh"    // Derivation, EventRegistry
 #include "host_worker.hh"   // HostWorkerLane + HostEventPool

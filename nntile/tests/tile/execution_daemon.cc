@@ -248,6 +248,26 @@ TEST_CASE_METHOD(nntile::test::ContextFixture,
     remove_dir(dir);
 }
 
+TEST_CASE("ExecutionDaemon start initialises the engine when none is up",
+    "[execution_daemon]")
+{
+    // No ContextFixture: the daemon reads context_initialized(), creates the
+    // engine itself, and a second Context is refused while the daemon owns
+    // it. stop() releases the engine.
+    REQUIRE_FALSE(context_initialized());
+    std::string const dir = make_temp_dir();
+    std::string const path = unix_path(dir, "sock");
+    {
+        ExecutionDaemon daemon(path);
+        REQUIRE_NOTHROW(daemon.start());
+        REQUIRE(context_initialized());
+        REQUIRE_THROWS_AS(Context(), std::runtime_error);
+        REQUIRE_NOTHROW(daemon.stop());
+        REQUIRE_FALSE(context_initialized());
+    }
+    remove_dir(dir);
+}
+
 TEST_CASE_METHOD(nntile::test::ContextFixture,
     "ExecutionDaemon enforces one absolute handshake deadline",
     "[execution_daemon]")

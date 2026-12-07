@@ -1439,11 +1439,6 @@ void run_graph_locked()
         bool const submit = !skip_submit_and_acquire();
         // Always call execute_range so Runtime::executed_op_end_ advances.
         // SKIP_SUBMIT only disables OpNode::execute (NNHaul task insert).
-        if (!g_exec->runtime->has_execution_schedule())
-        {
-            g_exec->runtime
-                ->install_default_execution_schedule_if_missing();
-        }
         try
         {
             g_exec->runtime->execute_range(

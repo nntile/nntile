@@ -2,8 +2,9 @@
  *                              Technology (Skoltech), Russia. All rights reserved.
  *
  * @file tests/test_simulate.cc
- * Simulate-only mode and the public PlanSimulator. Simulation cases make
- * no CUDA device call; the few collection cases skip without a device.
+ * Simulate-only mode and the public PlanSimulator: one kind or several,
+ * none of them linked. Simulation cases make no CUDA device call; the
+ * few collection cases skip without a device.
  *
  * @version 2.0.0
  * */
@@ -11,11 +12,17 @@
 // SPDX-License-Identifier: MIT
 
 #include "check.hh"
+#include "knobs.hh"
 
 #include "nnhaul/plan_simulator.hh"
 #include "nnhaul/profile.hh"
 #include "nnhaul/simulate.hh"
 #include "nnhaul/test_hooks.hh"
+// The CUDA runtime is needed by the two device-gated cases only; they
+// exist when the CUDA device kind is built.
+#ifdef NNHAUL_CUDA_BACKEND
+#include <cuda_runtime.h>
+#endif
 
 #include <cstdint>
 #include <cmath>
@@ -568,6 +575,245 @@ void test_env_init_simulation()
 }
 
 
+// node_name() over a simulated inventory: the host node is "host", and
+// a device node carries the name the kind's probe read — which a
+// simulated inventory has none of, so it carries its kind's name
+// instead when its spec declared none. A name really probed from a
+// device is the CUDA suites' business (test_engine_smoke).
+void test_node_names()
+{
+    // Without a runtime the accessor is loud.
+    bool threw = false;
+    try
+    {
+        (void) nnhaul::node_name(0);
+    }
+    catch (nnhaul::Error const &err)
+    {
+        threw = std::string(err.what()).find(
+                    "nnhaul::node_name before nnhaul::init") !=
+            std::string::npos;
+    }
+    CHECK(threw);
+    nnhaul::init_simulated(2);
+    CHECK(std::string(nnhaul::node_name(0)) == "cuda");
+    CHECK(std::string(nnhaul::node_name(1)) == "cuda");
+    CHECK(std::string(nnhaul::node_name(nnhaul::host_worker())) == "host");
+    // An id that names no node is loud too, on either side of the range.
+    for (nnhaul::WorkerId bad : {nnhaul::WorkerId(-1), nnhaul::WorkerId(3)})
+    {
+        threw = false;
+        try
+        {
+            (void) nnhaul::node_name(bad);
+        }
+        catch (nnhaul::Error const &err)
+        {
+            threw = std::string(err.what()).find("no such node") !=
+                std::string::npos;
+        }
+        CHECK(threw);
+    }
+    nnhaul::shutdown();
+}
+
+
+// Does the simulated inventory's lane list name a channel between two
+// device nodes? (The host channels are always there.)
+bool has_device_channel(std::vector<nnhaul::SimLane> const &lanes,
+    int a, int b)
+{
+    std::string const name = "chan(" + std::to_string(a) + "," +
+        std::to_string(b) + ")";
+    for (nnhaul::SimLane const &lane : lanes)
+    {
+        if (lane.name == name)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A simulated inventory of two kinds, neither of them linked (a
+// simulated inventory needs names, not backends): the kinds are kept,
+// a device is named as its spec declared, the kinds' devices are
+// joined within their kind and never across, and a batch with a task
+// on each kind plans and is timed.
+void test_two_kinds_simulated()
+{
+    // A transfer between the kinds is a host staging hop, and the
+    // planner's hop takes a free host chunk without growing the pool:
+    // the host pool must not start empty. (Found on the base revision;
+    // recorded with PR 3's evidence as "staging hop".)
+    char const *const knob = "NNHAUL_PREALLOC_CPU_MEM";
+    char const *old = std::getenv(knob);
+    std::string const saved = old == nullptr ? "" : old;
+    bool const had = old != nullptr;
+    setenv(knob, "8", 1);
+    nnhaul::Workers workers;
+    workers.devices.push_back(nnhaul::WorkerSpec{"cuda", 1, 0, "some gpu"});
+    workers.devices.push_back(nnhaul::WorkerSpec{"not-linked", 2, 0, ""});
+    nnhaul::init_simulated(workers);
+    CHECK(nnhaul::is_simulated());
+    CHECK(std::string(nnhaul::kind_of(0)) == "cuda");
+    CHECK(std::string(nnhaul::kind_of(1)) == "not-linked");
+    CHECK(std::string(nnhaul::kind_of(2)) == "not-linked");
+    CHECK(std::string(nnhaul::kind_of(3)) == "cpu");
+    CHECK(std::string(nnhaul::node_name(0)) == "some gpu");
+    CHECK(std::string(nnhaul::node_name(1)) == "not-linked");
+    CHECK(std::string(nnhaul::node_name(2)) == "not-linked");
+    CHECK(std::string(nnhaul::node_name(nnhaul::host_worker())) == "host");
+    CHECK(nnhaul::is_compute_node(0));
+    CHECK(nnhaul::is_compute_node(1));
+    CHECK(nnhaul::is_compute_node(2));
+    CHECK(!nnhaul::is_compute_node(nnhaul::host_worker()));
+    {
+        nnhaul::Handle a(1024);
+        nnhaul::Handle b(1024);
+        nnhaul::Handle c(1024);
+        // A CUDA codelet with no body anywhere (a CUDA-free build's
+        // NNTile codelet): declared, so its plans exist.
+        nnhaul::Codelet cw("two-cuda", nullptr, nullptr, nullptr);
+        cw.declare_kind(nnhaul::kind_cuda);
+        // A codelet of a kind no backend serves: declared, and bound.
+        nnhaul::Codelet nw("two-not-linked", nullptr, nullptr, nullptr);
+        nw.set_body("not-linked", &noop_body);
+        nnhaul::set_duration(cw, 0, 100);
+        nnhaul::set_duration(nw, 1, 70);
+        nnhaul::set_duration(nw, 2, 50);
+        // One byte per microsecond on every hop the batch takes.
+        nnhaul::set_channel_rate(0, 3, 1); // cuda -> host
+        nnhaul::set_channel_rate(3, 1, 1); // host -> not-linked
+        nnhaul::set_channel_rate(1, 2, 1); // not-linked -> not-linked
+        // The codelet of the walk-order case below (its own batch, but
+        // the duration model is read-only once the first plan closed).
+        nnhaul::Codelet declared("two-cpu-declared-cuda", &noop_body,
+            nullptr, nullptr);
+        declared.declare_kind(nnhaul::kind_cuda);
+        nnhaul::set_duration(declared, 0, 10);
+        nnhaul::set_duration(declared, nnhaul::host_worker(), 10);
+        nnhaul::insert(cw, {{&a, nnhaul::Access::Write}}, nullptr, 0, 0);
+        nnhaul::insert(nw,
+            {{&a, nnhaul::Access::Read}, {&b, nnhaul::Access::Write}},
+            nullptr, 0, 1);
+        nnhaul::insert(nw,
+            {{&b, nnhaul::Access::Read}, {&c, nnhaul::Access::Write}},
+            nullptr, 0, 2);
+        (void) nnhaul::signal_graph_end();
+        nnhaul::SimulationResult const res = nnhaul::simulation_result();
+        CHECK(res.has_plans);
+        // a: 100 on the CUDA node, host-staged to the other kind (no
+        // channel joins them): 1024 + 1024; b: 70 on node 1, straight
+        // to node 2 (one kind): 1024; c: 50 on node 2.
+        CHECK(res.run_makespan == 100 + 1024 + 1024 + 70 + 1024 + 50);
+        CHECK(std::isfinite(res.run_makespan_rmse));
+        CHECK(res.lanes_full.size() == 12); // 4 exec, 6 host, 2 peer
+        CHECK(has_device_channel(res.lanes_full, 1, 2));
+        CHECK(has_device_channel(res.lanes_full, 2, 1));
+        CHECK(!has_device_channel(res.lanes_full, 0, 1));
+        CHECK(!has_device_channel(res.lanes_full, 0, 2));
+        CHECK(!has_device_channel(res.lanes_full, 1, 0));
+        CHECK(!has_device_channel(res.lanes_full, 2, 0));
+        // Every task landed on a node of its codelet's kind.
+        std::size_t cuda_done = 0;
+        std::size_t other_done = 0;
+        for (auto const &view : nnhaul::tasks())
+        {
+            if (view.phase != nnhaul::TaskPhase::Done)
+            {
+                continue;
+            }
+            if (view.kind == nnhaul::Kind::Cuda)
+            {
+                CHECK(view.kind_name == "cuda");
+                CHECK(view.worker == 0);
+                cuda_done += 1;
+            }
+            else
+            {
+                CHECK(view.kind == nnhaul::Kind::Other);
+                CHECK(view.kind_name == "not-linked");
+                CHECK(view.worker == 1 || view.worker == 2);
+                other_done += 1;
+            }
+        }
+        CHECK(cuda_done == 1);
+        CHECK(other_done == 2);
+
+        // ---- the walk order, for the shape a build without CUDA
+        //      bodies gives every NNTile codelet: a CPU body beside a
+        //      declared cuda kind ---- an unhinted task resolves to the
+        //      CUDA node, as it does in a build with the body, never to
+        //      the host.
+        CHECK(!declared.has_cuda());
+        CHECK(declared.has_cpu());
+        CHECK(declared.supports_kind(nnhaul::kind_cuda));
+        nnhaul::Handle d(1024);
+        nnhaul::insert(declared, {{&d, nnhaul::Access::Write}}, nullptr, 0);
+        // ... and hinted for the host, it is runnable there too.
+        nnhaul::Handle e(1024);
+        nnhaul::insert(declared, {{&e, nnhaul::Access::Write}}, nullptr, 0,
+            nnhaul::host_worker());
+        (void) nnhaul::signal_graph_end();
+        std::size_t declared_cuda = 0;
+        std::size_t declared_host = 0;
+        for (auto const &view : nnhaul::tasks())
+        {
+            if (view.phase != nnhaul::TaskPhase::Done
+                || view.codelet != "two-cpu-declared-cuda")
+            {
+                continue;
+            }
+            if (view.worker == 0)
+            {
+                CHECK(view.kind == nnhaul::Kind::Cuda);
+                declared_cuda += 1;
+            }
+            else
+            {
+                CHECK(view.worker == nnhaul::host_worker());
+                CHECK(view.kind == nnhaul::Kind::Cpu);
+                declared_host += 1;
+            }
+        }
+        CHECK(declared_cuda == 1);
+        CHECK(declared_host == 1);
+        CHECK(nnhaul::simulation_result().has_plans);
+    }
+    nnhaul::shutdown();
+
+    // A given matrix: its bits between devices of different kinds are
+    // forced to 0, whatever it says.
+    std::vector<std::uint8_t> peer(9, 0);
+    peer[0 * 3 + 1] = 1; // cuda -> not-linked: asked for, not kept
+    peer[1 * 3 + 2] = 1; // within the kind: kept
+    nnhaul::init_simulated(workers, peer);
+    {
+        // The lane list is the inventory's; read it once a plan exists.
+        nnhaul::Handle h(1024);
+        nnhaul::Codelet w("two-matrix", &noop_body, nullptr, nullptr);
+        nnhaul::insert(w, {{&h, nnhaul::Access::Write}}, nullptr, 0);
+        (void) nnhaul::signal_graph_end();
+        std::vector<nnhaul::SimLane> const lanes =
+            nnhaul::simulation_result().lanes_full;
+        // 4 exec, 6 host, and the one peer channel the matrix gave.
+        CHECK(has_device_channel(lanes, 1, 2));
+        CHECK(!has_device_channel(lanes, 2, 1));
+        CHECK(!has_device_channel(lanes, 0, 1));
+        CHECK(lanes.size() == 11);
+    }
+    nnhaul::shutdown();
+    if (had)
+    {
+        setenv(knob, saved.c_str(), 1);
+    }
+    else
+    {
+        unsetenv(knob);
+    }
+}
+
 void test_profile_roundtrip_and_precedence()
 {
     auto &prof = nnhaul::Profile::global();
@@ -639,6 +885,10 @@ void test_profile_only_drives_simulation()
     std::remove(path);
 }
 
+#ifdef NNHAUL_CUDA_BACKEND
+// The two device-gated cases: each collects profile samples from a
+// real init() on a device, so each is compiled only with the CUDA
+// device kind and returns early where the host has no device.
 void test_profile_collects_execution()
 {
     int devices = 0;
@@ -720,6 +970,39 @@ void test_profile_collects_device_pump()
     }
     CHECK(found);
 }
+#else
+// A build without the CUDA kind has no kind of its own, and this test
+// registers none: execute-mode init() says so, leaves no runtime
+// behind, and does not fall back to simulation — the simulated
+// inventory is the caller's choice.
+void test_init_without_a_device_kind()
+{
+    unsetenv("NNHAUL_SIMULATE");
+    nnhaul::set_simulation_mode(false);
+    bool threw = false;
+    try
+    {
+        nnhaul::init(0, 1, 0, 0);
+    }
+    catch (nnhaul::Error const &err)
+    {
+        threw = true;
+        // The remedy names both switches: the NNTile tree's, and
+        // NNHaul's own for a standalone build of it.
+        CHECK(std::string(err.what()).find(
+                  "no device kind is registered; build with the CUDA "
+                  "device kind (NNTILE_ENABLE_CUDA=ON, or "
+                  "NNHAUL_ENABLE_CUDA=ON for NNHaul built on its own) or "
+                  "use a simulated inventory") != std::string::npos);
+    }
+    CHECK(threw);
+    CHECK(!nnhaul::is_simulated());
+    // What the build can do is the caller's to start.
+    nnhaul::init_simulated(1);
+    CHECK(nnhaul::is_simulated());
+    nnhaul::shutdown();
+}
+#endif
 
 void test_profile_default_path()
 {
@@ -1198,12 +1481,21 @@ int main()
     // Tests use a scratch profile, never the developer's $HOME/.nnhaul.
     std::remove(test_profile_path().c_str());
     reset_profile_path();
+    // The cases below choose their own runtime; the shell's knobs must
+    // not choose it for them.
+    forget_runtime_knobs();
     test_whole_run_host_tasks();
     test_env_init_simulation();
+    test_node_names();
+    test_two_kinds_simulated();
     test_profile_roundtrip_and_precedence();
     test_profile_only_drives_simulation();
+#ifdef NNHAUL_CUDA_BACKEND
     test_profile_collects_execution();
     test_profile_collects_device_pump();
+#else
+    test_init_without_a_device_kind();
+#endif
     test_profile_editing_and_strict_load();
     test_profile_default_path();
     test_env_profile_malformed_and_untouched_save();

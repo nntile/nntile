@@ -13,13 +13,15 @@
 
 # Building NNTile 2.0
 
-NNTile 2.0 is CUDA-only, NNHaul-only, and chunked-only. There is no CPU
-build and no macOS product.
+NNTile 2.0 is CUDA-only, NNHaul-only, and chunked-only: CUDA is the one
+compute kind. There is no CPU product and no macOS product. The tree also
+builds without a CUDA toolkit (see *Core build*): no device kind is
+linked there; that build plans, checks and simulates.
 
 ## Requirements
 
 - CMake >= 3.24, Ninja, a C++17 compiler
-- CUDA toolkit with `nvcc` and cuBLAS
+- CUDA toolkit with `nvcc` and cuBLAS (not for the core build)
 - LibTorch (PyTorch) when building `torch_nntile`
 - Python 3.12 for the wheel
 
@@ -34,7 +36,22 @@ cmake --build --preset nnhaul -j
 This produces `libnnhaul.so`, `libnntile.so`, `libtorch_nntile.so`, and a
 local `torch_nntile-2.0.0` wheel under `build-nnhaul/wheelhouse`.
 
-Configure always enables CUDA; a missing toolkit is a hard error.
+With `NNTILE_ENABLE_CUDA` ON (the default) and no toolkit found, the
+configure stops and names the switch.
+
+## Core build (no CUDA toolkit)
+
+```bash
+cmake --preset core
+cmake --build --preset core -j
+ctest --preset core
+```
+
+The `core` preset sets `NNTILE_ENABLE_CUDA=OFF` and builds no torch
+product: `libnnhaul` and `libnntile` with no CUDA library, and the test
+tree. Such a build plans, checks and simulates: no device kind is
+linked, until one is registered or loaded. `ctest --preset core` runs
+the tier0 and tier1 suites, the tests that need no device.
 
 ## Libnntile only
 

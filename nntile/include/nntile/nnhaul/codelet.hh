@@ -195,15 +195,23 @@ inline void insert_task(
     void const *cl_args,
     std::size_t cl_arg_size)
 {
-    // NNTile 2.0 creates exactly one CUDA worker (device 0). The host node
-    // exists for transfers; naming it (or any device other than 0) would
-    // schedule a CPU reference kernel, which the product does not support.
-    if (worker > 0)
+    // NNTile 2.0 creates exactly one compute worker (the Context refuses
+    // any other inventory). A worker hint must name a compute node. The
+    // host node is not one: it carries acquires and transfers, and a
+    // task placed on it would run a CPU reference kernel, which the
+    // product does not support. This is one of the single-worker limits
+    // the modular-workers plan keeps, each with one owner: "the host
+    // node is not a compute node", owned here; the CPU worker lifts it.
+    if (worker >= 0 && !::nnhaul::is_compute_node(worker))
     {
+        // Before an init no id names a node. That is NNHaul's own
+        // refusal to report, not a verdict on the hint.
+        (void) ::nnhaul::host_worker();
         throw std::runtime_error(
-            "NNTile schedules one CUDA worker; worker hint " +
+            "NNTile schedules one compute worker; worker hint " +
             std::to_string(worker) +
-            " would run a non-product (host/CPU or extra-device) body");
+            " names no compute node (the host node carries acquires and "
+            "transfers; it becomes a compute node with the CPU worker)");
     }
     std::vector<::nnhaul::BufferUse> uses;
     uses.reserve(bufs.size());
@@ -356,6 +364,10 @@ class Codelet
 public:
     ::nnhaul::Codelet raw;
 
+    /*! Binds the two constructor bodies. In a build without CUDA
+     *   kernels the CUDA body is null, and the "cuda" kind is declared
+     *   instead, so that the codelet is runnable in plans on CUDA
+     *   nodes exactly as in a CUDA build. */
     Codelet(
         std::string const &name,
         ::nnhaul::Codelet::Kernel cpu,
@@ -363,6 +375,14 @@ public:
         ::nnhaul::Codelet::FootprintFn footprint):
         raw(name, cpu, cuda, footprint)
     {
+#ifndef NNTILE_USE_CUDA
+        // A build without CUDA kernels receives every codelet's CUDA
+        // body as null: the codelet units' guard gives nothing else.
+        // The kind is declared all the same, so the codelet is runnable
+        // in plans on CUDA nodes exactly as in a CUDA build, and the
+        // plans and their simulation are the same in both builds.
+        raw.declare_kind(::nnhaul::kind_cuda);
+#endif
     }
 
     Codelet &set_modes_variable()

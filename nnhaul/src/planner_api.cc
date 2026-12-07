@@ -15,6 +15,7 @@
 
 #include "inventory.hh"
 #include "plan.hh"
+#include "plugin_load.hh"
 
 #include <algorithm>
 #include <cstdio>
@@ -26,8 +27,6 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
-
-extern "C" void const *nnhaul_engine_identity();
 
 namespace nnhaul::planner
 {
@@ -227,44 +226,9 @@ std::map<std::string, Planner *> &loaded_planners()
 
 Planner *load_once(char const *path)
 {
-    void *handle = ::dlopen(path, RTLD_NOW | RTLD_LOCAL);
-    if(handle == nullptr)
-    {
-        throw Error(std::string("NNHAUL_PLANNER: cannot load '")
-            + path + "': " + ::dlerror());
-    }
-    // A plugin built against the static archive carries its own engine;
-    // issuing its plan through this runtime would violate the one-engine
-    // contract. Compare the process token before anything else runs.
-    bool engine_ok = false;
-    if(void *sym = ::dlsym(handle, "nnhaul_engine_identity"))
-    {
-        auto identity_fn = reinterpret_cast<void const *(*)()>(sym);
-        engine_ok = identity_fn() == nnhaul_engine_identity();
-    }
-    // A static host has a null token on both sides; compare the actual
-    // chunk_class implementation instead. A plugin that pulled its own
-    // static engine has a different function address.
-    if(void *cc = ::dlsym(handle, "_ZN6nnhaul11chunk_classEv"))
-    {
-        if(reinterpret_cast<void *>(cc)
-            != reinterpret_cast<void *>(&::nnhaul::chunk_class))
-        {
-            engine_ok = false;
-            throw Error(std::string("NNHAUL_PLANNER: '") + path
-                + "' contains its own static nnhaul engine; link the "
-                  "same engine build as the host");
-        }
-    }
-    // A pre-identity static build still exports the engine's runtime
-    // singleton. If it is there without our token, the plugin carries
-    // its own engine; a header-only planner exports neither and is fine.
-    if(!engine_ok && ::dlsym(handle, "_ZN6nnhaul2rtE") != nullptr)
-    {
-        throw Error(std::string("NNHAUL_PLANNER: '") + path
-            + "' contains its own static nnhaul engine; link the "
-              "shared libnnhaul instead");
-    }
+    // The checks every plugin gets, the worker loader's too: the
+    // library opens, and it carries no engine of its own.
+    void *const handle = open_plugin("NNHAUL_PLANNER", path);
     auto version_fn = reinterpret_cast<nnhaul_planner_api_version_fn>(
         ::dlsym(handle, "nnhaul_planner_api_version"));
     auto create_fn = reinterpret_cast<nnhaul_planner_create_fn>(

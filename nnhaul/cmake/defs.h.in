@@ -19,6 +19,10 @@
 //! variable NNHAUL_CHUNK_SIZE_MB is unset).
 #define NNHAUL_DEFAULT_CHUNK_SIZE_MB @NNHAUL_DEFAULT_CHUNK_SIZE_MB@
 
+//! Whether this NNHaul was built with the CUDA device kind (1) or
+//! without it (0): the build's NNHAUL_ENABLE_CUDA.
+#define NNHAUL_BUILT_WITH_CUDA @NNHAUL_BUILT_WITH_CUDA@
+
 namespace nnhaul
 {
 

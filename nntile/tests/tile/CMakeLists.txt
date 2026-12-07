@@ -88,12 +88,13 @@ set(TESTS_TILE_ROOT_CATCH2
     "chunked_staged_probe"
     "chunked_swap_conv_randn_ab"
     "add_mixed_tile"
-    "execution_schedule"
     "tile_graph"
     "execution_driver"
     "execution_daemon"
     "remote_execution_driver"
     "phase_session"
+    "simulate_graph"
+    "context_workers"
 )
 
 
@@ -112,6 +113,15 @@ foreach(test IN LISTS TESTS_TILE_CATCH2)
 endforeach()
 
 foreach(test IN LISTS TESTS_TILE_ROOT_CATCH2)
+    # The wire framing only: tier0, the libraries and no runtime. The
+    # simulated graph and the context over a worker description: tier1,
+    # a runtime without hardware.
+    set(_tile_labels "")
+    if(test STREQUAL "remote_execution_driver")
+        set(_tile_labels "tier0")
+    elseif(test STREQUAL "simulate_graph" OR test STREQUAL "context_workers")
+        set(_tile_labels "tier1")
+    endif()
     add_test_set(TARGET_NAME tests_tile_${test}
         EXEC_NAME test_${test}
         SOURCES ${test}.cc
@@ -120,6 +130,10 @@ foreach(test IN LISTS TESTS_TILE_ROOT_CATCH2)
         COV_NAME coverage_tile_${test}
         COV_GLOBAL coverage_tile coverage
     )
+    if(_tile_labels)
+        set_tests_properties(tests_tile_${test} PROPERTIES
+            LABELS "${_tile_labels}")
+    endif()
     target_include_directories(tests_tile_${test} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/..)
