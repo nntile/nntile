@@ -83,6 +83,8 @@
 
 #include <cuda_runtime.h>
 
+#include "fault_canary.cuh"
+
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -205,19 +207,6 @@ __global__ void k_capture_ends(unsigned char const *p, std::size_t n,
 
 __global__ void k_noop()
 {
-}
-
-// The device-fault canary: spins ~a few hundred ms, then commits an
-// illegal access — the whole plan issues while the kernel still RUNS,
-// healthy; the close-join sync then delivers the fault
-// deterministically instead of racing the sticky error.
-__global__ void k_fault_delayed(int *p)
-{
-    long long const until = clock64() + 600000000LL;
-    while (clock64() < until)
-    {
-    }
-    *p = 1; // p == nullptr: the illegal-address fault
 }
 
 // ---- the fixture: the classic reduction's four lanes  ----
@@ -2165,8 +2154,9 @@ void conf_fault_propagation()
         std::cerr << "CHECK failed: the device-fault child died by "
                      "signal "
                   << WTERMSIG(status)
-                  << " (a hang: the close join parked past its lane's "
-                     "sync)\n";
+                  << " (its 60 s alarm fired: the scenario did not "
+                     "finish — a park that never released, or a device "
+                     "op that never completed)\n";
         g_checks_failed += 1;
         return;
     }

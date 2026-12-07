@@ -67,6 +67,8 @@
 
 #include <cuda_runtime.h>
 
+#include "fault_canary.cuh"
+
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -147,20 +149,6 @@ __global__ void k_check_eq(
             *ok = 0;
         }
     }
-}
-
-// The device-fault canary: spins ~a few hundred ms, then commits an
-// illegal access — every enqueue of the plan (and the close join's
-// round one) happens while the kernel still RUNS, healthy; the sync
-// then delivers the fault deterministically instead of racing the
-// sticky error against the issue loop's enqueue calls.
-__global__ void k_fault_delayed(int *p)
-{
-    long long const until = clock64() + 600000000LL;
-    while (clock64() < until)
-    {
-    }
-    *p = 1; // p == nullptr: the illegal-address fault
 }
 
 // ---- the classic inventory and its real lanes  ----
@@ -1157,8 +1145,9 @@ void scenario_device_fault_release()
         std::cerr << "CHECK failed: the device-fault child died by "
                      "signal "
                   << WTERMSIG(status)
-                  << " (a hang: the close join parked past its lane's "
-                     "sync)\n";
+                  << " (its 60 s alarm fired: the scenario did not "
+                     "finish — a park that never released, or a device "
+                     "op that never completed)\n";
         g_checks_failed += 1;
         return;
     }
