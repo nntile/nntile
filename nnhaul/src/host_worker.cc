@@ -1029,6 +1029,20 @@ bool DeferralBridge::idle() const
     return true;
 }
 
+bool DeferralBridge::steps_pending() const
+{
+    std::lock_guard<std::mutex> lock(mu_);
+    for (auto const &kv : lanes_)
+    {
+        std::lock_guard<std::mutex> lane_lock(kv.second->mu);
+        if (!kv.second->steps.empty() || kv.second->executing)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 void DeferralBridge::serve_(LaneId lane, LaneState *st)
 {
     // One lane's waiter: walks ITS queue in issue order. A gate parks

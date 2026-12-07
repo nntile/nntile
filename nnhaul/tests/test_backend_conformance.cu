@@ -83,6 +83,8 @@
 
 #include <cuda_runtime.h>
 
+#include "fault_canary.cuh"
+
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -90,6 +92,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <csignal>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -205,19 +208,6 @@ __global__ void k_capture_ends(unsigned char const *p, std::size_t n,
 
 __global__ void k_noop()
 {
-}
-
-// The device-fault canary: spins ~a few hundred ms, then commits an
-// illegal access — the whole plan issues while the kernel still RUNS,
-// healthy; the close-join sync then delivers the fault
-// deterministically instead of racing the sticky error.
-__global__ void k_fault_delayed(int *p)
-{
-    long long const until = clock64() + 600000000LL;
-    while (clock64() < until)
-    {
-    }
-    *p = 1; // p == nullptr: the illegal-address fault
 }
 
 // ---- the fixture: the classic reduction's four lanes  ----
@@ -379,8 +369,10 @@ struct ConfFx
     CudaEventPool pool;
     CudaExecLane gpu;
     HostWorkerLane host;
-    DeferralBridge bridge; // after the host lane (it parks on the
-                           // lane's flags), before the CUDA lanes
+    // Over the host lane (it parks on the lane's flags), and stopped
+    // FIRST at teardown: its waiters run steps that name the lanes, the
+    // pools and the executor below (~ConfFx).
+    std::unique_ptr<DeferralBridge> bridge;
     HostPool hpool;
     CudaHostChannel d2h; // chan(0,1): gpu -> host
     CudaHostChannel h2d; // chan(1,0): host -> gpu
@@ -425,7 +417,7 @@ struct ConfFx
                 }
                 it->second(addrs);
             }),
-        bridge(host),
+        bridge(std::make_unique<DeferralBridge>(host)),
         // unlimited, preallocated
         hpool(0, chunks_, cuda_pinned_memory()),
         d2h(0, HostChannelDirection::DeviceToHost, pool),
@@ -553,9 +545,15 @@ struct ConfFx
 
     ~ConfFx()
     {
+        // The engine's teardown order (engine_shutdown): the host lane's
+        // FIFO drains while everything a body names is alive, then the
+        // bridge's waiters stop — a lifted gate would else run a lane's
+        // queued steps against destroyed lanes (the plan_executor
+        // suite's fixture says it at length).
+        host.drain_for_teardown();
+        bridge.reset();
         // The lanes drain at every successful close; after an abort the
-        // fixture joins them itself before the members unwind (an
-        // outstanding host gate is released by the lane's own teardown).
+        // fixture joins them itself before the members unwind.
         try
         {
             gpu.barrier();
@@ -615,13 +613,13 @@ struct ConfFx
         }
         ex = std::make_unique<PlanExecutor>(inv, execs, &host, chans,
             pools, std::move(addr),
-            &bridge, &pool,
+            bridge.get(), &pool,
             [this](EventHandle e) {
                 cudaError_t const err =
                     cudaEventRecord(pool.raw(e), mint_stream);
                 if (err != cudaSuccess)
                 {
-                    bridge.release_recorded_waits(
+                    bridge->release_recorded_waits(
                         "the fixture's mint twin was refused: " +
                         std::string(cudaGetErrorString(err)));
                     throw std::runtime_error(
@@ -642,9 +640,9 @@ struct ConfFx
         // lands before the plain joins observe the streams.
         for (LaneId lane : {kLaneExecGpu, kLaneChanG2H, kLaneChanH2G})
         {
-            if (bridge.lane_trailing(lane))
+            if (bridge->lane_trailing(lane))
             {
-                bridge.drain_lane(lane);
+                bridge->drain_lane(lane);
             }
         }
         gpu.barrier();
@@ -1409,12 +1407,12 @@ void conf_host_boundary_h2d()
     fx.launch_host(kHostSleepFill55, {src1});
     EventHandle const h1 = fx.host.pool().acquire();
     fx.host.mint(h1);
-    fx.bridge.gate(kLaneChanH2G, make_op_ref(0, 0), h1, kLaneExecHost);
-    fx.bridge.submit(kLaneChanH2G, make_op_ref(0, 0), [&fx, src1, dst] {
+    fx.bridge->gate(kLaneChanH2G, make_op_ref(0, 0), h1, kLaneExecHost);
+    fx.bridge->submit(kLaneChanH2G, make_op_ref(0, 0), [&fx, src1, dst] {
         fx.h2d.copy(src1, dst, chunk_class_bytes());
     });
     std::vector<void *> cap_args{dst, snap};
-    fx.bridge.submit(kLaneChanH2G, make_op_ref(0, 1), [&fx, cap_args] {
+    fx.bridge->submit(kLaneChanH2G, make_op_ref(0, 1), [&fx, cap_args] {
         fx.gpu.launch(kGpuCapture, kGpu, cap_args.data());
     });
 
@@ -1423,14 +1421,14 @@ void conf_host_boundary_h2d()
     fx.launch_host(kHostSleepFill66, {src2});
     EventHandle const h2 = fx.host.pool().acquire();
     fx.host.mint(h2);
-    fx.bridge.gate(kLaneChanH2G, make_op_ref(0, 2), h2, kLaneExecHost);
-    fx.bridge.submit(kLaneChanH2G, make_op_ref(0, 2), [&fx, src2, dst] {
+    fx.bridge->gate(kLaneChanH2G, make_op_ref(0, 2), h2, kLaneExecHost);
+    fx.bridge->submit(kLaneChanH2G, make_op_ref(0, 2), [&fx, src2, dst] {
         fx.h2d.copy(src2, dst, chunk_class_bytes());
     });
 
     fx.join_all(); // device lanes first: the drain joins the deferred
                    // tail, then the host lane drains
-    CHECK(fx.bridge.idle()); // the close belt: nothing left parked
+    CHECK(fx.bridge->idle()); // the close belt: nothing left parked
 
     // The capture observed producer 1's bytes (the deferred copy
     // trailed host progress), and the destination now holds producer
@@ -1650,23 +1648,23 @@ void conf_mint_capture_phase_b(ConfFx &fx)
         fx.host.mint(f); // the host mint (the flag store)
         host_flags.push_back(f);
 
-        fx.bridge.gate(kLaneChanH2G, tag, f, kLaneExecHost);
-        fx.bridge.submit(kLaneChanH2G, tag, [&fx, host, dev] {
+        fx.bridge->gate(kLaneChanH2G, tag, f, kLaneExecHost);
+        fx.bridge->submit(kLaneChanH2G, tag, [&fx, host, dev] {
             fx.h2d.copy(host, dev, chunk_class_bytes()); // trails host progress
         });
         EventHandle const e = fx.pool.acquire();
         dev_handles.push_back(e);
-        fx.bridge.submit(kLaneChanH2G, tag, [&fx, e] {
+        fx.bridge->submit(kLaneChanH2G, tag, [&fx, e] {
             fx.h2d.mint(e); // the record — enqueued strictly before
         });                  // the wait call below, in the lane order
-        fx.bridge.submit(kLaneChanH2G, tag, [&fx, e, check, dev] {
+        fx.bridge->submit(kLaneChanH2G, tag, [&fx, e, check, dev] {
             fx.gpu.wait(e); // the capture, at its call time
             std::vector<void *> a{dev};
             fx.gpu.launch(check, kGpu, a.data());
         });
     }
     fx.join_all(); // the device barriers drain the deferred tail first
-    CHECK(fx.bridge.idle());
+    CHECK(fx.bridge->idle());
 
     for (std::size_t i = 0; i < kMintPairs; ++i)
     {
@@ -2156,9 +2154,16 @@ void conf_fault_propagation()
     {
         std::cerr << "CHECK failed: the device-fault child died by "
                      "signal "
-                  << WTERMSIG(status)
-                  << " (a hang: the close join parked past its lane's "
-                     "sync)\n";
+                  << WTERMSIG(status);
+        if (WTERMSIG(status) == SIGALRM)
+        {
+            // The alarm, and only the alarm, says the scenario did not
+            // finish; another signal is a crash of its own to read.
+            std::cerr << " (its 60 s alarm fired: the scenario did not "
+                         "finish — a park that never released, or a "
+                         "device op that never completed)";
+        }
+        std::cerr << "\n";
         g_checks_failed += 1;
         return;
     }

@@ -67,11 +67,14 @@
 
 #include <cuda_runtime.h>
 
+#include "fault_canary.cuh"
+
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <atomic>
 #include <cstddef>
+#include <csignal>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -147,20 +150,6 @@ __global__ void k_check_eq(
             *ok = 0;
         }
     }
-}
-
-// The device-fault canary: spins ~a few hundred ms, then commits an
-// illegal access — every enqueue of the plan (and the close join's
-// round one) happens while the kernel still RUNS, healthy; the sync
-// then delivers the fault deterministically instead of racing the
-// sticky error against the issue loop's enqueue calls.
-__global__ void k_fault_delayed(int *p)
-{
-    long long const until = clock64() + 600000000LL;
-    while (clock64() < until)
-    {
-    }
-    *p = 1; // p == nullptr: the illegal-address fault
 }
 
 // ---- the classic inventory and its real lanes  ----
@@ -278,8 +267,10 @@ struct Fx
     CudaEventPool pool;
     CudaExecLane gpu;
     HostWorkerLane host;
-    DeferralBridge bridge; // after the host lane (it parks on the
-                           // lane's flags), before the CUDA lanes
+    // Over the host lane (it parks on the lane's flags), and stopped
+    // FIRST at teardown: its waiters run steps that name the lanes, the
+    // pools and the executor below (~Fx).
+    std::unique_ptr<DeferralBridge> bridge;
     HostPool hpool;
     CudaHostChannel d2h; // chan(0,1): gpu -> host
     CudaHostChannel h2d; // chan(1,0): host -> gpu
@@ -348,7 +339,7 @@ struct Fx
                         "host resolver: unknown task (a loud lane fault)");
                 }
             }),
-        bridge(host),
+        bridge(std::make_unique<DeferralBridge>(host)),
         // unlimited, preallocated
         hpool(0, kChunksPerNode, cuda_pinned_memory()),
         d2h(0, HostChannelDirection::DeviceToHost, pool),
@@ -409,9 +400,20 @@ struct Fx
 
     ~Fx()
     {
+        // The engine's teardown order (engine_shutdown), for its reason.
+        // The host lane's FIFO drains first, while every body it still
+        // holds can run; then the bridge's waiters stop: a waiter parked
+        // on a host gate is lifted by that drain, or by host progress at
+        // any moment, and then runs what its lane still has queued —
+        // steps that name the lanes, the pools and the executor, which
+        // must all be alive. (Barriers and unwinding alone did not do:
+        // a waiter lifted during the unwinding ran its queue against
+        // destroyed lanes, a SIGSEGV in cudaEventRecord about one run in
+        // seven. The executor's destructor says so loudly now.)
+        host.drain_for_teardown();
+        bridge.reset();
         // The lanes drain at every successful close; after an abort the
-        // fixture joins them itself before the members unwind (an
-        // outstanding host gate is released by the lane's own teardown).
+        // fixture joins them itself before the members unwind.
         try
         {
             gpu.barrier();
@@ -483,13 +485,13 @@ struct Fx
         }
         ex = std::make_unique<PlanExecutor>(inv, execs, &host, chans,
             pools, std::move(addr),
-            &bridge, &pool,
+            bridge.get(), &pool,
             [this](EventHandle e) {
                 cudaError_t const err =
                     cudaEventRecord(pool.raw(e), mint_stream);
                 if (err != cudaSuccess)
                 {
-                    bridge.release_recorded_waits(
+                    bridge->release_recorded_waits(
                         "the fixture's mint twin was refused: " +
                         std::string(cudaGetErrorString(err)));
                     throw std::runtime_error(
@@ -1143,9 +1145,16 @@ void scenario_device_fault_release()
     {
         std::cerr << "CHECK failed: the device-fault child died by "
                      "signal "
-                  << WTERMSIG(status)
-                  << " (a hang: the close join parked past its lane's "
-                     "sync)\n";
+                  << WTERMSIG(status);
+        if (WTERMSIG(status) == SIGALRM)
+        {
+            // The alarm, and only the alarm, says the scenario did not
+            // finish; another signal is a crash of its own to read.
+            std::cerr << " (its 60 s alarm fired: the scenario did not "
+                         "finish — a park that never released, or a "
+                         "device op that never completed)";
+        }
+        std::cerr << "\n";
         g_checks_failed += 1;
         return;
     }

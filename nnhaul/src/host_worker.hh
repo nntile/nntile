@@ -40,6 +40,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -433,9 +434,14 @@ class HostWorkerLane final : public ExecLane
 class DeferralBridge final
 {
   public:
-    // The waiter threads start lazily (one per lane that ever parks);
-    // the host lane must outlive the bridge (the engine's member
-    // order: bridge after the host lane, before the CUDA lanes).
+    // The waiter threads start lazily (one per lane that ever parks).
+    // The host lane must outlive the bridge. And the bridge must stop —
+    // its destructor joins the waiters — before anything a queued step
+    // names goes (the executor, the lanes, the pools): host progress
+    // lifts a parked gate at any moment, and the lane then runs what it
+    // still holds. The engine's shutdown does it in that order (it
+    // drains the host lane's FIFO, resets the bridge, then releases the
+    // executor and the lanes); a member order alone does not.
     explicit DeferralBridge(HostWorkerLane &host);
     ~DeferralBridge(); // stop + kick + join every waiter
 
@@ -511,6 +517,20 @@ class DeferralBridge final
     // The engine's close belt: true iff EVERY lane's queue is empty
     // and every waiter idle.
     bool idle() const;
+
+    // True while some lane still holds a step — queued, or inside its
+    // waiter. Such a step can run until the bridge stops, and it names
+    // the executor and the lanes: the executor asks this, with life()
+    // below, at its own destruction.
+    bool steps_pending() const;
+
+    // Whether the bridge still exists, for what its steps name: a weak
+    // copy dies with it. Read it before steps_pending(): through a
+    // bridge that is gone, nothing may be asked.
+    std::weak_ptr<void> life() const
+    {
+        return alive_;
+    }
 
     // The engine's close-side breakdown meters (read at shutdown):
     // the waiters' busy MICROSECONDS inside non-gate steps, the
@@ -618,6 +638,10 @@ class DeferralBridge final
     std::atomic<std::uint64_t> gates_parked_{0};
     std::atomic<std::uint64_t> record_waits_{0};
     std::atomic<bool> stop_flag_{false}; // the destructor's kick flag
+
+    // life()'s object: declared last, so it is the first member to go
+    // once the destructor's body joined the waiters.
+    std::shared_ptr<void> alive_ = std::make_shared<char>(0);
 };
 
 
