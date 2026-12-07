@@ -98,15 +98,17 @@ OMP_NUM_THREADS = "1"
 [tool.cibuildwheel.linux]
 archs = ["x86_64"]
 manylinux-x86_64-image = "manylinux_2_28"
-# before-all already installed torch+cu128 (+ nvidia-*-cu12) into cp312.
-# Only reinstall if that stack is missing.
+# before-all already installed torch into cp312: the CUDA stack for the
+# CUDA wheel (torch+cu128 and the nvidia packages), CPU-only torch for
+# the simulation wheel. Only reinstall if that stack is missing.
 before-build = [
     "python -m pip install --upgrade pip",
     "python -m pip install --no-cache-dir 'setuptools>=61,<82' wheel ninja numpy",
     "bash {package}/tools/ensure_torch_cuda.sh",
 ]
-# Fresh test venv: one cu128 torch install (pulls nvidia-* transitively).
-# Wheel install_requires also declare nvidia-* for CUDA builds.
+# Fresh test venv: one torch install (cu128 pulls nvidia-* transitively;
+# the simulation wheel takes CPU-only torch and no torchvision). The
+# wheel's install_requires name the same.
 before-test = [
     "bash {package}/tools/ensure_torch_cuda.sh",
 ]

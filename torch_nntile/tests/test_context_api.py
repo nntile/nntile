@@ -16,9 +16,32 @@ import tempfile
 import textwrap
 
 import pytest
+import torch
 from conftest import subprocess_environ
 
 import torch_nntile
+from torch_nntile.nn import functional
+
+
+@pytest.mark.sim
+def test_session_context_follows_the_test_mode():
+    # conftest records the session's context before collection, and the
+    # first nntile op creates it: simulated when NNTILE_TEST_MODE=sim, in
+    # a build that could start a real one as well. The simulated session
+    # then plans the op in process. In a real session nothing is created
+    # here: the session's graph belongs to the tests that use it.
+    if os.environ.get("NNTILE_TEST_MODE") != "sim":
+        return
+    with torch.no_grad():
+        x = torch.tensor([-1.0, 2.0, -3.0], dtype=torch.float32).to("nntile")
+    assert torch_nntile.is_context_initialized()
+    assert torch_nntile.is_simulated()
+    out = functional.relu(x)
+    del out
+    torch_nntile.compile_graph()
+    torch_nntile.run()
+    torch_nntile.wait()
+    assert torch_nntile.simulation_result()["has_plans"]
 
 
 @pytest.mark.sim

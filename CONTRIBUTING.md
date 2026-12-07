@@ -58,7 +58,10 @@ python3 torch_nntile/tools/smoke_test_wheel.py
 
 `bash torch_nntile/tools/test_wheel.sh torch_nntile` is the wheel workflow's
 test: the smoke test, and for a build without CUDA also the sim tests
-(`pytest -m "sim and not slow"`), which need no GPU in either build.
+(`pytest -m "sim and not slow"`), which need no GPU in either build. To run
+that selection by hand on the CUDA wheel without a GPU, set
+`NNTILE_TEST_MODE=sim`, as the script does for the simulation wheel: it
+makes the test session's own context simulated.
 
 ### Wheel smoke (no GPU; before a release)
 

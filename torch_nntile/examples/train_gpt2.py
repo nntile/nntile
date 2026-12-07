@@ -30,12 +30,13 @@ No axis tiling yet - full tensors on nntile.
 ``train --simulate`` runs the same op sequence with NNHaul in simulate-only
 mode: every plan is built and timed from a cost profile, no kernel runs and
 no value is computed (the final loss line says so, and no checkpoint is
-written). The profile comes from ``NNHAUL_PROFILE_PATH``; set no other
-``NNHAUL_*`` variable, or the replay is a different workload from the one
-the profile measured. ``--simulation-report PATH`` then writes what the
-simulation did: the plan count, the op counts by kind and by lane, the acts
-the profile does not price (modeled at zero, silently), the run's makespan
-and its rmse.
+written). The profile comes from ``NNHAUL_PROFILE_PATH``; leave the other
+``NNHAUL_*`` variables unset, so that the replay runs under the
+environment the profile was measured in (the report echoes them). A key
+of the profile is shape-exact: another workload leaves its acts unpriced,
+modeled at zero. ``--simulation-report PATH`` writes what the simulation
+did: the plan count, the op counts by kind and by lane, the acts the
+profile does not price, the run's makespan and its rmse.
 
 Modes:
 
@@ -487,9 +488,11 @@ def save_hf_checkpoint(
 def inherited_nnhaul_env() -> dict[str, str]:
     """The ``NNHAUL_*`` variables the process was started with.
 
-    A simulation report echoes them. The profile path is the one a replay
-    must set; any other (a chunk class, a memory cap) makes the replay a
-    different workload from the one the profile measured.
+    A simulation report echoes them, so that a result is on record with
+    the environment it ran in. The profile path is the one a replay must
+    set; a replay leaves the others unset, as the harvested run did: a
+    memory cap too small for the workload ends a simulated run, and a
+    chunk class changes a key only where a tile stops fitting one chunk.
     """
     return {
         name: value

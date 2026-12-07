@@ -185,9 +185,11 @@ A profile comes from a real run. NNTile's GPU gate runs its GPT-2 smoke
 workload with `NNHAUL_PROFILE_PATH` and `NNHAUL_TRACE` set and publishes
 both files as an artifact. A replay is the same program, with the same
 command line and no knob but `NNHAUL_PROFILE_PATH` naming a copy of that
-profile. Keys are shape-exact and name nodes: another workload, or a
-chunk class or a memory cap other than the harvested run's, leaves keys
-unmatched, and an unmatched key is silent (mean 0, an infinite rmse).
+profile. Keys are shape-exact and name nodes: another workload leaves
+keys unmatched, and an unmatched key is silent (mean 0, an infinite
+rmse). A chunk class changes no key until a tile no longer fits one
+chunk, and a memory cap too small for the workload ends the simulated
+run instead of changing it.
 
 So a replay that must be complete says so itself. NNTile's is
 `torch_nntile/examples/train_gpt2.py train --simulate --simulation-report

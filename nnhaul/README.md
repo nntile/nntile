@@ -213,8 +213,8 @@ refused until a kind is registered (`register_worker()`) or loaded
 (`NNHAUL_WORKERS`). The suites that need a device are not selected: run
 the ones that need none by their labels, as the parent tree's `core`
 preset does. NNTile's simulation wheel is this build under the torch
-products: it simulates any `torch_nntile` workload and executes nothing
-(the parent tree's `docs/build/README.md`).
+products: it plans and times `torch_nntile` workloads from a cost profile
+and executes nothing (the parent tree's `docs/build/README.md`).
 
 ### Standalone build and install
 

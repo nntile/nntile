@@ -51,14 +51,14 @@ mean 0 and infinite rmse; there is no fallback override. Python exposes
 A simulated run reads the profile at `NNHAUL_PROFILE_PATH`. A profile
 entry is shape-exact, and a missing one is silent: the act is modeled at
 zero. A replay that must be complete therefore says so itself:
-`torch_nntile/examples/train_gpt2.py --simulate --simulation-report`
-writes what the simulation did and the acts without a profile entry,
-and `tests/test_simulate_golden.py` checks the GPU gate's GPT-2 smoke
-workload against the cost profile checked in under
+`torch_nntile/examples/train_gpt2.py train --simulate --simulation-report
+PATH` writes what the simulation did and the acts without a profile
+entry, and `tests/test_simulate_golden.py` checks the GPU gate's GPT-2
+smoke workload against the cost profile checked in under
 `torch_nntile/tests/fixtures/sim/` (harvested from that gate's run).
 
-Simulation works in every build: the CUDA wheel, with or without a GPU on
-the machine, and the simulation wheel `torch_nntile-2.0.0+sim`, built
+Simulation works in every build: the CUDA wheel, with or without a GPU
+visible to it, and the simulation wheel `torch_nntile-2.0.0+sim`, built
 without CUDA for a machine without one.
 
 There is no second backend. See
