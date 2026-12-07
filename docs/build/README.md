@@ -15,8 +15,8 @@
 
 NNTile 2.0 is CUDA-only, NNHaul-only, and chunked-only: CUDA is the one
 compute kind. There is no CPU product and no macOS product. The tree also
-builds without a CUDA toolkit (see *Core build*): that build plans, checks
-and simulates, and executes no device codelet.
+builds without a CUDA toolkit (see *Core build*): no device kind is
+linked there; that build plans, checks and simulates.
 
 ## Requirements
 
@@ -49,9 +49,9 @@ ctest --preset core
 
 The `core` preset sets `NNTILE_ENABLE_CUDA=OFF` and builds no torch
 product: `libnnhaul` and `libnntile` with no CUDA library, and the test
-tree. Such a build plans, checks and simulates; it executes no device
-codelet. `ctest --preset core` runs the tier0 and tier1 suites, the tests
-that need no device.
+tree. Such a build plans, checks and simulates: no device kind is
+linked, until one is registered or loaded. `ctest --preset core` runs
+the tier0 and tier1 suites, the tests that need no device.
 
 ## Libnntile only
 

@@ -364,8 +364,10 @@ class Codelet
 public:
     ::nnhaul::Codelet raw;
 
-    /*! Every NNTile codelet has a CUDA body whenever CUDA bodies are
-     *   built. */
+    /*! Binds the two constructor bodies. In a build without CUDA
+     *   kernels the CUDA body is null, and the "cuda" kind is declared
+     *   instead, so that the codelet is runnable in plans on CUDA
+     *   nodes exactly as in a CUDA build. */
     Codelet(
         std::string const &name,
         ::nnhaul::Codelet::Kernel cpu,

@@ -30,9 +30,9 @@ NNHAUL_CHUNK_SIZE_MB=2 sh tools/run_chunked_suite.sh build-nnhaul
 
 `NNTILE_ENABLE_CUDA` (ON by default) is the CUDA switch. OFF builds the
 core, the part of the tree that needs no CUDA toolkit (the `core` presets:
-`libnnhaul` with no device kind linked, `libnntile` and the test tree; it
-plans, checks and simulates, and executes no device codelet). `core.yml`
-builds and tests it on a hosted runner.
+`libnnhaul` with no device kind linked, `libnntile` and the test tree;
+it plans, checks and simulates). `core.yml` builds and tests it on a
+hosted runner.
 
 ## Python product
 

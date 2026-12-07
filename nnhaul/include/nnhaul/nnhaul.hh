@@ -296,18 +296,20 @@ class Codelet
      * spelled as kind_of() spells it ("cpu", "cuda", or a further
      * kind's name). Declaring twice changes nothing. Declare before
      * the first insert() of a task of this codelet: a task symbol takes
-     * its runnable-node set from the kinds supported when it is first
-     * seen, and every plan is checked against that set. */
+     * its runnable-node set when it is first seen, from the kinds it
+     * supports in a simulated runtime and from the bodies bound in an
+     * executing one, and every plan is checked against that set. */
     void declare_kind(const char *kind);
     /*! Binds the body that executes on the kind's nodes, and declares
      * the kind. For "cpu" and "cuda" this is the constructor's slot; a
      * null body unbinds, and the declaration stays. Bind before the
      * first insert() of a task of this codelet: a task symbol takes its
-     * runnable-node set from the bodies bound when it is first seen,
-     * and a lane keeps the body bound when the symbol is first
-     * registered on a node of the kind. From that registration until
-     * nnhaul::shutdown(), set_body() for that kind is a loud
-     * nnhaul::Error (other kinds stay free). */
+     * runnable-node set when it is first seen (see declare_kind). In an
+     * executing runtime a lane keeps the body bound when the symbol is
+     * first registered on a node of the kind, so from that registration
+     * until nnhaul::shutdown(), set_body() for that kind is a loud
+     * nnhaul::Error (other kinds stay free). A simulated runtime keeps
+     * no body: there set_body() is never refused. */
     void set_body(const char *kind, Kernel body);
     /*! True when the codelet is runnable in plans on the kind's nodes:
      * the kind is declared, or a body is bound for it. */

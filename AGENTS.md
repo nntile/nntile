@@ -16,8 +16,8 @@
 NNTile 2.0 has one runtime, **NNHaul**, and one compute kind, CUDA.
 Every tile is chunk-backed; there is no CPU backend, and no
 torch-native/ATen-on-nntile path. The tree also builds without a CUDA
-toolkit, as the core (see *Build*): it plans, checks and simulates, and
-executes no device codelet.
+toolkit, as the core (see *Build*): no device kind is linked there, and
+it plans, checks and simulates.
 
 ## Environment
 

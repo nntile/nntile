@@ -205,11 +205,12 @@ cmake --build build
 ctest --test-dir build -L "tier0|tier1" --output-on-failure
 ```
 
-No device kind is linked in that build: it plans, checks and simulates
-(`init_simulated()`, `NNHAUL_SIMULATE`), and an executing `init()` is
-refused. The suites that need a device are not selected: run the ones
-that need none by their labels, as the parent tree's `core` preset
-does.
+No device kind is linked in that build. It plans, checks and simulates
+(`init_simulated()`, `NNHAUL_SIMULATE`); an executing `init()` is
+refused until a kind is registered (`register_worker()`) or loaded
+(`NNHAUL_WORKERS`). The suites that need a device are not selected: run
+the ones that need none by their labels, as the parent tree's `core`
+preset does.
 
 ### Standalone build and install
 

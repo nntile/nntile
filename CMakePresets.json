@@ -18,7 +18,7 @@
     {
       "name": "core",
       "displayName": "NNTile 2.0 core (without CUDA)",
-      "description": "The vendor-free part of the tree: libnnhaul, libnntile and the test tree, built with no CUDA toolkit. It plans, checks and simulates, and executes no device codelet. ctest --preset core runs the tier0 and tier1 suites, the ones that need no device.",
+      "description": "The vendor-free part of the tree: libnnhaul, libnntile and the test tree, built with no CUDA toolkit. It plans, checks and simulates: no device kind is linked. ctest --preset core runs the tier0 and tier1 suites, the ones that need no device.",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build-core",
       "cacheVariables": {
