@@ -39,8 +39,11 @@ cmake --build --preset nnhaul -j
 sh tools/run_chunked_suite.sh build-nnhaul
 ```
 
-Configure always enables CUDA; a CUDA-free build is a hard error.
-There is no backend-selection option.
+`NNTILE_ENABLE_CUDA` (ON by default) builds the CUDA device kind and the
+CUDA kernels, and needs a toolkit. OFF builds without one: `libnnhaul` with
+no device kind linked and `libnntile`, which plan, check and simulate but
+execute no device codelet (the `core` presets). The torch products need the
+CUDA kind. There is no backend-selection option.
 
 In this product `libnntile.so` links a shared `libnnhaul.so` (installed beside
 it, found through `$ORIGIN`), so a consumer that links both sees one engine

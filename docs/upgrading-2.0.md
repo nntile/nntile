@@ -102,8 +102,12 @@ per runtime for now.
 A codelet's constructor binds the CPU and the CUDA bodies as before. A
 further kind's body is bound by `Codelet::set_body(kind, body)`, and a kind
 a build has no bodies for is declared by `Codelet::declare_kind(kind)`:
-plans are checked against the kinds a codelet supports, execution against
-the kinds it has a body for.
+a simulated runtime checks plans against the kinds a codelet supports, an
+executing one against the kinds it has a body for. Bind and declare before
+the first `insert()` of a task of the codelet: a task symbol takes its
+runnable-node set when it is first seen, and from the symbol's first
+registration on a node of a kind until `nnhaul::shutdown()`, `set_body()`
+for that kind is refused with an error.
 
 - `nnhaul::Kind` gains `Other`, for any kind beyond the two built-in names.
   A `switch` over it needs the new value or a `default`; the kind's name is
@@ -119,6 +123,8 @@ the kinds it has a body for.
   families (see `docs/unused-code.md`).
 - The logger service and `log_scalar` ops.
 - The 1.x distributed runtime and the CPU/macOS backends.
-- The `nntile` CUDA-free configure and `USE_CUDA` switch.
+- The 1.x CPU product configure and the `USE_CUDA` switch. (The tree does
+  build without a CUDA toolkit again, as the core only: the `core` presets
+  and `NNTILE_ENABLE_CUDA=OFF` build no device kind and no CPU product.)
 
 The full retained/deleted inventory is in `docs/unused-code.md`.
