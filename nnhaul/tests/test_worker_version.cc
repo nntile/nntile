@@ -68,18 +68,31 @@ void nothing_registered()
 {
     nnhaul::set_simulation_mode(false);
     bool threw = false;
+    std::string what;
     try
     {
         nnhaul::init(nnhaul::Workers{
             {nnhaul::WorkerSpec{"bad", 1, 0, ""}}, 0});
     }
-    catch(nnhaul::Error const &)
+    catch(nnhaul::Error const &e)
     {
         threw = true;
+        what = e.what();
     }
     if(!threw)
     {
         std::fprintf(stderr, "init started a runtime over a refused kind\n");
+        g_failed += 1;
+    }
+    // The refusal is the registry's own: no kind named "bad" is there.
+    // (A build without the CUDA kind has no kind registered at all, and
+    // says so in its own words.)
+    if(what.find("no worker kind 'bad' is registered") == std::string::npos
+            && what.find("no device kind is registered")
+                == std::string::npos)
+    {
+        std::fprintf(stderr, "init's refusal is not the missing kind: %s\n",
+            what.c_str());
         g_failed += 1;
     }
     threw = false;

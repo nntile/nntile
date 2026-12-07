@@ -35,6 +35,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -226,8 +227,6 @@ Codelet::Codelet(std::string name, Kernel cpu, Kernel cuda,
 }
 
 std::uint32_t Codelet::id() const { return id_; }
-bool Codelet::has_cuda() const { return cuda_ != nullptr; }
-bool Codelet::has_cpu() const { return cpu_ != nullptr; }
 std::string const &Codelet::name() const { return name_; }
 
 // ---- the codelets' kinds ----
@@ -246,16 +245,37 @@ struct ExtraKinds
     std::vector<std::pair<std::string, Codelet::Kernel>> bodies;
 };
 
+// The process-wide state of the codelets' kinds. Intentionally never
+// destroyed, like Profile::global() and worker_registry(): a static
+// built during main is destroyed before the ones built at load time,
+// and a program that leaves its runtime alive until exit (the torch
+// layer's C++ tests) has nnhaul::shutdown() run from the latter, after
+// a normally destroyed table here would be gone. It lives as long as
+// the process.
 std::mutex &kinds_mutex()
 {
-    static std::mutex mu;
-    return mu;
+    static std::mutex *const mu = new std::mutex;
+    return *mu;
 }
 
 std::map<std::uint32_t, ExtraKinds> &kinds_table()
 {
-    static std::map<std::uint32_t, ExtraKinds> table;
-    return table;
+    static std::map<std::uint32_t, ExtraKinds> *const table =
+        new std::map<std::uint32_t, ExtraKinds>();
+    return *table;
+}
+
+// The (codelet, kind) pairs the running runtime has registered a task
+// of on a node of that kind, under kinds_mutex(). A runtime registers a
+// task symbol once per node and keeps the body bound at that
+// registration, so a body bound later for that kind would never reach a
+// lane: set_body() refuses it. The notes go when the runtime ends, and
+// come again only in an executing one (a simulated runtime runs no body).
+std::set<std::pair<std::uint32_t, std::string>> &registered_kinds()
+{
+    static std::set<std::pair<std::uint32_t, std::string>> *const pairs =
+        new std::set<std::pair<std::uint32_t, std::string>>();
+    return *pairs;
 }
 
 void check_kind_name(char const *kind)
@@ -275,6 +295,22 @@ bool is_declared(ExtraKinds const &extra, std::string const &kind)
 
 } // namespace
 
+// The two constructor slots are written by set_body() under
+// kinds_mutex(), and read under it here. (The host lane's body call
+// reads cpu_ at execution with no lock: a codelet registered on the
+// host cannot have that slot written again, see set_body().)
+bool Codelet::has_cuda() const
+{
+    std::lock_guard<std::mutex> lock(kinds_mutex());
+    return cuda_ != nullptr;
+}
+
+bool Codelet::has_cpu() const
+{
+    std::lock_guard<std::mutex> lock(kinds_mutex());
+    return cpu_ != nullptr;
+}
+
 void Codelet::declare_kind(const char *kind)
 {
     check_kind_name(kind);
@@ -290,6 +326,18 @@ void Codelet::set_body(const char *kind, Kernel body)
 {
     check_kind_name(kind);
     std::string const name(kind);
+    std::lock_guard<std::mutex> lock(kinds_mutex());
+    if (registered_kinds().count(std::make_pair(id_, name)) != 0)
+    {
+        // A lane keeps the body bound when the runtime registered the
+        // symbol on it: one registration per (symbol, node). A change
+        // made here would never run.
+        throw Error("nnhaul::Codelet::set_body(\"" + name
+                    + "\", ...): codelet \"" + name_ + "\" is registered "
+                    "on a node of that kind in the running runtime — "
+                    "bind before the first insert() of a task of this "
+                    "codelet on such a node, or after nnhaul::shutdown()");
+    }
     if (name == kind_cpu || name == kind_cuda)
     {
         (name == kind_cuda ? cuda_ : cpu_) = body;
@@ -297,7 +345,6 @@ void Codelet::set_body(const char *kind, Kernel body)
         {
             // Unbinding keeps the declaration the binding implied, as
             // it does for a further kind.
-            std::lock_guard<std::mutex> lock(kinds_mutex());
             ExtraKinds &extra = kinds_table()[id_];
             if (!is_declared(extra, name))
             {
@@ -306,7 +353,6 @@ void Codelet::set_body(const char *kind, Kernel body)
         }
         return;
     }
-    std::lock_guard<std::mutex> lock(kinds_mutex());
     ExtraKinds &extra = kinds_table()[id_];
     for (auto it = extra.bodies.begin(); it != extra.bodies.end(); ++it)
     {
@@ -338,6 +384,7 @@ bool Codelet::has_body(const char *kind) const
 {
     check_kind_name(kind);
     std::string const name(kind);
+    std::lock_guard<std::mutex> lock(kinds_mutex());
     if (name == kind_cpu)
     {
         return cpu_ != nullptr;
@@ -346,7 +393,6 @@ bool Codelet::has_body(const char *kind) const
     {
         return cuda_ != nullptr;
     }
-    std::lock_guard<std::mutex> lock(kinds_mutex());
     auto const &table = kinds_table();
     auto const it = table.find(id_);
     if (it == table.end())
@@ -378,6 +424,7 @@ bool Codelet::supports_kind(const char *kind) const
 Codelet::Kernel codelet_body(Codelet const &codelet,
     std::string const &kind)
 {
+    std::lock_guard<std::mutex> lock(kinds_mutex());
     if (kind == kind_cpu)
     {
         return codelet.cpu_;
@@ -386,7 +433,6 @@ Codelet::Kernel codelet_body(Codelet const &codelet,
     {
         return codelet.cuda_;
     }
-    std::lock_guard<std::mutex> lock(kinds_mutex());
     auto const &table = kinds_table();
     auto const it = table.find(codelet.id());
     if (it == table.end())
@@ -401,6 +447,19 @@ Codelet::Kernel codelet_body(Codelet const &codelet,
         }
     }
     return nullptr;
+}
+
+void note_codelet_registered(Codelet const &codelet,
+    std::string const &kind)
+{
+    std::lock_guard<std::mutex> lock(kinds_mutex());
+    registered_kinds().emplace(codelet.id(), kind);
+}
+
+void forget_codelet_registrations()
+{
+    std::lock_guard<std::mutex> lock(kinds_mutex());
+    registered_kinds().clear();
 }
 
 std::vector<std::string> supported_kinds_of(Codelet const &codelet)
@@ -1266,8 +1325,14 @@ void init(const Workers &workers)
     // A malformed description, and — in execute mode — a kind that is
     // not registered or two real kinds, are loud here, while nothing
     // exists to unwind.
+    // The registration notes are the last runtime's, if it ended
+    // without shutdown(); none exists for this one yet.
+    forget_codelet_registrations();
+    // The mode is read once, here: engine_init() takes it as `simulated`
+    // and reads none itself.
+    bool const simulated = simulation_mode_requested();
     std::vector<WorkerBackend *> kinds;
-    if (simulation_mode_requested())
+    if (simulated)
     {
         validate_workers(workers, "nnhaul::init");
     }
@@ -1282,7 +1347,7 @@ void init(const Workers &workers)
     rt = std::make_unique<RuntimeState>();
     try
     {
-        engine_init(workers, kinds);
+        engine_init(workers, kinds, simulated);
     }
     catch (...)
     {
@@ -1307,7 +1372,7 @@ void init(int ncpu,
     {
         throw Error("nnhaul::init: ncpu of " + std::to_string(ncpu) +
                     " is neither 0 nor 1 — the host node exists exactly "
-                    "once ");
+                    "once");
     }
     Workers workers;
     workers.devices.push_back(WorkerSpec{
@@ -1325,6 +1390,9 @@ void shutdown()
     }
     engine_shutdown();
     rt.reset();
+    // The runtime's registration notes go with it: a body may be bound
+    // again for the next one.
+    forget_codelet_registrations();
     // The pinned request selects THIS runtime. Leave no sticky mode for
     // a later init in the same process; NNHAUL_SIMULATE still applies
     // to the next init if the environment sets it.

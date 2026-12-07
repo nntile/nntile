@@ -271,10 +271,11 @@ void register_worker(WorkerBackend &kind);
  *   extern "C" std::uint32_t nnhaul_worker_api_version();
  *   extern "C" nnhaul::WorkerBackend* nnhaul_create_worker();
  * report kWorkerApiVersion, and share this engine's build (the checks
- * are the planner loader's). One load and one create per path per
- * process; the handle stays open, and the kind lives as long as the
- * process, registered under its name. Every failure is a loud
- * nnhaul::Error naming NNHAUL_WORKERS, the path and the cause. */
+ * are the planner loader's). One load and one create per library per
+ * process, whatever paths name it; the handle stays open, and the
+ * kind lives as long as the process, registered under its name.
+ * Every failure is a loud nnhaul::Error naming NNHAUL_WORKERS, the
+ * path and the cause. */
 WorkerBackend &load_worker(const char *path);
 
 } // namespace nnhaul

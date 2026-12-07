@@ -14,8 +14,10 @@
  * default node of the first kind its codelet supports — cuda, then cpu,
  * then the further kinds — and set_default_worker moves a further
  * kind's default. The same library is loaded once per process, whatever
- * the knob lists, and a library the knob names that fails a check fails
- * the init before any runtime exists.
+ * the knob lists and however its path is spelled; a second library of
+ * a registered kind's name is refused, naming the knob and the file;
+ * and a library the knob names that fails a check fails the init
+ * before any runtime exists.
  *
  * Against a STATIC engine (NNHAUL_STATIC_HOST: NNHaul built on its own)
  * the module cannot be loaded at all: it uses the engine's own classes,
@@ -38,6 +40,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <mutex>
 #include <string>
 
@@ -200,6 +203,44 @@ int main()
     CHECK(std::string(kind.name()) == "null");
     CHECK(kind.test_only());
     CHECK(&nnhaul::load_worker(path.c_str()) == &kind);
+
+    // ---- one library, however its path is spelled ---- a symlink to
+    //      the file and a path with a "/./" in it are the one library:
+    //      the one kind, neither a second create nor a duplicate's
+    //      refusal. A second file of the same kind is that refusal, and
+    //      it names the knob and the file.
+    {
+        std::size_t const slash = path.find_last_of('/');
+        std::string const dir = path.substr(0, slash + 1);
+        std::string const link = dir + "link_to_null_worker.so";
+        std::filesystem::remove(link);
+        std::filesystem::create_symlink(path, link);
+        std::string const dotted = dir + "./" + path.substr(slash + 1);
+        CHECK(&nnhaul::load_worker(link.c_str()) == &kind);
+        CHECK(&nnhaul::load_worker(dotted.c_str()) == &kind);
+        std::filesystem::remove(link);
+
+        std::string const copy = dir + "copy_of_null_worker.so";
+        std::filesystem::remove(copy);
+        std::filesystem::copy_file(path, copy);
+        bool refused = false;
+        std::string why;
+        try
+        {
+            (void) nnhaul::load_worker(copy.c_str());
+        }
+        catch (nnhaul::Error const &err)
+        {
+            refused = true;
+            why = err.what();
+        }
+        CHECK(refused);
+        CHECK(why.find("NNHAUL_WORKERS: '" + copy + "': ")
+            != std::string::npos);
+        CHECK(why.find("a kind 'null' is already registered")
+            != std::string::npos);
+        std::filesystem::remove(copy);
+    }
 
     // ---- a real runtime over the loaded kind ----
     {

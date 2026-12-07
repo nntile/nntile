@@ -76,6 +76,15 @@ Codelet::Kernel codelet_body(Codelet const &codelet,
 // supports_kind() says so. Defined beside the kind table (src/api.cc).
 std::vector<std::string> supported_kinds_of(Codelet const &codelet);
 
+// The engine notes, at a task symbol's registration on a node, that the
+// codelet is now registered on that kind (execute mode only): a lane
+// keeps the body bound at that registration, so Codelet::set_body()
+// refuses that kind from then on. Defined beside the kind table.
+void note_codelet_registered(Codelet const &codelet,
+    std::string const &kind);
+// Forgets every note: a runtime has ended (or is starting).
+void forget_codelet_registrations();
+
 // What a plan's placement is checked against. A simulated runtime has
 // no bodies to run: it checks the DECLARED kinds, so a build without a
 // kind's bodies plans and times exactly as a build with them. An

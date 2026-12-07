@@ -565,9 +565,10 @@ void validate_chunk_env();
 // The nine init steps over the inventory `workers` describes, each
 // loud on failure; throws nnhaul::Error. `kinds` is resolve_workers()
 // over the same description: the kind of each spec, in order. A
-// simulate-only request goes to engine_init_simulated instead.
+// simulate-only request (`simulated`, the mode as init() read it once)
+// goes to engine_init_simulated instead, with `kinds` empty.
 void engine_init(const Workers &workers,
-    std::vector<WorkerBackend *> const &kinds);
+    std::vector<WorkerBackend *> const &kinds, bool simulated);
 
 // The simulate-only counterpart of engine_init: a virtual inventory, no
 // backends, no CUDA call. Defined in src/simulate.cc. The description

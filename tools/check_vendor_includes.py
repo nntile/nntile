@@ -15,8 +15,13 @@
 
 """Only the CUDA code of the tree reaches a vendor (CUDA) header.
 
-A vendor header is one whose include path starts with ``cuda``, ``cublas``,
-``cusparse``, ``cusolver`` or ``nvrtc``: the CUDA toolkit's headers. A file
+A vendor header is one whose include path starts with one of the CUDA
+toolkit's header families (``VENDOR_PREFIXES`` below: the runtime and driver
+headers ``cuda*``, the libraries ``cublas``, ``cusparse``, ``cusolver``,
+``curand``, ``cufft``, the JIT compiler ``nvrtc``, the profiler ``nvtx``,
+and the headers shipped beside them). The families are named by their
+prefix, so the list is the common ones, not every header of the toolkit:
+the build without a toolkit is what decides in the end. A file
 of this tree is *exposed* when it includes a vendor header with no
 ``NNTILE_USE_CUDA`` conditional around that include, or when it includes an
 exposed file the same way. Including an exposed file hands the includer the
@@ -49,7 +54,13 @@ import re
 import subprocess
 import sys
 
-VENDOR_PREFIXES = ("cuda", "cublas", "cusparse", "cusolver", "nvrtc")
+# The toolkit's header families, matched against the lower-cased include
+# path: the runtime and driver headers, the libraries, the compiler and
+# the profiler, and the headers shipped beside them (the device runtime's
+# crt/ and device_*, the cooperative groups, cub and thrust).
+VENDOR_PREFIXES = ("cuda", "cublas", "cusparse", "cusolver", "curand",
+                   "cufft", "cucomplex", "nvrtc", "nvtx", "nvtools",
+                   "cooperative_groups", "cub", "thrust", "crt/", "device_")
 SOURCE_SUFFIXES = (".cc", ".hh", ".h", ".cu", ".cuh", ".cpp", ".hpp", ".c", ".in")
 SKIP_PREFIXES = ("external/",)
 # The macros that are defined when the build has CUDA: nntile's switch

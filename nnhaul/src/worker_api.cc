@@ -62,7 +62,7 @@ std::string joined(std::vector<std::string> const &names)
     return out;
 }
 
-//! One dlopen and one create per path per process: the kinds
+//! One dlopen and one create per library per process: the kinds
 //! NNHAUL_WORKERS loaded. A kind lives as long as the process, as does
 //! the library that made it.
 std::mutex &load_mutex()
@@ -71,9 +71,13 @@ std::mutex &load_mutex()
     return mu;
 }
 
-std::map<std::string, WorkerBackend *> &loaded_workers()
+//! The libraries loaded so far, by their dlopen handle: dlopen hands
+//! out one handle per library, whatever path names the file (a
+//! relative path, an absolute one, a symlink to it), so two spellings
+//! of one file are one entry, and two files are two.
+std::map<void *, WorkerBackend *> &loaded_workers()
 {
-    static std::map<std::string, WorkerBackend *> loaded;
+    static std::map<void *, WorkerBackend *> loaded;
     return loaded;
 }
 
@@ -81,9 +85,8 @@ std::map<std::string, WorkerBackend *> &loaded_workers()
 //! planner loader's: the library shares this engine's build (the entry
 //! points are looked up only afterwards), and it reports the worker
 //! API version this library expects.
-WorkerBackend *load_worker_once(char const *path)
+WorkerBackend *load_worker_once(char const *path, void *handle)
 {
-    void *const handle = open_plugin("NNHAUL_WORKERS", path);
     auto version_fn = reinterpret_cast<std::uint32_t (*)()>(
         ::dlsym(handle, "nnhaul_worker_api_version"));
     auto create_fn = reinterpret_cast<WorkerBackend *(*)()>(
@@ -330,25 +333,36 @@ WorkerBackend &load_worker(const char *path)
     {
         throw Error("NNHAUL_WORKERS: an empty library path");
     }
-    std::string const key(path);
     std::lock_guard<std::mutex> const lock(load_mutex());
+    // dlopen hands back the handle of a library it loaded before, for
+    // any path that names the same file: that handle is the key. The
+    // library's checks run first, as for a first load.
+    void *const handle = open_plugin("NNHAUL_WORKERS", path);
     auto &loaded = loaded_workers();
-    auto const it = loaded.find(key);
+    auto const it = loaded.find(handle);
     if(it != loaded.end())
     {
         return *it->second;
     }
-    WorkerBackend *const kind = load_worker_once(path);
+    WorkerBackend *const kind = load_worker_once(path, handle);
     try
     {
         worker_registry().add(*kind);
     }
+    catch(Error const &err)
+    {
+        // The registry's refusal names the kind, not the library that
+        // brought it; the knob's errors name both.
+        delete kind; // never registered, never handed out
+        throw Error(std::string("NNHAUL_WORKERS: '") + path + "': " +
+            err.what());
+    }
     catch(...)
     {
-        delete kind; // never registered, never handed out
+        delete kind;
         throw;
     }
-    loaded.emplace(key, kind);
+    loaded.emplace(handle, kind);
     return *kind;
 }
 

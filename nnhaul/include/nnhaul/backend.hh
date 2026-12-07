@@ -107,7 +107,8 @@ class ExecLane
     //! The registration surface: one body per TaskId on this lane,
     //! resolved at INIT. A null body or a double registration is a loud
     //! census, never serviced. Only an execution lane of a device node
-    //! registers; the default refusal states which lane cannot.
+    //! registers; a lane that does not override this refuses every
+    //! registration, naming no lane.
     virtual void register_task(TaskId /*task*/, LaunchFn /*fn*/)
     {
         throw std::runtime_error(

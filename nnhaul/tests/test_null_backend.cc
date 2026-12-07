@@ -236,6 +236,95 @@ int main()
         CHECK(!nnhaul::handle_swept(multi));
         nnhaul::wait();
         CHECK(nnhaul::handle_swept(multi));
+
+        // ---- a body bound late for a kind the runtime registered the
+        //      codelet on is refused ---- Every lane keeps the body bound
+        //      at the registration. fill ran on the null node and
+        //      host_scale on the host: for those two kinds set_body() is
+        //      loud, for any other kind it is free.
+        {
+            bool refused = false;
+            std::string what;
+            try
+            {
+                fill.set_body("null", scale_by_one);
+            }
+            catch (nnhaul::Error const &err)
+            {
+                refused = true;
+                what = err.what();
+            }
+            CHECK(refused);
+            CHECK(what.find("codelet \"null-fill\" is registered on a node "
+                            "of that kind") != std::string::npos);
+            CHECK(what.find("nnhaul::shutdown()") != std::string::npos);
+            CHECK(fill.has_body("null")); // nothing changed
+            refused = false;
+            try
+            {
+                host_scale.set_body("cpu", nullptr);
+            }
+            catch (nnhaul::Error const &err)
+            {
+                refused = true;
+                what = err.what();
+            }
+            CHECK(refused);
+            CHECK(what.find("codelet \"null-host-scale\" is registered")
+                != std::string::npos);
+            CHECK(host_scale.has_body("cpu"));
+            // "cpu" for fill: the runtime registered it on the null
+            // node only.
+            fill.set_body("cpu", scale_by_one);
+            CHECK(fill.has_body("cpu"));
+            fill.set_body("cpu", nullptr);
+            CHECK(!fill.has_body("cpu"));
+            CHECK(fill.supports_kind("cpu")); // the declaration stays
+        }
+    }
+
+    // ---- the notes are the runtime's ---- Once the runtime has ended,
+    //      the same codelet binds again; a simulated runtime runs no
+    //      body, so it freezes nothing.
+    {
+        nnhaul::set_simulation_mode(false);
+        nnhaul::Codelet late("late-bind", nullptr, nullptr, nullptr);
+        late.set_body("null", null_fill);
+        int const pattern = 0x5a;
+        {
+            nnhaul::Workers workers;
+            workers.devices.push_back(nnhaul::WorkerSpec{"null", 1, 0, ""});
+            WorkersRuntimeGuard guard(workers);
+            nnhaul::Handle h(1024);
+            nnhaul::insert(late, {{&h, nnhaul::Access::Write}}, &pattern,
+                sizeof(pattern), 0);
+            nnhaul::wait();
+            bool refused = false;
+            try
+            {
+                late.set_body("null", scale_by_one);
+            }
+            catch (nnhaul::Error const &)
+            {
+                refused = true;
+            }
+            CHECK(refused);
+        }
+        late.set_body("null", scale_by_one); // the runtime ended
+        nnhaul::set_simulation_mode(true);
+        {
+            nnhaul::Workers workers;
+            workers.devices.push_back(nnhaul::WorkerSpec{"null", 1, 0, ""});
+            WorkersRuntimeGuard guard(workers);
+            CHECK(nnhaul::is_simulated());
+            nnhaul::Handle g(1024);
+            nnhaul::insert(late, {{&g, nnhaul::Access::Write}}, &pattern,
+                sizeof(pattern), 0);
+            nnhaul::wait();
+            late.set_body("null", null_fill);
+            CHECK(late.has_body("null"));
+        }
+        nnhaul::set_simulation_mode(false);
     }
 
     // ---- unbinding keeps the declaration the binding implied ----
@@ -327,6 +416,69 @@ int main()
             != std::string::npos);
         CHECK(nnhaul::kernel_launches() == 0); // nothing was issued
     }
+
+    // ---- a kind declared or bound after the task's symbol was first
+    //      seen does not reach that symbol ---- A symbol takes its
+    //      runnable-node set when it is first seen; a kind the codelet
+    //      gains afterwards is for new symbols only. The old symbol's
+    //      fault on that kind's node says so: in an executing runtime
+    //      (a body bound late) and in a simulated one (a kind declared
+    //      late).
+    for (int mode = 0; mode < 2; ++mode)
+    {
+        nnhaul::set_simulation_mode(mode == 1);
+        nnhaul::Workers workers;
+        workers.devices.push_back(nnhaul::WorkerSpec{"null", 1, 0, ""});
+        WorkersRuntimeGuard guard(workers);
+        CHECK(nnhaul::is_simulated() == (mode == 1));
+        // A CPU body alone: the symbol is first seen on the host.
+        nnhaul::Codelet late("late-kind", null_fill, nullptr, nullptr);
+        int const pattern = 0x33;
+        nnhaul::Handle h(1024);
+        nnhaul::insert(late, {{&h, nnhaul::Access::Write}}, &pattern,
+            sizeof(pattern), nnhaul::host_worker());
+        nnhaul::wait();
+        if (mode == 0)
+        {
+            auto hv = h.acquire(nnhaul::Access::Read);
+            CHECK(static_cast<unsigned char const *>(hv.get())[1023]
+                == 0x33);
+            // The null body, bound now: free, since the codelet is
+            // registered on the host only.
+            late.set_body("null", null_fill);
+            CHECK(late.has_body("null"));
+        }
+        else
+        {
+            late.declare_kind("null");
+            CHECK(late.supports_kind("null"));
+        }
+        // The same symbol — the same arguments and shapes — on the null
+        // node.
+        nnhaul::Handle g(1024);
+        nnhaul::insert(late, {{&g, nnhaul::Access::Write}}, &pattern,
+            sizeof(pattern), 0);
+        bool faulted = false;
+        std::string what;
+        try
+        {
+            nnhaul::wait();
+        }
+        catch (nnhaul::Error const &err)
+        {
+            faulted = true;
+            what = err.what();
+        }
+        CHECK(faulted);
+        CHECK(what.find("task-not-runnable") != std::string::npos);
+        CHECK(what.find("codelet \"late-kind\" on node 0 (kind \"null\")")
+            != std::string::npos);
+        CHECK(what.find("the codelet is runnable on that kind now")
+            != std::string::npos);
+        CHECK(what.find("before the first insert() of a task of the "
+                        "codelet") != std::string::npos);
+    }
+    nnhaul::set_simulation_mode(false);
 
 #ifdef NNHAUL_CUDA_BACKEND
     // ---- one CUDA node and one null node: no channel joins them, and

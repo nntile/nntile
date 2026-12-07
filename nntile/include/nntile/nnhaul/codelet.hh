@@ -364,29 +364,22 @@ class Codelet
 public:
     ::nnhaul::Codelet raw;
 
-    /*! @param[in] runs_on_cuda: false for a codelet that is not meant
-     *   for CUDA devices at all. Every NNTile codelet has a CUDA body
-     *   whenever CUDA bodies are built, so the default declares the CUDA
-     *   kind in a build that has none of the bodies. */
+    /*! Every NNTile codelet has a CUDA body whenever CUDA bodies are
+     *   built. */
     Codelet(
         std::string const &name,
         ::nnhaul::Codelet::Kernel cpu,
         ::nnhaul::Codelet::Kernel cuda,
-        ::nnhaul::Codelet::FootprintFn footprint,
-        bool runs_on_cuda = true):
+        ::nnhaul::Codelet::FootprintFn footprint):
         raw(name, cpu, cuda, footprint)
     {
-        (void) runs_on_cuda;
 #ifndef NNTILE_USE_CUDA
         // A build without CUDA kernels receives every codelet's CUDA
         // body as null: the codelet units' guard gives nothing else.
         // The kind is declared all the same, so the codelet is runnable
         // in plans on CUDA nodes exactly as in a CUDA build, and the
         // plans and their simulation are the same in both builds.
-        if (runs_on_cuda)
-        {
-            raw.declare_kind(::nnhaul::kind_cuda);
-        }
+        raw.declare_kind(::nnhaul::kind_cuda);
 #endif
     }
 

@@ -40,8 +40,9 @@ void require_context_free()
     if (std::getenv("NNHAUL_DEVICES") != nullptr)
     {
         throw std::runtime_error(
-            "NNTile 2.0 runs on one CUDA device selected by "
-            "CUDA_VISIBLE_DEVICES; NNHAUL_DEVICES is not supported");
+            "NNTile 2.0 runs on one compute worker, whatever its kind "
+            "(a CUDA one is selected with CUDA_VISIBLE_DEVICES); "
+            "NNHAUL_DEVICES is not supported");
     }
     if (g_context_initialized)
     {
@@ -155,8 +156,9 @@ void Context::validate_compute_worker_count(int n)
     if (n > 1)
     {
         throw std::runtime_error(
-            "NNTile on NNHaul supports one CUDA worker: the chunked tile "
-            "transport is single-device. Run one process per GPU (ncuda=1).");
+            "NNTile on NNHaul supports one compute worker, whatever its "
+            "kind: the chunked tile transport is single-device. Run one "
+            "process per compute worker (ncuda=1).");
     }
 }
 
@@ -169,8 +171,8 @@ Context::Context(
     verbose(verbose)
 {
     require_context_free();
-    // libnnhaul is GPU-only: it creates one CUDA worker and no CPU
-    // worker. Worker 0 is the default CUDA worker; callers that pass
+    // This constructor describes one CUDA worker and no node of another
+    // kind. Worker 0 is the default CUDA worker; callers that pass
     // ncuda <= 0 still get it, otherwise a CUDA codelet with no hint
     // throws.
     validate_compute_worker_count(ncuda);

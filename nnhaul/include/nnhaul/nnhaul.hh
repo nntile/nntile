@@ -294,16 +294,20 @@ class Codelet
     /*! Declares support for a kind without binding a body: the codelet
      * is runnable in plans on the nodes of that kind. The kind is
      * spelled as kind_of() spells it ("cpu", "cuda", or a further
-     * kind's name). Declaring twice changes nothing. Declare before the
-     * first insert() of a task of this codelet: a plan is checked
-     * against the kinds declared when the task's symbol is first seen. */
+     * kind's name). Declaring twice changes nothing. Declare before
+     * the first insert() of a task of this codelet: a task symbol takes
+     * its runnable-node set from the kinds supported when it is first
+     * seen, and every plan is checked against that set. */
     void declare_kind(const char *kind);
     /*! Binds the body that executes on the kind's nodes, and declares
      * the kind. For "cpu" and "cuda" this is the constructor's slot; a
      * null body unbinds, and the declaration stays. Bind before the
-     * first insert() of a task of this codelet: the plan check and the
-     * registration both read the body when the task's symbol is first
-     * seen. */
+     * first insert() of a task of this codelet: a task symbol takes its
+     * runnable-node set from the bodies bound when it is first seen,
+     * and a lane keeps the body bound when the symbol is first
+     * registered on a node of the kind. From that registration until
+     * nnhaul::shutdown(), set_body() for that kind is a loud
+     * nnhaul::Error (other kinds stay free). */
     void set_body(const char *kind, Kernel body);
     /*! True when the codelet is runnable in plans on the kind's nodes:
      * the kind is declared, or a body is bound for it. */

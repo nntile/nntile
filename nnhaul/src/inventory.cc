@@ -113,7 +113,7 @@ NodeInventory::NodeInventory(std::size_t devices,
             throw std::runtime_error("node inventory: kinds has " +
                 std::to_string(kinds.size()) + " entries, but the "
                 "inventory has k = " + std::to_string(devices) +
-                " device nodes ");
+                " device nodes");
         }
         for (std::string const &kind : kinds)
         {
@@ -121,7 +121,7 @@ NodeInventory::NodeInventory(std::size_t devices,
             {
                 throw std::runtime_error(
                     "node inventory: a device node's kind is an empty "
-                    "name ");
+                    "name");
             }
         }
         kind_ = kinds;
@@ -360,8 +360,11 @@ std::string NodeInventory::lane_name(LaneId l) const
 
 std::string const &NodeInventory::kind_of(NodeId n) const
 {
-    static std::string const host_kind(kHostKind);
-    return is_device(n) ? kind_[n] : host_kind;
+    // Built at the first call, during main, and never destroyed: a
+    // shutdown that runs after exit() has destroyed it (from a static
+    // built at load time) may still ask a host node's kind.
+    static std::string const *const host_kind = new std::string(kHostKind);
+    return is_device(n) ? kind_[n] : *host_kind;
 }
 
 Kind NodeInventory::kind_enum_of(NodeId n) const

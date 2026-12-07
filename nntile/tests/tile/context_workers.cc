@@ -148,7 +148,7 @@ TEST_CASE("validate_compute_worker_count owns the single-worker limit",
             what = err.what();
         }
         CHECK(threw);
-        CHECK(what.find("one CUDA worker") != std::string::npos);
+        CHECK(what.find("one compute worker") != std::string::npos);
     }
 }
 
@@ -181,7 +181,7 @@ TEST_CASE("Context over a worker description refuses two compute workers",
             what = err.what();
         }
         CHECK(threw);
-        CHECK(what.find("one CUDA worker") != std::string::npos);
+        CHECK(what.find("one compute worker") != std::string::npos);
         CHECK(!nntile::context_initialized());
         CHECK(!::nnhaul::is_simulated()); // no runtime was left behind
     }
@@ -216,6 +216,39 @@ TEST_CASE("insert_task refuses a worker hint that names no compute node",
         CHECK(what.find("names no compute node") != std::string::npos);
     }
     CHECK(::nnhaul::tasks().empty());
+}
+
+TEST_CASE("Context rejects NNHAUL_DEVICES, whichever constructor",
+    "[context][workers]")
+{
+    // The refusal comes before any runtime starts, so none is needed.
+    EnvVar const knob("NNHAUL_DEVICES", "0");
+    ::nnhaul::Workers workers;
+    workers.devices.push_back(::nnhaul::WorkerSpec{"cuda", 1, 0, ""});
+    for (int ctor = 0; ctor < 2; ++ctor)
+    {
+        bool threw = false;
+        std::string what;
+        try
+        {
+            if (ctor == 0)
+            {
+                nntile::Context const ctx(workers, 0);
+            }
+            else
+            {
+                nntile::Context const ctx(1, 0);
+            }
+        }
+        catch (std::runtime_error const &err)
+        {
+            threw = true;
+            what = err.what();
+        }
+        CHECK(threw);
+        CHECK(what.find("NNHAUL_DEVICES is not supported") != std::string::npos);
+        CHECK(!nntile::context_initialized());
+    }
 }
 
 TEST_CASE("insert_task before any init reports NNHaul's own refusal",

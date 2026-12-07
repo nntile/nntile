@@ -1260,6 +1260,10 @@ void engine_ensure_symbol_registered(RuntimeState &R, TaskId symbol,
     {
         return; // no backend tables exist
     }
+    // From here the symbol is registered on this node, with or without a
+    // body: a body bound later for the node's kind would not reach the
+    // lane, so set_body() refuses it while this runtime runs.
+    note_codelet_registered(codelet, R.inv->kind_of(node));
     {
         // The breakdown histogram's name (once per symbol; the map
         // node's string outlives every body that points at it).
@@ -1334,7 +1338,10 @@ void engine_ensure_symbol_registered(RuntimeState &R, TaskId symbol,
 // The detail of the one check fault that is a fact about the BUILD and
 // not about the plan: a TILE_OP on a node whose kind the codelet has no
 // body for. The census says which codelet, which kind, and what to do
-// about it; every other fault adds nothing.
+// about it; every other fault adds nothing. The codelet's kinds are
+// asked as they are NOW, and the fault's fact is the symbol's row,
+// taken when the symbol was first seen: when the two disagree, the
+// codelet came to the kind after the symbol, and the census says so.
 std::string engine_fault_detail(RuntimeState const &R,
     CheckResult const &verdict)
 {
@@ -1369,6 +1376,18 @@ std::string engine_fault_detail(RuntimeState const &R,
     std::string out = "; task-not-runnable: codelet \"" + name
         + "\" on node " + std::to_string(node) + " (kind \"" + kind
         + "\")";
+    // Runnable on the kind now, by this runtime's own rule (a simulated
+    // runtime needs the declaration, an executing one the body)?
+    bool const runnable_now = codelet != nullptr
+        && (R.simulated_mode ? codelet->supports_kind(kind.c_str())
+                             : codelet->has_body(kind.c_str()));
+    if (runnable_now)
+    {
+        return out + " — the codelet is runnable on that kind now, but "
+                     "this task's symbol took its runnable-node set "
+                     "before it was: declare or bind the kind before the "
+                     "first insert() of a task of the codelet";
+    }
     if (codelet != nullptr && !codelet->supports_kind(kind.c_str()))
     {
         return out + " does not support that kind";
@@ -1586,11 +1605,13 @@ void engine_set_default_nodes(RuntimeState &R)
 }
 
 void engine_init(const Workers &workers,
-    std::vector<WorkerBackend *> const &kinds)
+    std::vector<WorkerBackend *> const &kinds, bool simulated)
 {
 
     RuntimeState &R = *rt;
-    if (simulation_mode_requested())
+    // The mode as init() read it, the one read of it: it filled `kinds`
+    // for execute mode and left it empty for the simulated one.
+    if (simulated)
     {
         // The description was validated before the runtime existed.
         std::vector<std::string> kind_names;
