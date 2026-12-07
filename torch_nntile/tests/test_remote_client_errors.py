@@ -155,6 +155,12 @@ def test_garbage_then_valid_handshake(tmp_path):
         def handler(conn):
             if first[0]:
                 first[0] = False
+                # The client's frame is read before the garbage is sent
+                # and the connection closed: closed with the frame
+                # unread, it is reset, and the client then sees a dead
+                # connection (a broken pipe or a reset) where the test
+                # wants it to read the garbage.
+                recv_frame(conn)
                 send_prefix(conn, 3, 0)
                 conn.sendall(b"abc")
                 return
