@@ -79,13 +79,17 @@ if(_torch_nntile_ld_path)
         ";LD_LIBRARY_PATH=${_torch_nntile_ld_path}")
 endif()
 
+# The binary has its own main (smoke_main.cc): Catch2's session, then the
+# engine's shutdown before main returns. A shutdown left to the static
+# destruction runs after the CUDA runtime is gone, and every release of it
+# fails; a line of that shutdown fails the test case here.
 function(torch_nntile_add_test name source)
-    add_executable(${name} ${source})
+    add_executable(${name} ${source} smoke_main.cc)
     target_include_directories(${name} PRIVATE
         ${_torch_nntile_test_include})
     target_link_libraries(${name} PRIVATE
         torch_nntile::torch_nntile
-        Catch2::Catch2WithMain
+        Catch2::Catch2
         ${TORCH_LIBRARIES}
     )
     set_property(TARGET ${name} PROPERTY CXX_STANDARD 17)
@@ -99,6 +103,8 @@ function(torch_nntile_add_test name source)
         PROPERTIES
             LABELS "libtorch_nntile"
             ENVIRONMENT "${_torch_nntile_test_env}"
+            FAIL_REGULAR_EXPRESSION
+                "failed at shutdown|cudaFreeHost of .* segment failed"
     )
 endfunction()
 
