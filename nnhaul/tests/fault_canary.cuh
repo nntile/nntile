@@ -12,8 +12,6 @@
 
 #pragma once
 
-#include <cuda_runtime.h>
-
 //! Spins until the GPU's global nanosecond timer has advanced by `ns`
 //! since the call. A clock64() spin counts SM cycles, and their rate in
 //! wall time is whatever the power management makes of a one-thread
