@@ -5,11 +5,13 @@
     {
       "name": "nnhaul",
       "displayName": "NNTile 2.0 (NNHaul, CUDA, chunked only)",
-      "description": "The full product: libnnhaul in-tree with its CUDA device kind, chunk-addressable kernels, classic ops, torch_nntile. Needs a CUDA toolkit; the core preset is the build without one.",
+      "description": "The full product: libnnhaul in-tree with its CUDA device kind, chunk-addressable kernels, classic ops, torch_nntile. Each part is asked for, so a machine without a CUDA toolkit or LibTorch stops the configure and says which part it needs; the core preset is the build without them.",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build-nnhaul",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "NNTILE_ENABLE_CUDA": "ON",
+        "BUILD_LIBNNTILE": "ON",
         "BUILD_LIBTORCH_NNTILE": "ON",
         "BUILD_TORCH_NNTILE": "ON",
         "BUILD_TESTING": "ON"

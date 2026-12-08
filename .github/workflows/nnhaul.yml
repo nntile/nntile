@@ -131,17 +131,32 @@ jobs:
           set -eu
           TORCH_PREFIX=$(python3 -c "import torch; print(torch.utils.cmake_prefix_path)")
           NVRTC=$(ls /opt/venv/lib/python*/site-packages/nvidia/cuda_nvrtc/lib/libnvrtc.so.12)
+          # This is the product build, and every part of the product is
+          # asked for: a machine that cannot build one of them stops here,
+          # and the CUDA build is never made without the device kind. (The
+          # engine's own suites are BUILD_TESTING's: NNHAUL_BUILD_TESTS is
+          # not an option of this tree.)
           cmake -S . -B build -GNinja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DBUILD_LIBTORCH_NNTILE=OFF \
+            -DNNTILE_ENABLE_CUDA=ON \
+            -DBUILD_LIBNNTILE=ON \
+            -DBUILD_LIBTORCH_NNTILE=ON \
+            -DBUILD_TORCH_NNTILE=ON \
             -DBUILD_TESTING=ON \
-            -DNNHAUL_BUILD_TESTS=ON \
             -DCMAKE_PREFIX_PATH="/opt/deps;$TORCH_PREFIX" \
             -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc \
             -DCUDA_nvrtc_LIBRARY="$NVRTC" \
             -DPython3_EXECUTABLE="$(command -v python3)" \
             -DFETCHCONTENT_FULLY_DISCONNECTED=ON
           cmake --build build -j8
+          # And the product is what was built: both libraries name a CUDA
+          # library (the Core job checks the opposite of its two).
+          for lib in build/nnhaul/libnnhaul.so build/nntile/libnntile.so; do
+            if ! ldd "${lib}" | grep -q libcudart; then
+              echo "::error::${lib} names no libcudart: the product build has no device kind"
+              exit 1
+            fi
+          done
 
       - name: C++ suites at 1 MiB
         run: |

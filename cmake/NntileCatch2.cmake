@@ -5,19 +5,36 @@
 # Prefer an installed Catch2 (CI prefix / CMAKE_PREFIX_PATH), else FetchContent.
 # GLOBAL: find_package in external/ must expose targets to nntile/tests/.
 #
-# NNTILE_CATCH2_GIT_TAG is the single Catch2 pin.
+# NNTILE_CATCH2_GIT_TAG is the single Catch2 pin, and an option of the
+# tree (cmake/NNTileOptions.cmake): at AUTO the tree's pin.
 # @version 2.0.0
 
 if(TARGET Catch2::Catch2WithMain)
     return()
 endif()
 
-set(NNTILE_CATCH2_GIT_TAG "v3.11.0" CACHE STRING
-    "Catch2 git tag when FetchContent is used")
+nntile_option(NNTILE_CATCH2_GIT_TAG "Catch2 git tag when FetchContent is used"
+    PARAMETER
+    AUTO "the tree's pin"
+    RESOLVE [==[set(NNTILE_CATCH2_GIT_TAG "v3.11.0")]==]
+    CHECK [==[
+        if(NNTILE_CATCH2_GIT_TAG STREQUAL "")
+            set(_unfit "it is no tag")
+        endif()
+    ]==])
+nntile_resolve_options()
 
 find_package(Catch2 3.11 CONFIG QUIET GLOBAL)
 if(Catch2_FOUND)
     message(STATUS "Using installed Catch2 ${Catch2_VERSION}")
+    # The tag is the fetched copy's: one given is neither used nor refused
+    # here, and is said so.
+    nntile_option_given(NNTILE_CATCH2_GIT_TAG _tag_given)
+    if(NOT "${_tag_given}" STREQUAL "AUTO")
+        message(STATUS "NNTile option NNTILE_CATCH2_GIT_TAG is given as "
+            "'${NNTILE_CATCH2_GIT_TAG}' and is not used: an installed Catch2 "
+            "is taken")
+    endif()
 else()
     message(STATUS
         "Catch2 not found in CMAKE_PREFIX_PATH; "

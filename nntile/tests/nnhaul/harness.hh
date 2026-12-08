@@ -46,6 +46,31 @@ inline void cuda_ok(cudaError_t err)
     }
 }
 
+// The harness's two plants of device memory, joined. A synchronous
+// cudaMemset or cudaMemcpy can return before the device holds the bytes,
+// and the engine's lanes and channels run on NON-BLOCKING streams,
+// which the legacy stream the synchronous calls run on does not order
+// against: the whole account is in nnhaul/tests/sync_plant.hh. Each
+// plant here joins the legacy stream before it returns.
+// tools/check_sync_plants.py keeps every synchronous plant of device
+// memory in the tree, outside the kernel tests, in this file and there,
+// and every asynchronous one on a default stream too.
+
+//! Sets ``nbytes`` of device memory to ``byte``.
+inline void plant_bytes(void *dev, unsigned char byte, std::size_t nbytes)
+{
+    cuda_ok(cudaMemset(dev, byte, nbytes));
+    cuda_ok(cudaStreamSynchronize(0));
+}
+
+//! Copies ``nbytes`` from host memory into device memory.
+inline void plant_from_host(
+    void *dev, void const *host, std::size_t nbytes)
+{
+    cuda_ok(cudaMemcpy(dev, host, nbytes, cudaMemcpyHostToDevice));
+    cuda_ok(cudaStreamSynchronize(0));
+}
+
 // Context(1) is the rolling runtime's shape: one CUDA worker, no
 // CPU worker. Every submit lands on worker 0 (the CUDA worker); the
 // "cpu" legs compare against host reference kernels, not CPU workers.
@@ -287,19 +312,13 @@ struct Device
         }
         std::size_t const alloc = blocks * 1024;
         cuda_ok(cudaMalloc(&ptr, sizeof(T) * alloc));
-        cuda_ok(cudaMemset(ptr, 0, sizeof(T) * alloc));
-        // join the plant (a deferred memset could zero the data
-        // AFTER the following fill under device contention)
-        cuda_ok(cudaStreamSynchronize(0));
+        // The whole allocation zeroed first, then the fill: a plant
+        // that had not landed could zero the data after the fill.
+        plant_bytes(ptr, 0, sizeof(T) * alloc);
         if (count > 0)
         {
-            cuda_ok(cudaMemcpy(
-                ptr,
-                host.data(),
-                sizeof(T) * count,
-                cudaMemcpyHostToDevice));
+            plant_from_host(ptr, host.data(), sizeof(T) * count);
         }
-        cuda_ok(cudaDeviceSynchronize());
     }
 
     ~Device()

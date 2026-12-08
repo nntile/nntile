@@ -9,76 +9,63 @@
 # @file CMakeLists.txt
 # Top-level build: the libnnhaul target, its install/export rules, and
 # the test suites. Works standalone and as an add_subdirectory /
-# FetchContent subproject (tests off by default then).
+# FetchContent subproject (at AUTO a subproject adds the target alone).
 #
 # @version 2.0.0
 
 cmake_minimum_required(VERSION 3.18)
 
-# Top-level or subproject. Computed before anything that must not leak
-# into a parent build (CUDA arch default, standards, PIC, rpath).
+# Top-level or subproject. Computed before what a subproject leaves to
+# the enclosing project (the standards, PIC, and the CUDA architecture
+# list where the enclosing project enabled the language).
 if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
     set(NNHAUL_IS_TOP_LEVEL ON)
 else()
     set(NNHAUL_IS_TOP_LEVEL OFF)
 endif()
 
-# CUDA is the one device kind today, and it is opt-out. OFF builds the
-# vendor-free runtime — no device kind is linked; it plans, checks and
-# simulates, and a kind may be registered or loaded — on a machine with
-# no CUDA toolkit. An enclosing
-# NNTile build sets this from its NNTILE_ENABLE_CUDA; standalone it is a
-# cache option.
-if(NOT DEFINED NNHAUL_ENABLE_CUDA)
-    set(NNHAUL_ENABLE_CUDA ON CACHE BOOL
-        "Build the CUDA device kind (needs a CUDA toolkit)")
-endif()
-
-# Set before project() so CMake does not detect a native architecture.
-# Only as a top-level project: a parent owns the architecture list.
-if(NNHAUL_ENABLE_CUDA AND NNHAUL_IS_TOP_LEVEL
-        AND NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-    set(CMAKE_CUDA_ARCHITECTURES 75 CACHE STRING "CUDA architectures")
-endif()
-
 project(nnhaul VERSION 2.0.0 LANGUAGES CXX)
 
+# The options (cmake/NNTileOptions.cmake): the switches, AUTO (the
+# default), ON or OFF, and the two parameters, the library's type and the
+# default chunk class. CUDA is the one device kind today, and it is
+# opt-out. OFF builds the vendor-free runtime: no device kind is linked,
+# it plans, checks and simulates, and a kind may be registered or loaded.
+# Configured on its own, AUTO builds the kind when a CUDA compiler is
+# there, the suites, the example planner and the install rules, and ON
+# without a compiler stops the configure. A subproject of another project
+# adds none of the last three at AUTO, and the kind only where that
+# project enabled the CUDA language. Embedded in an NNTile build the
+# enclosing tree gives the switches their values before it adds this
+# directory: the tests follow its BUILD_TESTING, the example planner is
+# not built, the package is installed and the CUDA kind follows its
+# NNTILE_ENABLE_CUDA; it gives the library's type too, SHARED.
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/NNTileOptions.cmake")
+nntile_configure_nnhaul_options()
+
 if(NNHAUL_ENABLE_CUDA)
+    # The architecture list is an option, resolved before the language is
+    # enabled, so CMake detects none. Where the enclosing configure
+    # enabled the language already, CMake has set the list, and none is
+    # declared here. This directory enables it on its own, and as a
+    # subproject given ON by a project that enabled none: there the list
+    # is this directory's default, 75.
+    if(NOT CMAKE_CUDA_COMPILER_LOADED)
+        nntile_cuda_architectures(75 "the one the engine's suites are built for")
+    endif()
     # The CUDA language is what the .cu test suites and an embedder's
     # kernels compile with; the device kind itself speaks the runtime
-    # API from C++. No toolkit is a loud stop, never a silent build
-    # without the kind.
-    include(CheckLanguage)
-    check_language(CUDA)
-    if(NOT CMAKE_CUDA_COMPILER)
-        message(FATAL_ERROR
-            "NNHAUL_ENABLE_CUDA is ON but no CUDA compiler was found. "
-            "Pass -DNNHAUL_ENABLE_CUDA=OFF for a build without CUDA.")
-    endif()
+    # API from C++.
     enable_language(CUDA)
 endif()
 
 # ---- the chunk class (runtime configuration) ----
 # The chunk size is the engine's page. It is a RUNTIME value, read on
 # first use from the NNHAUL_CHUNK_SIZE_MB environment variable (MiB, a
-# power of two). This option only fixes the DEFAULT used when the env
-# variable is unset; the generated nnhaul/defs.h carries the runtime
-# accessors NNTile also reads, so the two sides cannot disagree.
-set(NNHAUL_DEFAULT_CHUNK_SIZE_MB 4 CACHE STRING
-    "Default chunk class size in MiB (a positive power of two)")
-if(NOT NNHAUL_DEFAULT_CHUNK_SIZE_MB MATCHES "^[1-9][0-9]*$")
-    message(FATAL_ERROR
-        "NNHAUL_DEFAULT_CHUNK_SIZE_MB='${NNHAUL_DEFAULT_CHUNK_SIZE_MB}' must "
-        "be a positive integer number of MiB")
-endif()
-math(EXPR _nnhaul_chunk_minus_one "${NNHAUL_DEFAULT_CHUNK_SIZE_MB} - 1")
-math(EXPR _nnhaul_chunk_not_pow2 "${NNHAUL_DEFAULT_CHUNK_SIZE_MB} & ${_nnhaul_chunk_minus_one}")
-if(NOT _nnhaul_chunk_not_pow2 EQUAL 0)
-    message(FATAL_ERROR
-        "NNHAUL_DEFAULT_CHUNK_SIZE_MB=${NNHAUL_DEFAULT_CHUNK_SIZE_MB} is not "
-        "a power of two; the chunk-addressing path is shift/mask and "
-        "requires one")
-endif()
+# power of two). The option NNHAUL_DEFAULT_CHUNK_SIZE_MB only fixes the
+# DEFAULT used when the env variable is unset; the generated nnhaul/defs.h
+# carries the runtime accessors NNTile also reads, so the two sides
+# cannot disagree. A value given is checked by the option: a power of two.
 # defs.h says which device kind the library was built with, for a
 # consumer that has a CUDA switch of its own (the NNTile tree refuses a
 # mismatch at its configure time).
@@ -119,17 +106,36 @@ if(NNHAUL_IS_TOP_LEVEL)
     set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 endif()
 
-# When a parent (NNTile) pulls NNHaul in via add_subdirectory the tests
-# default off and only the nnhaul::nnhaul target is contributed; install
-# rules follow NNHAUL_INSTALL.
-option(NNHAUL_BUILD_TESTS "Build the nnhaul test suites" ${NNHAUL_IS_TOP_LEVEL})
-option(NNHAUL_INSTALL "Install and export the nnhaul package" ${NNHAUL_IS_TOP_LEVEL})
-option(NNHAUL_BUILD_EXAMPLES "Build the public-API example planner"
-    ${NNHAUL_BUILD_TESTS})
+# Embedded in NNTile, the switches are the enclosing tree's: the test
+# suites follow its BUILD_TESTING and the package is installed with it.
+# Standalone, each is an option of this configure. Both are resolved
+# above, together with the example planner.
 
 find_package(Threads REQUIRED)
 if(NNHAUL_ENABLE_CUDA)
+    # The toolkit is the compiler's: with the language enabled, CMake's
+    # FindCUDAToolkit reads none other. A thin toolkit has nvcc and no
+    # cuBLAS, and the pip nvidia-* packages give theirs where their paths
+    # are set, by the rule the NNTile tree reads where it enables the
+    # language (cmake/NNTilePreferPipCuda.cmake): the image the jobs run
+    # in keeps the CUDA libraries in the pip packages only. The rule is
+    # read here too, once in a configure (embedded in the tree, the tree
+    # has read it), and with the CMake it is written for, 3.24 and newer:
+    # under an older one it finds wrong libraries. The kind needs cuBLAS,
+    # and is said so here where none is found, not at the generate step.
     find_package(CUDAToolkit REQUIRED)
+    if(NOT CMAKE_VERSION VERSION_LESS 3.24)
+        include("${CMAKE_CURRENT_LIST_DIR}/../cmake/NNTilePreferPipCuda.cmake")
+    endif()
+    if(NOT TARGET CUDA::cublas)
+        message(FATAL_ERROR
+            "The CUDA device kind needs cuBLAS, and none was found: neither "
+            "the toolkit's (CUDAToolkit) nor the pip nvidia-* packages' "
+            "(NVIDIA_CUBLAS_LIBRARY_PATH, read with CMake 3.24 and newer). "
+            "Give cuBLAS through one of them, pass -DNNHAUL_ENABLE_CUDA=OFF "
+            "for a build without the kind, or, in a subproject, have the "
+            "enclosing project give it OFF.")
+    endif()
 endif()
 
 include(GNUInstallDirs)
@@ -143,8 +149,11 @@ include(GNUInstallDirs)
 # on a machine with no CUDA toolkit. The one device kind
 # (src/cuda_backend.cc) is an object target beside it, linked below
 # when the kind is built.
-set(NNHAUL_LIBRARY_TYPE "STATIC" CACHE STRING
-    "nnhaul library type (STATIC standalone; SHARED when embedded in nntile)")
+# A static archive unless asked otherwise: the option
+# NNHAUL_LIBRARY_TYPE (AUTO, STATIC or SHARED), resolved above. The NNTile
+# tree gives SHARED, the plain variable it leaves here: one shared engine
+# for every consumer. Any other enclosing project, like a configure of
+# this directory alone, gets the option, AUTO being STATIC.
 add_library(nnhaul ${NNHAUL_LIBRARY_TYPE}
     src/host_pool.cc
     src/sizing.cc

@@ -9,119 +9,131 @@
 # / CUDA::cublasLt / optionally CUDA::cudart at those trees so libnntile does
 # not link a second copy under /usr/local/cuda/lib64.
 #
-# Enable with -DNNTILE_CUDA_FROM_PIP=ON or env NNTILE_CUDA_FROM_PIP=1.
+# The four NVIDIA_* paths and NNTILE_CUDA_FROM_PIP are build options of the
+# tree (cmake/NNTileOptions.cmake), and only where the CUDA device kind is
+# built, as this file is included there: by the NNTile tree where it
+# enables the language, and by the engine's directory (nnhaul/CMakeLists.txt)
+# where the tree has not. Once in a configure. With the CMake the tree
+# needs, 3.24 and newer: under 3.18 and 3.20 the searches answer wrong
+# (find_library's NO_CACHE is not known there, and one search's answer
+# serves the next), and 3.21 to 3.23 were not tried.
+#
+# A path at AUTO is the
+# environment variable of its name where it is set, as setup_torch_cuda_env.sh
+# sets them, else nothing; a value given is the path used, and it wins over
+# the environment. What NNTILE_CUDA_FROM_PIP needs is cuBLAS under
+# NVIDIA_CUBLAS_LIBRARY_PATH: at AUTO the option is ON where the path holds
+# one and OFF otherwise (its line says so, and the toolkit's cuBLAS is
+# linked); given ON without it, the configure stops. NNTILE_CUDA_FROM_PIP
+# set in the environment to a spelling a switch takes for true (1, ON,
+# YES, TRUE, Y, in any case; cmake/NNTileOptions.cmake,
+# _nntile_value_kind) is an ask, and stops the configure where the paths
+# do not answer it; any other value there is no ask. The environment's
+# values are written into no option's cache entry: the entries stay AUTO.
 # @version 2.0.0
 
-if(DEFINED ENV{NNTILE_CUDA_FROM_PIP} AND NOT DEFINED NNTILE_CUDA_FROM_PIP)
-    if("$ENV{NNTILE_CUDA_FROM_PIP}" STREQUAL "1"
-            OR "$ENV{NNTILE_CUDA_FROM_PIP}" STREQUAL "ON")
-        set(NNTILE_CUDA_FROM_PIP ON)
+include_guard(GLOBAL)
+
+include("${CMAKE_CURRENT_LIST_DIR}/NNTileOptions.cmake")
+
+nntile_option_from_environment(NVIDIA_CUBLAS_LIBRARY_PATH
+    "The pip nvidia-cublas-cu12 package's library directory (or the package's root), for NNTILE_CUDA_FROM_PIP")
+nntile_option_from_environment(NVIDIA_CUBLAS_INCLUDE_PATH
+    "The pip nvidia-cublas-cu12 package's include directory, for NNTILE_CUDA_FROM_PIP")
+nntile_option_from_environment(NVIDIA_CUDA_RUNTIME_LIBRARY_PATH
+    "The pip nvidia-cuda-runtime-cu12 package's library directory (or the package's root), for NNTILE_CUDA_FROM_PIP")
+nntile_option_from_environment(NVIDIA_CUDA_RUNTIME_INCLUDE_PATH
+    "The pip nvidia-cuda-runtime-cu12 package's include directory, for NNTILE_CUDA_FROM_PIP")
+nntile_resolve_options()
+
+# _nntile_pip_find(<out> <dir> <name>...): the first of the libraries named
+#   under the directory, itself or its lib or lib64, or empty. Nothing
+#   outside the directory is looked at, so the toolkit's copy is never taken
+#   for the pip one. Not cached: the option is resolved on what is there at
+#   this configure.
+function(_nntile_pip_find out dir first)
+    # The variable is left alone before the search: one set already, even
+    # to nothing, ends a search that is not cached.
+    if(dir)
+        find_library(_found NAMES ${first} ${ARGN} HINTS "${dir}"
+            NO_DEFAULT_PATH NO_CACHE)
+        if(NOT _found)
+            find_library(_found NAMES ${first} ${ARGN} PATHS "${dir}"
+                PATH_SUFFIXES lib lib64 NO_DEFAULT_PATH NO_CACHE)
+        endif()
     endif()
+    set(${out} "${_found}" PARENT_SCOPE)
+endfunction()
+
+_nntile_pip_find(_nntile_pip_cublas "${NVIDIA_CUBLAS_LIBRARY_PATH}"
+    cublas libcublas.so.12)
+_nntile_pip_find(_nntile_pip_cublasLt "${NVIDIA_CUBLAS_LIBRARY_PATH}"
+    cublasLt libcublasLt.so.12)
+_nntile_pip_find(_nntile_pip_cudart "${NVIDIA_CUDA_RUNTIME_LIBRARY_PATH}"
+    cudart cudart_static libcudart.so.12)
+
+# The environment's ask: the switch's own spellings of true.
+set(_nntile_env_from_pip OFF)
+_nntile_value_kind("$ENV{NNTILE_CUDA_FROM_PIP}" _nntile_env_from_pip_kind)
+if(_nntile_env_from_pip_kind STREQUAL "ON")
+    set(_nntile_env_from_pip ON)
 endif()
-option(NNTILE_CUDA_FROM_PIP
-    "Link cublas/cudart from pip nvidia-* paths when set" OFF)
-
-macro(_nntile_pip_cuda_path out_var cache_var env_var)
-    if(DEFINED ${cache_var} AND NOT "${${cache_var}}" STREQUAL "")
-        set(${out_var} "${${cache_var}}")
-    elseif(DEFINED ENV{${env_var}} AND NOT "$ENV{${env_var}}" STREQUAL "")
-        set(${out_var} "$ENV{${env_var}}")
-        set(${cache_var} "${${out_var}}" CACHE PATH
-            "pip nvidia path (${env_var})" FORCE)
-    else()
-        set(${out_var} "")
-    endif()
-endmacro()
-
-_nntile_pip_cuda_path(_nntile_cublas_lib NVIDIA_CUBLAS_LIBRARY_PATH
-    NVIDIA_CUBLAS_LIBRARY_PATH)
-_nntile_pip_cuda_path(_nntile_cublas_inc NVIDIA_CUBLAS_INCLUDE_PATH
-    NVIDIA_CUBLAS_INCLUDE_PATH)
-_nntile_pip_cuda_path(_nntile_cudart_lib NVIDIA_CUDA_RUNTIME_LIBRARY_PATH
-    NVIDIA_CUDA_RUNTIME_LIBRARY_PATH)
-_nntile_pip_cuda_path(_nntile_cudart_inc NVIDIA_CUDA_RUNTIME_INCLUDE_PATH
-    NVIDIA_CUDA_RUNTIME_INCLUDE_PATH)
-
+set(_nntile_pip_need "libcublas.so.12 under NVIDIA_CUBLAS_LIBRARY_PATH, which at AUTO is the environment's where it is set (torch_nntile/tools/setup_torch_cuda_env.sh sets it)")
+nntile_option(NNTILE_CUDA_FROM_PIP
+    "Link cuBLAS, and cudart where its path is given, from the pip nvidia-* packages instead of the toolkit's copies"
+    HINT "Source torch_nntile/tools/setup_torch_cuda_env.sh, or pass -DNNTILE_CUDA_FROM_PIP=OFF."
+    REQUIRES _nntile_pip_cublas "${_nntile_pip_need}")
+nntile_resolve_options()
+nntile_option_given(NNTILE_CUDA_FROM_PIP _nntile_pip_given)
 if(NOT NNTILE_CUDA_FROM_PIP)
-    if(_nntile_cublas_lib OR _nntile_cudart_lib)
-        set(NNTILE_CUDA_FROM_PIP ON)
-        message(STATUS
-            "NNTILE_CUDA_FROM_PIP enabled (pip nvidia paths present)")
-    else()
-        return()
+    # The remedy names who gives the option's value it would change
+    # (nntile_give).
+    if(_nntile_pip_given STREQUAL "AUTO" AND _nntile_env_from_pip)
+        nntile_give(NNTILE_CUDA_FROM_PIP OFF _give_off)
+        message(FATAL_ERROR
+            "NNTILE_CUDA_FROM_PIP=$ENV{NNTILE_CUDA_FROM_PIP} is in the "
+            "environment and cannot be "
+            "honoured: NNTILE_CUDA_FROM_PIP needs ${_nntile_pip_need}. "
+            "Source torch_nntile/tools/setup_torch_cuda_env.sh, or "
+            "${_give_off}.")
     endif()
+    return()
 endif()
 
-function(nntile_pip_cuda_import name)
-    # nntile_pip_cuda_import(<cmake_name> <find_names...> LIB_DIR <dir>
-    #     [INCLUDE_DIR <dir>])
-    set(options)
-    set(one_value LIB_DIR INCLUDE_DIR)
-    set(multi_value FIND_NAMES)
-    cmake_parse_arguments(ARG "${options}" "${one_value}" "${multi_value}"
-        ${ARGN})
-    if(NOT ARG_LIB_DIR)
+# nntile_pip_cuda_import(<cmake_name> <library> <include dir> <path>): the
+#   target CUDA::<cmake_name> at the library. No path given, nothing is
+#   looked for. A library not under its path is no need of the option: a
+#   warning names it, and the toolkit's copy is linked where there is one.
+function(nntile_pip_cuda_import name library include_dir path)
+    if(NOT path)
         return()
     endif()
-    if(NOT ARG_FIND_NAMES)
-        set(ARG_FIND_NAMES "${name}")
-    endif()
-
-    find_library(NNTILE_PIP_${name}_LIBRARY
-        NAMES ${ARG_FIND_NAMES}
-        HINTS "${ARG_LIB_DIR}"
-        NO_DEFAULT_PATH
-        NO_CACHE)
-    if(NOT NNTILE_PIP_${name}_LIBRARY)
-        find_library(NNTILE_PIP_${name}_LIBRARY
-            NAMES ${ARG_FIND_NAMES}
-            HINTS "${ARG_LIB_DIR}"
-            PATH_SUFFIXES lib lib64
-            NO_CACHE)
-    endif()
-    if(NOT NNTILE_PIP_${name}_LIBRARY)
+    if(NOT library)
         message(WARNING
-            "pip CUDA lib '${name}' not found under ${ARG_LIB_DIR}")
+            "pip CUDA lib '${name}' not found under ${path}: the toolkit's "
+            "copy is linked where there is one")
         return()
     endif()
-
     if(NOT TARGET CUDA::${name})
         add_library(CUDA::${name} SHARED IMPORTED)
     endif()
     set_property(TARGET CUDA::${name} PROPERTY
-        IMPORTED_LOCATION "${NNTILE_PIP_${name}_LIBRARY}")
-    if(ARG_INCLUDE_DIR)
+        IMPORTED_LOCATION "${library}")
+    if(include_dir)
         set_property(TARGET CUDA::${name} APPEND PROPERTY
-            INTERFACE_INCLUDE_DIRECTORIES "${ARG_INCLUDE_DIR}")
+            INTERFACE_INCLUDE_DIRECTORIES "${include_dir}")
     endif()
     message(STATUS
-        "CUDA::${name} -> ${NNTILE_PIP_${name}_LIBRARY} (pip nvidia)")
+        "CUDA::${name} -> ${library} (pip nvidia)")
 endfunction()
 
-if(_nntile_cublas_lib)
-    nntile_pip_cuda_import(cublasLt
-        FIND_NAMES cublasLt libcublasLt.so.12
-        LIB_DIR "${_nntile_cublas_lib}"
-        INCLUDE_DIR "${_nntile_cublas_inc}")
-    nntile_pip_cuda_import(cublas
-        FIND_NAMES cublas libcublas.so.12
-        LIB_DIR "${_nntile_cublas_lib}"
-        INCLUDE_DIR "${_nntile_cublas_inc}")
-    if(TARGET CUDA::cublas AND TARGET CUDA::cublasLt)
-        set_property(TARGET CUDA::cublas APPEND PROPERTY
-            INTERFACE_LINK_LIBRARIES CUDA::cublasLt)
-    endif()
+nntile_pip_cuda_import(cublasLt "${_nntile_pip_cublasLt}"
+    "${NVIDIA_CUBLAS_INCLUDE_PATH}" "${NVIDIA_CUBLAS_LIBRARY_PATH}")
+nntile_pip_cuda_import(cublas "${_nntile_pip_cublas}"
+    "${NVIDIA_CUBLAS_INCLUDE_PATH}" "${NVIDIA_CUBLAS_LIBRARY_PATH}")
+if(TARGET CUDA::cublas AND TARGET CUDA::cublasLt)
+    set_property(TARGET CUDA::cublas APPEND PROPERTY
+        INTERFACE_LINK_LIBRARIES CUDA::cublasLt)
 endif()
-
-if(_nntile_cudart_lib)
-    nntile_pip_cuda_import(cudart
-        FIND_NAMES cudart cudart_static libcudart.so.12
-        LIB_DIR "${_nntile_cudart_lib}"
-        INCLUDE_DIR "${_nntile_cudart_inc}")
-endif()
-
-if(NOT TARGET CUDA::cublas)
-    message(FATAL_ERROR
-        "NNTILE_CUDA_FROM_PIP=ON but CUDA::cublas could not be created. "
-        "Set NVIDIA_CUBLAS_LIBRARY_PATH (see setup_torch_cuda_env.sh).")
-endif()
+nntile_pip_cuda_import(cudart "${_nntile_pip_cudart}"
+    "${NVIDIA_CUDA_RUNTIME_INCLUDE_PATH}" "${NVIDIA_CUDA_RUNTIME_LIBRARY_PATH}")

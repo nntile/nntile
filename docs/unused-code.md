@@ -95,7 +95,8 @@ the tile tests `remote_execution_driver` / `execution_daemon` /
 
 `nnhaul/examples/`, `nnhaul/tools/`, and `nnhaul/tests/` are engine development
 and trace-analysis tooling. They are built only with `NNHAUL_BUILD_TESTS` /
-`NNHAUL_BUILD_EXAMPLES` (the embedded NNTile build follows `BUILD_TESTING`).
+`NNHAUL_BUILD_EXAMPLES` (in the embedded NNTile build the suites follow
+`BUILD_TESTING`, and the examples are never built).
 
 ## Deleted in the 2.0 cleanup
 

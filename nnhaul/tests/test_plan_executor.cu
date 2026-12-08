@@ -68,6 +68,7 @@
 #include <cuda_runtime.h>
 
 #include "fault_canary.cuh"
+#include "sync_plant.hh"
 
 #include <sys/wait.h>
 #include <unistd.h>
@@ -375,10 +376,13 @@ struct Fx
             throw std::runtime_error("fixture: the check flag's setup");
         }
         int const one = 1;
-        if (cudaMemcpy(d_check_cc, &one, sizeof(int),
-                cudaMemcpyHostToDevice) != cudaSuccess)
+        bool planted = false;
+        if (plant_device_from_host(d_check_cc, &one, sizeof(int),
+                                   &planted) != cudaSuccess)
         {
-            throw std::runtime_error("fixture: the check flag's plant");
+            throw std::runtime_error(planted
+                ? "fixture: the check flag's plant join"
+                : "fixture: the check flag's plant");
         }
         gpu.register_task(kGpuCheckCC,
             [this](cudaStream_t s, void *const *a) {
@@ -708,16 +712,27 @@ void scenario_issue_abort()
 {
     Fx fx;
 
-    // The canary chunk pre-zeroed through the lane's own surface, so
-    // "never ran" reads as still-zero, not as garbage.
+    // The canary chunk is zeroed before anything is issued, so "never
+    // ran" reads as still-zero, not as garbage.
     unsigned char *zero = static_cast<unsigned char *>(fx.gpu.addr(1));
-    // A sync cudaMemset's host-block does not order against the
-    // lanes' non-blocking streams under device contention (the CI
-    // flake of run 41464137985: a deferred plant executed after the
-    // work it plants against). Join the legacy stream the memset
-    // runs on before the plan's lane work is issued.
-    CHECK(cudaMemset(zero, 0, chunk_class_bytes()) == cudaSuccess);
-    CHECK(cudaStreamSynchronize(0) == cudaSuccess);
+    // Joined (sync_plant.hh): the lanes' work issued after the plant
+    // must find it, on a shared GPU too (the CI flake of run
+    // 41464137985: a deferred plant executed after the work it plants
+    // against). A canary not planted fails the scenario there and stops
+    // it: its reads would fail for another reason. The runtime's words are
+    // printed: a failed plant and a failed join read alike without them.
+    bool planted = false;
+    const cudaError_t plant_status =
+        plant_device_bytes(zero, 0, chunk_class_bytes(), &planted);
+    if (plant_status != cudaSuccess)
+    {
+        std::cerr << (planted ? "canary plant join: " : "canary plant: ")
+                  << cudaGetErrorString(plant_status) << '\n';
+        check_impl(false,
+            "plant_device_bytes(zero, 0, chunk_class_bytes()) == cudaSuccess",
+            __FILE__, __LINE__);
+        return;
+    }
 
     constexpr TaskId kUnregistered = 77; // no body on any lane
     Plan p;
@@ -922,8 +937,21 @@ void scenario_deferred_refusal()
     Fx fx;
 
     unsigned char *canary = static_cast<unsigned char *>(fx.gpu.addr(2));
-    CHECK(cudaMemset(canary, 0, chunk_class_bytes()) == cudaSuccess);
-    CHECK(cudaStreamSynchronize(0) == cudaSuccess);
+    // A canary not planted fails the scenario there and stops it: its
+    // reads would fail for another reason. The runtime's words are printed:
+    // a failed plant and a failed join read alike without them.
+    bool planted = false;
+    const cudaError_t plant_status =
+        plant_device_bytes(canary, 0, chunk_class_bytes(), &planted);
+    if (plant_status != cudaSuccess)
+    {
+        std::cerr << (planted ? "canary plant join: " : "canary plant: ")
+                  << cudaGetErrorString(plant_status) << '\n';
+        check_impl(false,
+            "plant_device_bytes(canary, 0, chunk_class_bytes()) == cudaSuccess",
+            __FILE__, __LINE__);
+        return;
+    }
 
     constexpr TaskId kUnregistered = 78;
     Plan p;
@@ -995,8 +1023,21 @@ void scenario_host_fault_release()
     Fx fx;
 
     unsigned char *canary = static_cast<unsigned char *>(fx.gpu.addr(2));
-    CHECK(cudaMemset(canary, 0, chunk_class_bytes()) == cudaSuccess);
-    CHECK(cudaStreamSynchronize(0) == cudaSuccess);
+    // A canary not planted fails the scenario there and stops it: its
+    // reads would fail for another reason. The runtime's words are printed:
+    // a failed plant and a failed join read alike without them.
+    bool planted = false;
+    const cudaError_t plant_status =
+        plant_device_bytes(canary, 0, chunk_class_bytes(), &planted);
+    if (plant_status != cudaSuccess)
+    {
+        std::cerr << (planted ? "canary plant join: " : "canary plant: ")
+                  << cudaGetErrorString(plant_status) << '\n';
+        check_impl(false,
+            "plant_device_bytes(canary, 0, chunk_class_bytes()) == cudaSuccess",
+            __FILE__, __LINE__);
+        return;
+    }
 
     Plan p;
     p.plan_seq = 0;

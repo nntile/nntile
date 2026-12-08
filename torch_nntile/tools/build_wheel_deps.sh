@@ -15,7 +15,9 @@
 # Build libnntile + libtorch_nntile for torch_nntile wheel packaging.
 #
 # Two wheels come from the one source, told apart by NNTILE_WHEEL_VARIANT:
-# `cuda` (the default) builds with the CUDA device kind against CUDA torch;
+# `cuda` (the default) builds with the CUDA device kind against CUDA torch
+# and configures CMake with NNTILE_ENABLE_CUDA=ON, so a CUDA wheel is never
+# built without the kind: no compiler, no configure;
 # `sim` builds without CUDA against CPU-only torch (the +sim wheel: it
 # plans and times, and executes nothing), skips the CUDA toolkit, the
 # pip nvidia paths and the pip-CUDA link check, and configures CMake with
@@ -106,6 +108,7 @@ configure_nntile_cmake() {
         -B "${build_dir}"
         -DCMAKE_BUILD_TYPE=Release
         -DBUILD_TESTING=OFF
+        -DBUILD_LIBNNTILE=ON
         -DBUILD_LIBTORCH_NNTILE=ON
         -DCMAKE_PREFIX_PATH="${CMAKE_PREFIX_PATH}"
         -DPython3_EXECUTABLE="${python}"
@@ -131,7 +134,10 @@ configure_nntile_cmake() {
         # argument at all.
         cmake_args+=(-DNNTILE_ENABLE_CUDA=OFF)
     else
+        # The CUDA wheel asks for the device kind: at AUTO a missing
+        # compiler would build the wheel without it.
         cmake_args+=(
+            -DNNTILE_ENABLE_CUDA=ON
             -DCUDAToolkit_ROOT="${CUDA_HOME}"
         )
         if [ -n "${CMAKE_CUDA_COMPILER:-}" ]; then

@@ -8,7 +8,9 @@
 # the product (core.yml builds and runs the CUDA-free part of the tree). It
 # checks the properties that make this tree "2.0": the 2.0.0 header of
 # every file, the absence of the removed 1.x runtime and API, the
-# chunked-only kernel coverage, and the vendor-include rule.
+# chunked-only kernel coverage, the vendor-include rule, that a plant of
+# device memory, synchronous or on a default stream, sits in a helper
+# that joins it, and the scenarios of the build options.
 #
 # @version 2.0.0
 
@@ -32,7 +34,9 @@ jobs:
   invariants:
     name: Header, vendor and backend invariants
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # The build options' scenarios configure the tree many times, fetch
+    # the two test-only dependencies once and build the engine of it alone.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -87,3 +91,19 @@ jobs:
 
       - name: Vendor includes
         run: python3 tools/check_vendor_includes.py
+
+      - name: Synchronous device plants are joined
+        run: |
+          set -eu
+          python3 tools/check_sync_plants.py --self-test
+          python3 tools/check_sync_plants.py
+
+      # The build options' scenarios configure the tree and build the
+      # engine of it alone, with no device: the option logic under facts
+      # of its own, the CUDA toolkit among them, and the real tree where
+      # only the real tree shows a rule (a subproject, nnhaul configured
+      # on its own).
+      - name: Build options
+        run: |
+          set -eu
+          sh tools/test_cmake_options.sh
