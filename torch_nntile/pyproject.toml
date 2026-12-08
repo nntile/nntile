@@ -18,13 +18,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "torch_nntile"
-version = "2.0.0"
+# setup.py reads the version from TORCH_NNTILE_WHEEL_VERSION: 2.0.0 for
+# the CUDA wheel, 2.0.0+sim for the simulation wheel built from this
+# source without CUDA.
+dynamic = ["dependencies", "version"]
 description = "PyTorch device=nntile (PrivateUse1) backed by PyTorch autograd and libnntile"
 readme = "README.md"
 requires-python = ">=3.12"
-dynamic = ["dependencies"]
 
 [project.scripts]
+# Both wheels carry it. A daemon started from the simulation wheel
+# refuses an execution-mode init: that build registers no device kind.
 nntile-executiond = "torch_nntile.executiond:main"
 
 [project.optional-dependencies]
@@ -54,25 +58,29 @@ addopts = "-m 'not slow'"
 pythonpath = []
 markers = [
     "slow: slow tests (deselect with '-m \"not slow\"')",
+    "sim: simulate-only mode, valid in every build and on every runner (select with '-m \"sim\"')",
 ]
 
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["torch_nntile*"]
 
+# Two wheels from this one source, told apart by NNTILE_WHEEL_VARIANT,
+# which the job passes in: cuda (the default, the matrix entry as today)
+# and sim (built without CUDA, against CPU-only torch, version 2.0.0+sim).
+# The scripts under tools/ read the variant; the variables the manylinux
+# override sets for CUDA stay what they are for the cuda wheel and are
+# not read by the sim one.
 [tool.cibuildwheel]
 build = "cp312-*"
 skip = "*-musllinux* *-win* *-macosx*"
 build-frontend = "pip; args: --no-build-isolation"
 before-all = "bash {package}/tools/build_wheel_deps.sh \"$NNTILE_SOURCE_DIR\""
-before-build = [
-    "python -m pip install --upgrade pip",
-    "python -m pip install 'setuptools>=61,<82' wheel ninja numpy",
-    "python -m pip install 'torch==2.9.1' 'torchvision==0.24.1'",
-]
-test-command = "python {package}/tools/smoke_test_wheel.py"
+# The wrapper runs the smoke test and, for the sim wheel, the sim tests
+# against the checked-in cost profile.
+test-command = "bash {package}/tools/test_wheel.sh {package}"
 # nn.model.__init__ imports gpt2_minimal, which needs GPT2Config.
-test-requires = ["transformers<4.53"]
+test-requires = ["transformers<4.53", "pytest>=8.2", "numpy>=1.21"]
 
 [tool.cibuildwheel.environment]
 TORCH_NNTILE_WHEEL = "1"
@@ -87,15 +95,20 @@ OMP_NUM_THREADS = "1"
 [tool.cibuildwheel.linux]
 archs = ["x86_64"]
 manylinux-x86_64-image = "manylinux_2_28"
-# before-all already installed torch+cu128 (+ nvidia-*-cu12) into cp312.
-# Only reinstall if that stack is missing.
+# The only before-build: Linux is the one platform built (skip above).
+# before-all already installed torch into cp312: the CUDA stack for the
+# CUDA wheel (torch+cu128 and the nvidia packages), CPU-only torch for
+# the simulation wheel. Only reinstall if that stack is missing.
 before-build = [
     "python -m pip install --upgrade pip",
     "python -m pip install --no-cache-dir 'setuptools>=61,<82' wheel ninja numpy",
     "bash {package}/tools/ensure_torch_cuda.sh",
 ]
-# Fresh test venv: one cu128 torch install (pulls nvidia-* transitively).
-# Wheel install_requires also declare nvidia-* for CUDA builds.
+# Fresh test venv, one torch install: cibuildwheel 4.1.0, the version the
+# job pins, runs the script there before it installs the wheel, as the
+# job's log shows (cu128 pulls nvidia-* transitively; the simulation
+# wheel takes CPU-only torch and no torchvision), and the wheel's
+# install_requires are then already satisfied.
 before-test = [
     "bash {package}/tools/ensure_torch_cuda.sh",
 ]

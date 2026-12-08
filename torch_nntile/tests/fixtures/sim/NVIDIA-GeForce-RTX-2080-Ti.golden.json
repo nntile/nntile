@@ -1,0 +1,27 @@
+{
+  "allowed_unpriced_acts": [],
+  "devices": {
+    "0": "cuda",
+    "1": "host"
+  },
+  "ops_by_kind": {
+    "copy": 1231,
+    "tile_op": 1013
+  },
+  "ops_by_lane": {
+    "chan(0,1)": {
+      "copy": 516
+    },
+    "chan(1,0)": {
+      "copy": 715
+    },
+    "exec(0)": {
+      "tile_op": 970
+    },
+    "exec(1)": {
+      "tile_op": 43
+    }
+  },
+  "plans": 50,
+  "run_makespan": 41221.527335077684
+}

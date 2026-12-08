@@ -1,0 +1,35 @@
+{
+  "batches": 94,
+  "plans_with_a_timed_op": 91,
+  "ops_by_lane": {
+    "chan(0,1)": {
+      "copy": 374
+    },
+    "chan(1,0)": {
+      "copy": 506
+    },
+    "exec(0)": {
+      "tile_op": 970
+    },
+    "exec(1)": {
+      "tile_op": 43
+    }
+  },
+  "upload_plan_pairs": 41,
+  "host_op_only_plans": 43,
+  "one_host_to_device_copy_plans": 41,
+  "training_step_plans": [
+    {
+      "tile_op": 333,
+      "copies": 224
+    },
+    {
+      "tile_op": 296,
+      "copies": 264
+    },
+    {
+      "tile_op": 296,
+      "copies": 263
+    }
+  ]
+}

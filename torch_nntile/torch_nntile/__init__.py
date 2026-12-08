@@ -188,9 +188,11 @@ def init_context(
 ) -> None:
     """Configure NNHaul workers, or connect to nntile-server.
 
-    torch_nntile starts NNHaul with one CUDA worker. Select the GPU with
-    ``CUDA_VISIBLE_DEVICES``. There are no CPU-worker or disk
-    out-of-core arguments in 2.0.
+    torch_nntile starts NNHaul with one compute worker, a CUDA worker;
+    select the GPU with ``CUDA_VISIBLE_DEVICES``. The simulation wheel
+    (``+sim``) has no device kind and starts a context with
+    ``simulate=True`` only.
+    There are no CPU-worker or disk out-of-core arguments in 2.0.
 
     When ``NNTILE_SERVER_SOCKET`` is set, this process is a platform
     kernel: no local NNHaul, no hardware knobs. ``.to("nntile")``

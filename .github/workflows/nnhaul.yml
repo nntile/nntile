@@ -185,7 +185,14 @@ jobs:
             exit 1
           fi
           cd /tmp
+          # The smoke run is also the cost-profile harvest: its profile
+          # and its trace go to the workspace (HOME here is a tmpfs), for
+          # the fixture of the simulation tests. Those two variables are
+          # all the harvest adds; the command line is the smoke's own.
+          mkdir -p "${GITHUB_WORKSPACE}/ci-harvest"
           start=$(date +%s)
+          NNHAUL_PROFILE_PATH="${GITHUB_WORKSPACE}/ci-harvest/gpt2-smoke.profile" \
+          NNHAUL_TRACE="${GITHUB_WORKSPACE}/ci-harvest/gpt2-smoke.trace.json" \
           NNTILE_ENABLE_LOCAL_COMPILER=1 PYTHONPATH=/tmp/testenv python3 \
             "$GITHUB_WORKSPACE/torch_nntile/examples/train_gpt2.py" train \
             --config "$GITHUB_WORKSPACE/torch_nntile/examples/gpt2_hf_tiny_config.json" \
@@ -207,6 +214,35 @@ jobs:
             echo "GPT-2 smoke regression: ${elapsed}s > 180s" >&2
             exit 1
           fi
+
+      # What the smoke run measured: the statistics of its trace go to the
+      # job log, and the profile and the trace go to an artifact named
+      # after the GPU. A maintainer copies them into
+      # torch_nntile/tests/fixtures/sim/ as the simulation tests' fixture;
+      # no job ever commits one.
+      - name: GPT-2 smoke harvest
+        id: harvest
+        shell: bash
+        run: |
+          set -eu
+          # The artifact must carry both files: the trace is read by the
+          # tool below, the profile is looked for here.
+          test -s "$GITHUB_WORKSPACE/ci-harvest/gpt2-smoke.profile"
+          python3 "$GITHUB_WORKSPACE/nnhaul/tools/trace_stats.py" \
+            "$GITHUB_WORKSPACE/ci-harvest/gpt2-smoke.trace.json"
+          # The step's shell runs with pipefail: a failing nvidia-smi must
+          # not fail the job, the artifact is then named after no GPU.
+          gpu="$( (nvidia-smi --query-gpu=name --format=csv,noheader \
+              2>/dev/null || true) \
+            | head -1 | tr -d '\n' | tr -c 'A-Za-z0-9._-' '-')"
+          echo "gpu=${gpu:-gpu}" >> "${GITHUB_OUTPUT}"
+          ls -la "$GITHUB_WORKSPACE/ci-harvest"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gpt2-smoke-harvest-${{ steps.harvest.outputs.gpu }}
+          path: ci-harvest
+          if-no-files-found: error
 
       # The remote-engine tests spawn their own daemons and client
       # processes. Run them in a fresh pytest process with a capped local

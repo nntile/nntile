@@ -13,9 +13,13 @@
 
 # Contributing to NNTile
 
-NNTile 2.0 is CUDA-only and NNHaul-only. Contributions must keep that
-contract: no alternate runtime, no CPU backend, no torch-native/ATen-on-nntile
-family, and chunked kernels only.
+NNTile 2.0 has one runtime, NNHaul, and one device kind that executes
+today, CUDA. Contributions must keep that contract: no alternate runtime,
+no torch-native/ATen-on-nntile family, and chunked kernels only. A new
+device kind is a worker module (`nnhaul/worker.hh`), registered or
+loaded; the core build and the simulation wheel keep the tree honest
+about it, and a change that makes either need a CUDA toolkit is a
+regression.
 
 ## Build and test
 
@@ -39,11 +43,26 @@ hosted runner.
 `torch_nntile` exposes `torch_nntile.nn` only. Stock `torch.nn` / HuggingFace
 models on `device="nntile"` are out of scope for 2.0.
 
+Two wheels come from the one package: the CUDA wheel, `torch_nntile-2.0.0`,
+which runs on a GPU, and the simulation wheel, `torch_nntile-2.0.0+sim`,
+built without CUDA against CPU-only torch. It replays a workload from the
+cost profile at `NNHAUL_PROFILE_PATH` and executes nothing (in the CUDA
+wheel, `init_context(simulate=True)` starts the same simulation);
+`torch_nntile.built_with_cuda()` tells the two apart.
+
 ```bash
 export LD_LIBRARY_PATH="$PWD/build-nnhaul/nntile:$PWD/build-nnhaul/nnhaul:$PWD/build-nnhaul/torch_nntile:${LD_LIBRARY_PATH:-}"
 python3 -m pip install build-nnhaul/wheelhouse/torch_nntile-*.whl
 python3 torch_nntile/tools/smoke_test_wheel.py
 ```
+
+`bash torch_nntile/tools/test_wheel.sh torch_nntile` is the wheel workflow's
+test: the smoke test, and for a build without CUDA also the sim tests
+(`pytest -m "sim and not slow"`), which need no GPU in either build. To run
+that selection by hand on the CUDA wheel without a GPU, run that pytest
+command with `NNTILE_TEST_MODE=sim` set, as the script does for the
+simulation wheel (the script itself stops at the smoke test for a CUDA
+wheel): the variable makes the test session's own context simulated.
 
 ### Wheel smoke (no GPU; before a release)
 

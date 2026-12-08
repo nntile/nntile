@@ -26,8 +26,12 @@ One Python surface:
   `functional` (autograd functions), `module` (`nn.Module` subclasses),
   `model` (full models built from those modules).
 
-Stock `torch.nn` / `torch.nn.functional` on `device="nntile"` and CPU/macOS
-products are not part of NNTile 2.0.
+Stock `torch.nn` / `torch.nn.functional` on `device="nntile"`, a product
+that executes on a CPU, and macOS products are not part of NNTile 2.0.
+
+The simulation wheel `torch_nntile-2.0.0+sim` is built without CUDA for a
+machine without one: it replays a workload from a cost profile and
+executes nothing ([build/README.md](build/README.md#simulation-wheel-no-cuda-toolkit)).
 
 ## Quick start
 
@@ -73,6 +77,9 @@ Package-level docs also live next to the code:
 - CPU RAM: 1 GB.
 - CUDA GPU VRAM: 1 GB.
 - Hard Drive: 64 GB.
+
+The simulation wheel needs none of the CUDA items: CPU-only torch, and a
+cost profile to replay.
 
 ### Testing and comparing against Pytorch requires additionally
 

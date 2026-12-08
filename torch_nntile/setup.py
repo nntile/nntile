@@ -18,8 +18,9 @@ except ImportError as exc:  # pragma: no cover - build-time guard
     raise SystemExit(
         "torch_nntile requires PyTorch to build the native extension.\n"
         "Install the pinned ABI first, then retry:\n"
-        "  pip install 'torch==2.9.1' 'torchvision==0.24.1'\n"
-        "The nntile wheel itself is CUDA-only."
+        "  pip install 'torch==2.9.1'\n"
+        "Any index serves: the CPU index for the simulation wheel, a CUDA\n"
+        "index for the CUDA wheel."
     ) from exc
 
 from setuptools import find_packages, setup
@@ -253,16 +254,17 @@ def _nlohmann_include_dir(nntile_lib_dir: Path, torch_lib_dir: Path) -> str:
 
 
 def _nntile_extension_kwargs() -> dict:
-    """Build kwargs for torch_nntile._C (links libtorch_nntile + libnntile)."""
+    """Build kwargs for torch_nntile._C (links libtorch_nntile + libnntile).
+
+    The linked libnntile decides the wheel's variant: with the CUDA
+    device kind it is the CUDA wheel; without it the simulation wheel
+    (``2.0.0+sim``), which plans and times and executes nothing.
+    """
     nntile_lib_dir, torch_lib_dir, nntile_inc, nntile_source = _resolve_lib_layout()
     built_with_cuda = _nntile_built_with_cuda(nntile_inc)
-    if not built_with_cuda:
-        raise SystemExit(
-            "NNTile 2.0 requires a CUDA libnntile: the linked prefix "
-            "reports no CUDA support"
-        )
     _write_build_info(built_with_cuda)
-    print("libnntile CUDA: ON (BUILT_WITH_CUDA=True)")
+    print(f"libnntile CUDA: {'ON' if built_with_cuda else 'OFF'} "
+          f"(BUILT_WITH_CUDA={built_with_cuda})")
 
     cxx_standard = os.environ.get("TORCH_NNTILE_CXX_STANDARD", "c++17")
     extra_compile_args = [f"-std={cxx_standard}"]
@@ -291,7 +293,9 @@ def _nntile_extension_kwargs() -> dict:
         extra_link_args.append(f"-Wl,-rpath,{nntile_lib_dir}")
         extra_link_args.append(f"-Wl,-rpath,{torch_lib_dir}")
 
-    include_dirs.extend(_cuda_include_dirs())
+    # Only the CUDA wheel compiles against the CUDA headers.
+    if built_with_cuda:
+        include_dirs.extend(_cuda_include_dirs())
 
     return {
         "define_macros": define_macros,
@@ -321,9 +325,21 @@ _linux_nvidia_requires = [
     f"nvidia-nvjitlink-cu12>=12.8.93; {_linux_marker}",
     f"nvidia-cuda-runtime-cu12>=12.8.90; {_linux_marker}",
 ]
-_install_requires = [_torch_requires, _torchvision_requires]
+_install_requires = [_torch_requires]
 if _built_with_cuda:
-    _install_requires.extend(_linux_nvidia_requires)
+    _install_requires.extend([_torchvision_requires, *_linux_nvidia_requires])
+
+if os.environ.get("TORCH_NNTILE_WHEEL") == "1":
+    # Two variants, two file names: a wheel built without CUDA that kept
+    # the plain version would be filed as the CUDA wheel.
+    _is_sim_wheel = "+sim" in _wheel_version
+    if _is_sim_wheel == _built_with_cuda:
+        raise SystemExit(
+            "torch_nntile: the wheel's version and its linked libnntile "
+            f"disagree: TORCH_NNTILE_WHEEL_VERSION={_wheel_version!r} "
+            f"with BUILT_WITH_CUDA={_built_with_cuda}. The simulation "
+            "wheel is versioned 2.0.0+sim; the CUDA wheel 2.0.0."
+        )
 
 setup(
     name="torch_nntile",

@@ -41,8 +41,37 @@ print(
     f"BUILT_WITH_CUDA={torch_nntile.built_with_cuda()}"
 )
 
-# The wheel is the CUDA product: classic torch_nntile.nn ops on one device.
-# A wheel-build runner without a GPU verifies the artifact and skips compute.
+# Two wheels from one source. The CUDA wheel runs the classic
+# torch_nntile.nn ops on one device, and a wheel-build runner without a
+# GPU verifies the artifact and skips compute. The simulation wheel has
+# no device kind at all: it plans and times the same ops, so its smoke
+# run is a simulated one and needs no GPU.
+if not torch_nntile.built_with_cuda():
+    torch_nntile.init_context(
+        ncuda=1, verbose=0, cpu_fallback=False, simulate=True
+    )
+    with torch.no_grad():
+        x = torch.tensor([-1.0, 2.0, -3.0], dtype=torch.float32).to("nntile")
+    out = functional.relu(x)
+    del out
+    torch_nntile.compile_graph()
+    torch_nntile.run()
+    torch_nntile.wait()
+    if not torch_nntile.is_simulated():
+        raise SystemExit(
+            "torch_nntile smoke: the simulation wheel did not start a "
+            "simulated runtime"
+        )
+    result = torch_nntile.simulation_result()
+    if not result["has_plans"]:
+        raise SystemExit("torch_nntile smoke: the simulated run planned nothing")
+    torch_nntile.shutdown_context()
+    print(
+        "torch_nntile smoke: simulated relu OK "
+        f"({len(result['plans'])} plans, {len(result['trace'])} timed ops)"
+    )
+    raise SystemExit(0)
+
 if not torch.cuda.is_available():
     print("torch_nntile smoke: no CUDA device; skipping compute leg")
     raise SystemExit(0)

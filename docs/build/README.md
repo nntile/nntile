@@ -13,16 +13,19 @@
 
 # Building NNTile 2.0
 
-NNTile 2.0 is CUDA-only, NNHaul-only, and chunked-only: CUDA is the one
-compute kind. There is no CPU product and no macOS product. The tree also
-builds without a CUDA toolkit (see *Core build*): no device kind is
-linked there; that build plans, checks and simulates.
+NNTile 2.0 is NNHaul-only and chunked-only: CUDA is the one device kind
+that executes. There is no product that executes on a CPU, and no macOS
+product. The tree builds without a CUDA toolkit in two shapes: the core
+(see *Core build*), which plans, checks and simulates, and the simulation
+wheel built over it.
 
 ## Requirements
 
 - CMake >= 3.24, Ninja, a C++17 compiler
-- CUDA toolkit with `nvcc` and cuBLAS (not for the core build)
-- LibTorch (PyTorch) when building `torch_nntile`
+- CUDA toolkit with `nvcc` and cuBLAS (not for the core build or the
+  simulation wheel)
+- LibTorch (PyTorch) when building `torch_nntile`: a CUDA build for the
+  CUDA wheel, a CPU build for the simulation wheel
 - Python 3.12 for the wheel
 
 ## Product build
@@ -52,6 +55,24 @@ product: `libnnhaul` and `libnntile` with no CUDA library, and the test
 tree. Such a build plans, checks and simulates: no device kind is
 linked, until one is registered or loaded. `ctest --preset core` runs
 the tier0 and tier1 suites, the tests that need no device.
+
+## Simulation wheel (no CUDA toolkit)
+
+The torch products over the core, against CPU-only torch: the same
+`torch_nntile` package, as the wheel `torch_nntile-2.0.0+sim`. It replays a
+workload from a cost profile and executes nothing.
+
+```bash
+TORCH_PREFIX=$(python3 -c 'import torch; print(torch.utils.cmake_prefix_path)')
+cmake -S . -B build-sim -GNinja -DNNTILE_ENABLE_CUDA=OFF \
+  -DCMAKE_PREFIX_PATH="$TORCH_PREFIX" -DTORCH_NNTILE_WHEEL_VERSION=2.0.0+sim
+cmake --build build-sim -j --target torch_nntile_wheel
+```
+
+The wheel workflow builds it on a hosted runner with
+`NNTILE_WHEEL_VARIANT=sim` (`torch_nntile/tools/build_wheel_deps.sh`) and
+tests it there with `torch_nntile/tools/test_wheel.sh`. Like the local
+CUDA wheel below, the local one is not self-contained.
 
 ## Libnntile only
 

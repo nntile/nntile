@@ -184,7 +184,7 @@ of a running codelet in [include/nnhaul/cuda.hh](include/nnhaul/cuda.hh).
 ## Build and installation
 
 Requirements: CMake ≥ 3.18, a C++17 compiler, the CUDA toolkit
-(compiler and runtime).
+(compiler and runtime; none for the build without a device kind, below).
 
 ### Building on a CUDA host
 
@@ -212,7 +212,9 @@ No device kind is linked in that build. It plans, checks and simulates
 refused until a kind is registered (`register_worker()`) or loaded
 (`NNHAUL_WORKERS`). The suites that need a device are not selected: run
 the ones that need none by their labels, as the parent tree's `core`
-preset does.
+preset does. NNTile's simulation wheel is this build under the torch
+products: it plans and times `torch_nntile` workloads from a cost profile
+and executes nothing (the parent tree's `docs/build/README.md`).
 
 ### Standalone build and install
 
@@ -463,6 +465,9 @@ dependency.
   chunk class, tile decomposition, tails, and what a codelet receives.
 - [docs/planner-api.md](docs/planner-api.md) — the public planner
   interface and the example planner (`NNHAUL_PLANNER`).
+- [docs/simulation.md](docs/simulation.md) — plan simulation: the cost
+  profile, whole-program mode, the `PlanSimulator`, and replaying a
+  workload from a harvested profile.
 - [docs/traces.md](docs/traces.md) — the trace manual: lanes, format,
   enabling, clocks, overhead, analyzer and viewers.
 - [docs/examples/](docs/examples/) — a worked trace and its offline

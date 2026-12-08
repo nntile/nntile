@@ -16,6 +16,12 @@
 PyTorch `device="nntile"`, backed by PyTorch autograd and NNTile 2.0's
 NNHaul runtime. One CUDA GPU per process; chunk-addressable kernels.
 
+Two wheels come from the one source: `torch_nntile-2.0.0`, which runs on
+a GPU, and the simulation wheel `torch_nntile-2.0.0+sim`, built without
+CUDA against CPU-only torch. The simulation wheel replays a workload from
+a cost profile and executes nothing; `torch_nntile.built_with_cuda()`
+tells the two apart.
+
 ## Surface
 
 Only `torch_nntile.nn` is supported:
@@ -24,8 +30,8 @@ Only `torch_nntile.nn` is supported:
 - `torch_nntile.nn.module` — classic modules
 - `torch_nntile.nn.model` — full models (`GPT2LMHead`, `Llama`, `BERT`, …)
 
-Stock `torch.nn`/`F.*` on `device="nntile"`, CPU/macOS, and flash SDPA are
-not part of NNTile 2.0.
+Stock `torch.nn`/`F.*` on `device="nntile"`, executing on a CPU, macOS,
+and flash SDPA are not part of NNTile 2.0.
 
 ## Build
 

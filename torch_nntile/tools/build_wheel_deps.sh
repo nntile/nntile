@@ -14,8 +14,15 @@
 
 # Build libnntile + libtorch_nntile for torch_nntile wheel packaging.
 #
+# Two wheels come from the one source, told apart by NNTILE_WHEEL_VARIANT:
+# `cuda` (the default) builds with the CUDA device kind against CUDA torch;
+# `sim` builds without CUDA against CPU-only torch (the +sim wheel: it
+# plans and times, and executes nothing), skips the CUDA toolkit, the
+# pip nvidia paths and the pip-CUDA link check, and configures CMake with
+# NNTILE_ENABLE_CUDA=OFF.
+#
 # Default (cibuildwheel before-all): compile shared libs only; cibuildwheel
-# then builds the Python extension and runs tools/smoke_test_wheel.py.
+# then builds the Python extension and runs tools/test_wheel.sh.
 #
 # Optional: TORCH_NNTILE_CMAKE_WHEEL=1 also builds the wheel via CMake target
 # torch_nntile_wheel (BUILD_TORCH_NNTILE) into TORCH_NNTILE_WHEELHOUSE.
@@ -37,6 +44,14 @@ wheelhouse_out="${TORCH_NNTILE_WHEELHOUSE:-${repo_root}/wheelhouse}"
 jobs="${CMAKE_BUILD_PARALLEL_LEVEL:-2}"
 os_name="$(uname -s)"
 cmake_wheel="${TORCH_NNTILE_CMAKE_WHEEL:-0}"
+variant="${NNTILE_WHEEL_VARIANT:-cuda}"
+case "${variant}" in
+    cuda|sim) ;;
+    *)
+        echo "NNTILE_WHEEL_VARIANT=${variant}: expected cuda or sim" >&2
+        exit 1
+        ;;
+esac
 
 install_linux_packages() {
     if command -v dnf >/dev/null 2>&1; then
@@ -63,6 +78,18 @@ install_python_wheel_tools() {
     "${python}" -m pip install --upgrade pip
     "${python}" -m pip install --no-cache-dir "setuptools>=61" wheel ninja numpy
     "${python}" -m pip install --no-cache-dir auditwheel patchelf
+}
+
+# The simulation wheel's torch: CPU-only, from TORCH_CUDA_INDEX (the job
+# sets the CPU index for the sim variant), and no torchvision. Exports
+# TORCH_PREFIX, as the CUDA environment script does for the other wheel.
+setup_torch_cpu_env() {
+    local python="$1"
+    local index="${TORCH_CUDA_INDEX:-https://download.pytorch.org/whl/cpu}"
+    "${python}" -m pip install --no-cache-dir numpy
+    "${python}" -m pip install --no-cache-dir "torch==${TORCH_VERSION:-2.9.1}" \
+        --index-url "${index}"
+    export TORCH_PREFIX="$("${python}" -c 'import torch; print(torch.utils.cmake_prefix_path)')"
 }
 
 configure_nntile_cmake() {
@@ -99,63 +126,69 @@ configure_nntile_cmake() {
         cmake_args+=(-DBUILD_TORCH_NNTILE=OFF)
     fi
 
-    cmake_args+=(
-        -DCUDAToolkit_ROOT="${CUDA_HOME}"
-    )
-    if [ -n "${CMAKE_CUDA_COMPILER:-}" ]; then
-        cmake_args+=(-DCMAKE_CUDA_COMPILER="${CMAKE_CUDA_COMPILER}")
-    elif [ -n "${CUDA_HOME:-}" ]; then
-        cmake_args+=(-DCMAKE_CUDA_COMPILER="${CUDA_HOME}/bin/nvcc")
-    fi
-    if [ "${NNTILE_CUDA_FROM_PIP:-0}" = "1" ] \
-        || [ -n "${NVIDIA_CUBLAS_LIBRARY_PATH:-}" ]; then
-        cmake_args+=(-DNNTILE_CUDA_FROM_PIP=ON)
-        if [ -n "${NVIDIA_CUBLAS_LIBRARY_PATH:-}" ]; then
-            cmake_args+=(
-                -DNVIDIA_CUBLAS_INCLUDE_PATH="${NVIDIA_CUBLAS_INCLUDE_PATH}"
-                -DNVIDIA_CUBLAS_LIBRARY_PATH="${NVIDIA_CUBLAS_LIBRARY_PATH}"
-            )
+    if [ "${variant}" = "sim" ]; then
+        # The simulation wheel: no device kind, no toolkit, no CUDA
+        # argument at all.
+        cmake_args+=(-DNNTILE_ENABLE_CUDA=OFF)
+    else
+        cmake_args+=(
+            -DCUDAToolkit_ROOT="${CUDA_HOME}"
+        )
+        if [ -n "${CMAKE_CUDA_COMPILER:-}" ]; then
+            cmake_args+=(-DCMAKE_CUDA_COMPILER="${CMAKE_CUDA_COMPILER}")
+        elif [ -n "${CUDA_HOME:-}" ]; then
+            cmake_args+=(-DCMAKE_CUDA_COMPILER="${CUDA_HOME}/bin/nvcc")
         fi
-        if [ -n "${NVIDIA_CUDA_RUNTIME_LIBRARY_PATH:-}" ]; then
-            cmake_args+=(
-                -DNVIDIA_CUDA_RUNTIME_INCLUDE_PATH="${NVIDIA_CUDA_RUNTIME_INCLUDE_PATH}"
-                -DNVIDIA_CUDA_RUNTIME_LIBRARY_PATH="${NVIDIA_CUDA_RUNTIME_LIBRARY_PATH}"
-            )
-        fi
-        # Thin toolkit has no libnvrtc; Torch links CUDA_nvrtc_LIBRARY.
-        if [ -n "${CUDA_nvrtc_LIBRARY:-}" ]; then
-            cmake_args+=(-DCUDA_nvrtc_LIBRARY="${CUDA_nvrtc_LIBRARY}")
-        elif [ -n "${NVIDIA_CUDA_NVRTC_LIBRARY_PATH:-}" ]; then
-            nvrtc_so="$(
-                ls -1 "${NVIDIA_CUDA_NVRTC_LIBRARY_PATH}"/libnvrtc.so* \
-                    2>/dev/null | head -1 || true
-            )"
-            if [ -n "${nvrtc_so}" ]; then
-                cmake_args+=(-DCUDA_nvrtc_LIBRARY="${nvrtc_so}")
+        if [ "${NNTILE_CUDA_FROM_PIP:-0}" = "1" ] \
+            || [ -n "${NVIDIA_CUBLAS_LIBRARY_PATH:-}" ]; then
+            cmake_args+=(-DNNTILE_CUDA_FROM_PIP=ON)
+            if [ -n "${NVIDIA_CUBLAS_LIBRARY_PATH:-}" ]; then
+                cmake_args+=(
+                    -DNVIDIA_CUBLAS_INCLUDE_PATH="${NVIDIA_CUBLAS_INCLUDE_PATH}"
+                    -DNVIDIA_CUBLAS_LIBRARY_PATH="${NVIDIA_CUBLAS_LIBRARY_PATH}"
+                )
+            fi
+            if [ -n "${NVIDIA_CUDA_RUNTIME_LIBRARY_PATH:-}" ]; then
+                cmake_args+=(
+                    -DNVIDIA_CUDA_RUNTIME_INCLUDE_PATH="${NVIDIA_CUDA_RUNTIME_INCLUDE_PATH}"
+                    -DNVIDIA_CUDA_RUNTIME_LIBRARY_PATH="${NVIDIA_CUDA_RUNTIME_LIBRARY_PATH}"
+                )
+            fi
+            # Thin toolkit has no libnvrtc; Torch links CUDA_nvrtc_LIBRARY.
+            if [ -n "${CUDA_nvrtc_LIBRARY:-}" ]; then
+                cmake_args+=(-DCUDA_nvrtc_LIBRARY="${CUDA_nvrtc_LIBRARY}")
+            elif [ -n "${NVIDIA_CUDA_NVRTC_LIBRARY_PATH:-}" ]; then
+                nvrtc_so="$(
+                    ls -1 "${NVIDIA_CUDA_NVRTC_LIBRARY_PATH}"/libnvrtc.so* \
+                        2>/dev/null | head -1 || true
+                )"
+                if [ -n "${nvrtc_so}" ]; then
+                    cmake_args+=(-DCUDA_nvrtc_LIBRARY="${nvrtc_so}")
+                fi
+            fi
+            if [ -n "${CMAKE_LIBRARY_PATH:-}" ]; then
+                cmake_args+=(-DCMAKE_LIBRARY_PATH="${CMAKE_LIBRARY_PATH}")
+            fi
+            # Torch cuda.cmake looks for cublas_v2.h under CUDA_HOME only.
+            if [ -n "${NVIDIA_CUBLAS_INCLUDE_PATH:-}" ] \
+                && [ -n "${CUDA_HOME:-}" ] \
+                && [ -f "${NVIDIA_CUBLAS_INCLUDE_PATH}/cublas_v2.h" ] \
+                && [ ! -e "${CUDA_HOME}/include/cublas_v2.h" ]; then
+                ln -sfn "${NVIDIA_CUBLAS_INCLUDE_PATH}/cublas_v2.h" \
+                    "${CUDA_HOME}/include/cublas_v2.h"
+                if [ -f "${NVIDIA_CUBLAS_INCLUDE_PATH}/cublas_api.h" ]; then
+                    ln -sfn "${NVIDIA_CUBLAS_INCLUDE_PATH}/cublas_api.h" \
+                        "${CUDA_HOME}/include/cublas_api.h"
+                fi
+                if [ -f "${NVIDIA_CUBLAS_INCLUDE_PATH}/cublas.h" ]; then
+                    ln -sfn "${NVIDIA_CUBLAS_INCLUDE_PATH}/cublas.h" \
+                        "${CUDA_HOME}/include/cublas.h"
+                fi
             fi
         fi
-        if [ -n "${CMAKE_LIBRARY_PATH:-}" ]; then
-            cmake_args+=(-DCMAKE_LIBRARY_PATH="${CMAKE_LIBRARY_PATH}")
+        if [ -n "${CMAKE_CUDA_ARCHITECTURES:-}" ]; then
+            cmake_args+=(-DCMAKE_CUDA_ARCHITECTURES="${CMAKE_CUDA_ARCHITECTURES}")
         fi
-        # Torch cuda.cmake looks for cublas_v2.h under CUDA_HOME only.
-        if [ -n "${NVIDIA_CUBLAS_INCLUDE_PATH:-}" ] \
-            && [ -n "${CUDA_HOME:-}" ] \
-            && [ -f "${NVIDIA_CUBLAS_INCLUDE_PATH}/cublas_v2.h" ] \
-            && [ ! -e "${CUDA_HOME}/include/cublas_v2.h" ]; then
-            ln -sfn "${NVIDIA_CUBLAS_INCLUDE_PATH}/cublas_v2.h" \
-                "${CUDA_HOME}/include/cublas_v2.h"
-            if [ -f "${NVIDIA_CUBLAS_INCLUDE_PATH}/cublas_api.h" ]; then
-                ln -sfn "${NVIDIA_CUBLAS_INCLUDE_PATH}/cublas_api.h" \
-                    "${CUDA_HOME}/include/cublas_api.h"
-            fi
-            if [ -f "${NVIDIA_CUBLAS_INCLUDE_PATH}/cublas.h" ]; then
-                ln -sfn "${NVIDIA_CUBLAS_INCLUDE_PATH}/cublas.h" \
-                    "${CUDA_HOME}/include/cublas.h"
-            fi
-        fi
-    fi
-    if [ -n "${CMAKE_CUDA_ARCHITECTURES:-}" ]; then
-        cmake_args+=(-DCMAKE_CUDA_ARCHITECTURES="${CMAKE_CUDA_ARCHITECTURES}")
     fi
 
     if [ "${os_name}" = "Darwin" ]; then
@@ -171,6 +204,10 @@ configure_nntile_cmake() {
 }
 
 assert_pip_cuda_link() {
+    # The simulation wheel links no CUDA library: nothing to assert.
+    if [ "${variant}" = "sim" ]; then
+        return 0
+    fi
     if [ "${NNTILE_ASSERT_PIP_CUDA:-1}" != "1" ]; then
         return 0
     fi
@@ -227,12 +264,16 @@ build_wheel_with_cmake() {
 case "${os_name}" in
     Linux)
         install_linux_packages
-        # shellcheck disable=SC1091
-        source "${script_dir}/install_linux_cuda_toolkit.sh"
-        # shellcheck disable=SC1091
-        source "${script_dir}/setup_torch_cuda_env.sh"
-        export CMAKE_CUDA_COMPILER="${CUDA_HOME}/bin/nvcc"
         python="$("${script_dir}/wheel_python.sh")"
+        if [ "${variant}" = "sim" ]; then
+            setup_torch_cpu_env "${python}"
+        else
+            # shellcheck disable=SC1091
+            source "${script_dir}/install_linux_cuda_toolkit.sh"
+            # shellcheck disable=SC1091
+            source "${script_dir}/setup_torch_cuda_env.sh"
+            export CMAKE_CUDA_COMPILER="${CUDA_HOME}/bin/nvcc"
+        fi
         install_python_wheel_tools "${python}"
         export TORCH_NNTILE_PYTHON="${python}"
         ;;
