@@ -65,11 +65,24 @@ in-tree planner's output.
 
 ## Loading
 
+A host with a planner of its own sets it in process (`nnhaul::set_planner`
+is declared in `<nnhaul/planner.hh>`):
+
+```cpp
+nnhaul::set_planner(&my_planner);   // borrowed, never destroyed
+nnhaul::set_planner(nullptr);       // back to NNHAUL_PLANNER, else the LRU
+```
+
+The pointer is read at every engine initialization (`init`,
+`init_simulated`), so a planner set after the first runtime is taken by the
+next. It must outlive every runtime that took it. A planner in a shared
+library is named by the environment:
+
 ```
 NNHAUL_PLANNER=/path/to/libmyplanner.so
 ```
 
-The library exports two symbols:
+It applies only while nothing was set. The library exports two symbols:
 
 ```cpp
 extern "C" std::uint32_t nnhaul_planner_api_version();   // planner::kApiVersion
@@ -90,8 +103,8 @@ process that also runs the engine.
 The loader refuses a missing symbol, a version mismatch, or a null
 planner, naming the expected and found versions. The planner object is
 owned by the plugin and must outlive every batch (a process-lifetime
-singleton is the expected shape). With `NNHAUL_PLANNER` unset, the in-tree
-LRU planner runs.
+singleton is the expected shape). With neither a set planner nor
+`NNHAUL_PLANNER`, the in-tree LRU planner runs.
 
 ## Writing one
 
@@ -115,9 +128,15 @@ end (ctest target `nnhaul_engine_external_planner`).
 
 ## Limits of v1
 
-- One planner per process; it is selected once at engine initialization.
-  The instance may serve several Runtimes, so `plan()` must be
-  thread-safe.
+- One planner per runtime: every batch a runtime plans is the work of the
+  one selected at its initialization — the one `set_planner` named, else the
+  one `NNHAUL_PLANNER` names, else the in-tree LRU planner. (The engine
+  plans retirements itself, at a close with no batch and at shutdown, and
+  asks no planner for those.) The runtimes of a process need not share one:
+  each takes the one selected when it starts, and a host may give each its
+  own through `set_planner`. A plugin is one instance for them all, loaded
+  once per path string. The instance may serve several Runtimes, so
+  `plan()` must be thread-safe.
 - The in-tree LRU planner predates this interface: it consumes the
   concrete `NodeInventory`/`TileTable` and only its output goes through
   `Sink`. A third-party planner gets the real `Topology` accessors; the

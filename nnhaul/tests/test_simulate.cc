@@ -3,8 +3,10 @@
  *
  * @file tests/test_simulate.cc
  * Simulate-only mode and the public PlanSimulator: one kind or several,
- * none of them linked. Simulation cases make no CUDA device call; the
- * few collection cases skip without a device.
+ * none of them linked; and the planner set_planner names, which the next
+ * runtime takes. Simulation cases make no CUDA device call; the few that
+ * need a device (two that collect its samples, one that plans a batch
+ * through the planner set in process) skip without one.
  *
  * @version 2.0.0
  * */
@@ -15,10 +17,11 @@
 #include "knobs.hh"
 
 #include "nnhaul/plan_simulator.hh"
+#include "nnhaul/planner.hh"
 #include "nnhaul/profile.hh"
 #include "nnhaul/simulate.hh"
 #include "nnhaul/test_hooks.hh"
-// The CUDA runtime is needed by the two device-gated cases only; they
+// The CUDA runtime is needed by the three device-gated cases only; they
 // exist when the CUDA device kind is built.
 #ifdef NNHAUL_CUDA_BACKEND
 #include <cuda_runtime.h>
@@ -33,6 +36,7 @@
 #include <limits>
 #include <map>
 #include <string>
+#include <thread>
 #include <unistd.h>
 
 namespace
@@ -575,6 +579,234 @@ void test_env_init_simulation()
 }
 
 
+// A planner that plans nothing: the engine's own check then refuses the
+// plan and names the planner.
+class EmptyPlanner final: public nnhaul::planner::Planner
+{
+  public:
+    explicit EmptyPlanner(char const *planner_name = "test.empty"):
+        name_(planner_name)
+    {
+    }
+
+    char const *name() const override
+    {
+        return name_;
+    }
+
+    void plan(nnhaul::PlanRequest const &, nnhaul::planner::Topology const &,
+        nnhaul::planner::Sink &) override
+    {
+        ++calls;
+    }
+
+    char const *name_;
+    int calls = 0;
+};
+
+//! What the two set_planner tests change, put back however the test
+//! ends: the knob, left set, would be read by every init after it, and
+//! the pointer, left at a planner of the test's own, would dangle.
+struct SetPlannerState
+{
+    char const *const shell_planner = std::getenv("NNHAUL_PLANNER");
+    std::string const saved = shell_planner == nullptr ? "" : shell_planner;
+
+    ~SetPlannerState()
+    {
+        nnhaul::set_planner(nullptr);
+        if(shell_planner == nullptr)
+        {
+            unsetenv("NNHAUL_PLANNER");
+        }
+        else
+        {
+            setenv("NNHAUL_PLANNER", saved.c_str(), 1);
+        }
+    }
+};
+
+// The planner set_planner names is the one the next runtime plans
+// through, whatever NNHAUL_PLANNER says: with the knob naming a library
+// that does not open, and with it naming one that opens, the one set in
+// process is still asked, and its empty plan is refused by the engine,
+// which names it. With the pointer cleared, the knob is the one read: a
+// library that does not open fails the init and leaves no runtime behind,
+// and one that opens plans the batch. A runtime takes its planner at its
+// initialization: one set while the runtime is live is the next
+// runtime's, not this batch's. With neither, the in-tree planner plans
+// the same batch and the empty one is not asked again. A planner set on
+// another thread is the one a runtime started here takes: the pointer is
+// the process's, not a thread's.
+void test_set_planner()
+{
+    SetPlannerState const put_back;
+    reset_profile_path();
+    std::string const no_library = scratch_path("no-such-planner.so");
+    std::remove(no_library.c_str());
+    EmptyPlanner empty;
+    nnhaul::set_planner(&empty);
+    setenv("NNHAUL_PLANNER", no_library.c_str(), 1);
+    nnhaul::init_simulated(1, {}, 0, 0);
+    EmptyPlanner set_while_live("test.empty.set-while-live");
+    nnhaul::set_planner(&set_while_live);
+    {
+        nnhaul::Handle h(1024);
+        nnhaul::Codelet w("set-w", &noop_body, nullptr, nullptr);
+        nnhaul::insert(w, {{&h, nnhaul::Access::Write}}, nullptr, 0);
+        std::string what;
+        try
+        {
+            nnhaul::signal_graph_end();
+        }
+        catch(nnhaul::Error const &err)
+        {
+            what = err.what();
+        }
+        CHECK(empty.calls == 1);
+        CHECK(set_while_live.calls == 0);
+        CHECK(what.find("planner 'test.empty' did not set") != std::string::npos);
+    }
+    nnhaul::shutdown();
+
+    // The next runtime's: started while that planner is still set, it
+    // plans through it.
+    nnhaul::init_simulated(1, {}, 0, 0);
+    {
+        nnhaul::Handle h(1024);
+        nnhaul::Codelet w("set-w-next", &noop_body, nullptr, nullptr);
+        nnhaul::insert(w, {{&h, nnhaul::Access::Write}}, nullptr, 0);
+        std::string what;
+        try
+        {
+            nnhaul::signal_graph_end();
+        }
+        catch(nnhaul::Error const &err)
+        {
+            what = err.what();
+        }
+        CHECK(set_while_live.calls == 1);
+        CHECK(empty.calls == 1);
+        CHECK(what.find("planner 'test.empty.set-while-live' did not set")
+              != std::string::npos);
+    }
+    nnhaul::shutdown();
+
+    // The pointer cleared, the knob is the one read: the init fails on
+    // the library it names, and leaves no runtime behind.
+    nnhaul::set_planner(nullptr);
+    bool threw = false;
+    std::string what;
+    try
+    {
+        nnhaul::init_simulated(1, {}, 0, 0);
+    }
+    catch(nnhaul::Error const &err)
+    {
+        threw = true;
+        what = err.what();
+    }
+    CHECK(threw);
+    CHECK(what.find("NNHAUL_PLANNER") != std::string::npos);
+    CHECK(what.find(no_library) != std::string::npos);
+    threw = false;
+    try
+    {
+        (void) nnhaul::host_worker();
+    }
+    catch(nnhaul::Error const &)
+    {
+        threw = true;
+    }
+    CHECK(threw);
+
+    // The knob naming a library that opens, and nothing set in process:
+    // the plugin plans, and its empty plan is refused, which names the
+    // plugin.
+    setenv("NNHAUL_PLANNER", NNHAUL_EMPTY_PLANNER, 1);
+    nnhaul::init_simulated(1, {}, 0, 0);
+    {
+        nnhaul::Handle h(1024);
+        nnhaul::Codelet w("set-w-plugin", &noop_body, nullptr, nullptr);
+        nnhaul::insert(w, {{&h, nnhaul::Access::Write}}, nullptr, 0);
+        std::string what;
+        try
+        {
+            nnhaul::signal_graph_end();
+        }
+        catch(nnhaul::Error const &err)
+        {
+            what = err.what();
+        }
+        CHECK(what.find("planner 'test.plugin-empty' did not set")
+              != std::string::npos);
+        CHECK(empty.calls == 1);
+    }
+    nnhaul::shutdown();
+
+    // The one set in process comes first though the knob's opens too.
+    nnhaul::set_planner(&empty);
+    nnhaul::init_simulated(1, {}, 0, 0);
+    {
+        nnhaul::Handle h(1024);
+        nnhaul::Codelet w("set-w-both", &noop_body, nullptr, nullptr);
+        nnhaul::insert(w, {{&h, nnhaul::Access::Write}}, nullptr, 0);
+        std::string what;
+        try
+        {
+            nnhaul::signal_graph_end();
+        }
+        catch(nnhaul::Error const &err)
+        {
+            what = err.what();
+        }
+        CHECK(empty.calls == 2);
+        CHECK(what.find("planner 'test.empty' did not set") != std::string::npos);
+    }
+    nnhaul::shutdown();
+
+    // Neither: the in-tree planner.
+    nnhaul::set_planner(nullptr);
+    unsetenv("NNHAUL_PLANNER");
+    nnhaul::init_simulated(1, {}, 0, 0);
+    {
+        nnhaul::Handle h(1024);
+        nnhaul::Codelet w("set-w-again", &noop_body, nullptr, nullptr);
+        nnhaul::insert(w, {{&h, nnhaul::Access::Write}}, nullptr, 0);
+        nnhaul::signal_graph_end();
+        nnhaul::SimulationResult const res = nnhaul::simulation_result();
+        CHECK(res.has_plans);
+        CHECK(empty.calls == 2);
+    }
+    nnhaul::shutdown();
+
+    // Set on another thread, which has ended: a runtime started here
+    // takes it. The knob names a library that does not open, so were the
+    // pointer this thread's own the init would fail on it.
+    {
+        std::thread setter([&empty] { nnhaul::set_planner(&empty); });
+        setter.join();
+        setenv("NNHAUL_PLANNER", no_library.c_str(), 1);
+        nnhaul::init_simulated(1, {}, 0, 0);
+        nnhaul::Handle h(1024);
+        nnhaul::Codelet w("set-w-thread", &noop_body, nullptr, nullptr);
+        nnhaul::insert(w, {{&h, nnhaul::Access::Write}}, nullptr, 0);
+        std::string what;
+        try
+        {
+            nnhaul::signal_graph_end();
+        }
+        catch(nnhaul::Error const &err)
+        {
+            what = err.what();
+        }
+        CHECK(empty.calls == 3);
+        CHECK(what.find("planner 'test.empty' did not set") != std::string::npos);
+    }
+    nnhaul::shutdown();
+}
+
+
 // node_name() over a simulated inventory: the host node is "host", and
 // a device node carries the name the kind's probe read — which a
 // simulated inventory has none of, so it carries its kind's name
@@ -886,9 +1118,11 @@ void test_profile_only_drives_simulation()
 }
 
 #ifdef NNHAUL_CUDA_BACKEND
-// The two device-gated cases: each collects profile samples from a
-// real init() on a device, so each is compiled only with the CUDA
-// device kind and returns early where the host has no device.
+// The device-gated cases: each starts a real runtime with init() on a
+// device (the two profile ones collect its samples, the planner one plans
+// a batch through the planner set in process), so each is compiled only
+// with the CUDA device kind and returns early where the host has no
+// device.
 void test_profile_collects_execution()
 {
     int devices = 0;
@@ -922,6 +1156,45 @@ void test_profile_collects_execution()
     }
     CHECK(found);
     CHECK(timed); // the host lane's body timing produced durations
+}
+
+// The planner set in process, taken by the executed init() as by the
+// simulated one: with NNHAUL_PLANNER naming a plugin that opens, the
+// planner set in process is the one asked, and its empty plan is refused
+// where the batch is planned. Returns early where the host has no device,
+// as the two profile cases do.
+void test_set_planner_execution()
+{
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0)
+    {
+        return;
+    }
+    SetPlannerState const put_back;
+    nnhaul::Profile::global().clear();
+    reset_profile_path();
+    EmptyPlanner empty;
+    nnhaul::set_planner(&empty);
+    setenv("NNHAUL_PLANNER", NNHAUL_EMPTY_PLANNER, 1);
+    nnhaul::init(0, 1, 0, 0);
+    {
+        nnhaul::Handle h(1024);
+        nnhaul::Codelet w("set-w-exec", &noop_body, nullptr, nullptr);
+        nnhaul::insert(w, {{&h, nnhaul::Access::Write}}, nullptr, 0);
+        std::string what;
+        try
+        {
+            nnhaul::signal_graph_end();
+            nnhaul::wait();
+        }
+        catch(nnhaul::Error const &err)
+        {
+            what = err.what();
+        }
+        CHECK(empty.calls == 1);
+        CHECK(what.find("planner 'test.empty'") != std::string::npos);
+    }
+    nnhaul::shutdown();
 }
 
 void test_profile_collects_device_pump()
@@ -1482,16 +1755,21 @@ int main()
     std::remove(test_profile_path().c_str());
     reset_profile_path();
     // The cases below choose their own runtime; the shell's knobs must
-    // not choose it for them.
+    // not choose it for them. The planner's library among them: the
+    // helper leaves it, since the engine smoke suite is run once with it
+    // naming the example planner.
     forget_runtime_knobs();
+    unsetenv("NNHAUL_PLANNER");
     test_whole_run_host_tasks();
     test_env_init_simulation();
+    test_set_planner();
     test_node_names();
     test_two_kinds_simulated();
     test_profile_roundtrip_and_precedence();
     test_profile_only_drives_simulation();
 #ifdef NNHAUL_CUDA_BACKEND
     test_profile_collects_execution();
+    test_set_planner_execution();
     test_profile_collects_device_pump();
 #else
     test_init_without_a_device_kind();

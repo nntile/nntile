@@ -24,6 +24,7 @@
 #include <nntile/tensor/tensor_graph_tiling.hh>
 #include <nntile/tensor/tensor_ref.hh>
 #include <nntile/tile/append_tensor_graph_phase.hh>
+#include <nntile/tile/compiler.hh>
 #include <nntile/tile/graph.hh>
 #include <nntile/tile/lowering_context.hh>
 
@@ -611,10 +612,26 @@ std::vector<std::uint8_t> PhaseSession::flush(
         {
             d.tiling = std::make_shared<TensorGraphTiling>();
         }
+        // The compiler is asked for apart from the lowering's try: one
+        // that cannot be had (an unfit plugin named by the knob) is no
+        // fault of the phase, and is reported as the engine's own.
+        compiler::TensorToTileCompiler const *selected = nullptr;
         try
         {
-            d.tiling->ensure_phase_layouts(d.graph, phase);
-            append_tensor_graph_phase(
+            selected = &compiler::compiler();
+        }
+        catch(std::exception const &err)
+        {
+            throw PhaseSessionError("Internal", err.what());
+        }
+        try
+        {
+            // Through the compiler seam: the tiling first, since it
+            // outlives the phase, then the phase's tiles. What the
+            // compiler throws on a phase is the phase's fault, by the
+            // seam's contract (compiler.hh).
+            selected->choose_tiling(d.graph, phase, *d.tiling);
+            selected->compile_phase(
                 d.graph,
                 phase,
                 d.tiling,
@@ -625,6 +642,11 @@ std::vector<std::uint8_t> PhaseSession::flush(
         catch(std::exception const &err)
         {
             throw PhaseSessionError("InvalidPhase", err.what());
+        }
+        catch(...)
+        {
+            throw PhaseSessionError("InvalidPhase",
+                "the compiler threw a value that is not a std::exception");
         }
         std::size_t const compile_begin = d.executed_op_end;
         SteadyClock::time_point const compile_start = SteadyClock::now();

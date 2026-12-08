@@ -22,7 +22,7 @@ trace example.
 |---|---|
 | [../README.md](../README.md) | Overview, architecture, build and install, knobs, tests. |
 | [chunk-model.md](chunk-model.md) | The chunk model in one page: one chunk class, tile decomposition, tails, what a codelet receives. Standalone. |
-| [planner-api.md](planner-api.md) | The public planner interface: inputs, emitted plan, loading (`NNHAUL_PLANNER`), and a worked example planner. |
+| [planner-api.md](planner-api.md) | The public planner interface: inputs, emitted plan, selection (`set_planner`, `NNHAUL_PLANNER`), and a worked example planner. |
 | [simulation.md](simulation.md) | Simulate-only mode and `PlanSimulator`: whole-program switch, compiler candidate plans, products and fidelity boundary. |
 | [traces.md](traces.md) | The trace manual: lanes, Chrome Trace Event JSON format, enabling, clocks, overhead, analyzers and viewers. |
 | [examples/](examples/) | A worked trace (`nnhaul-demo.json`) and its offline HTML report. |

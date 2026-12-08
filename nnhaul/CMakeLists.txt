@@ -383,13 +383,22 @@ if(NNHAUL_BUILD_TESTS)
     nnhaul_test(plan_checker tests/test_plan_checker.cc tier0)
     nnhaul_test(dependency tests/test_dependency.cc tier0)
     nnhaul_test(timing tests/test_timing.cc tier0)
-    # The simulate-only runtime: its two device-gated cases are
+    # The simulate-only runtime: its three device-gated cases are
     # compiled only with the CUDA kind.
     nnhaul_test(simulate tests/test_simulate.cc tier1)
     if(NNHAUL_ENABLE_CUDA)
         target_compile_definitions(nnhaul_simulate PRIVATE
             NNHAUL_CUDA_BACKEND=1)
     endif()
+    # A planner plugin for its set_planner cases: the knob can load it,
+    # and it plans nothing under a name of its own.
+    add_library(nnhaul_test_empty_planner SHARED tests/empty_planner.cc)
+    target_link_libraries(nnhaul_test_empty_planner PRIVATE nnhaul)
+    set_target_properties(nnhaul_test_empty_planner PROPERTIES
+        OUTPUT_NAME "empty_planner" PREFIX "")
+    target_compile_definitions(nnhaul_simulate PRIVATE
+        "NNHAUL_EMPTY_PLANNER=\"$<TARGET_FILE:nnhaul_test_empty_planner>\"")
+    add_dependencies(nnhaul_simulate nnhaul_test_empty_planner)
     nnhaul_test(plan_trace tests/test_plan_trace.cc tier0)
     nnhaul_test(lru_planner tests/test_lru_planner.cc tier0)
 

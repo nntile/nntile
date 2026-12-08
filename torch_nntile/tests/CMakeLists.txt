@@ -111,3 +111,11 @@ endfunction()
 torch_nntile_add_test(
     tests_libtorch_nntile_models_smoke
     models_fwd_bwd_smoke.cc)
+
+# The recorder's sites through the compiler seam, with compilers set in
+# process by the test: an upload of a new tensor's, ahead of the compile
+# gate, and compile_graph()'s; and the overwrite of a view, which meets the
+# gate first.
+torch_nntile_add_test(
+    tests_libtorch_nntile_recorder_compiler_seam
+    graph_recorder_compiler_seam.cc)

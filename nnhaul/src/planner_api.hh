@@ -4,7 +4,8 @@
  * @file src/planner_api.hh
  * Private glue between the engine and the public planner interface
  * <nnhaul/planner.hh>: the topology/sink adapters, the in-tree LRU path,
- * and the NNHAUL_PLANNER dynamic loader.
+ * the NNHAUL_PLANNER dynamic loader, and the choice every init makes among
+ * the three.
  *
  * @version 2.0.0
  * */
@@ -20,9 +21,14 @@
 namespace nnhaul::planner
 {
 
-//! Planner chosen for this process: nullptr = the in-tree LRU planner,
-//! otherwise a plugin loaded from NNHAUL_PLANNER.
+//! The plugin NNHAUL_PLANNER names, nullptr when it names none (then the
+//! in-tree LRU planner plans): the environment's half of select(), which
+//! asks here only while nothing was set in process.
 Planner *load_from_env();
+
+//! The planner a new runtime takes: the one set_planner named, else the
+//! one NNHAUL_PLANNER names.
+Planner *select();
 
 //! Plan one batch through the chosen planner. Both paths emit the same
 //! public vocabulary; the engine validates the result with the same

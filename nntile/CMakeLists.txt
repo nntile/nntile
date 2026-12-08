@@ -45,6 +45,8 @@ target_link_libraries(nntile PUBLIC
     "$<BUILD_INTERFACE:nlohmann_json::nlohmann_json>"
     "$<INSTALL_INTERFACE:nlohmann_json::nlohmann_json>"
 )
+# The compiler seam opens a plugin with the dynamic loader.
+target_link_libraries(nntile PRIVATE ${CMAKE_DL_LIBS})
 # INSTALL_INTERFACE include root (nntile.hh + nntile/).
 target_include_directories(nntile PUBLIC
     "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"

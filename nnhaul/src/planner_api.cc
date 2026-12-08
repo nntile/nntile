@@ -18,6 +18,7 @@
 #include "plugin_load.hh"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <dlfcn.h>
@@ -313,6 +314,29 @@ Planner *load_from_env()
 namespace
 {
 
+//! The planner set_planner named, or nullptr.
+std::atomic<Planner *> &in_process()
+{
+    static std::atomic<Planner *> pointer{nullptr};
+    return pointer;
+}
+
+} // namespace
+
+Planner *select()
+{
+    // Asked at every init, so a planner set after the first runtime is
+    // taken by the next.
+    if(Planner *pointer = in_process().load(std::memory_order_acquire))
+    {
+        return pointer;
+    }
+    return load_from_env();
+}
+
+namespace
+{
+
 //! The in-tree LRU planner as an ordinary consumer of the public
 //! interface: it plans against the concrete world view and hands its
 //! queue back through the same Sink a plugin writes to.
@@ -432,3 +456,13 @@ PlannedBatch run(Planner *plugin, PlanRequest const &request,
 }
 
 } // namespace nnhaul::planner
+
+namespace nnhaul
+{
+
+void set_planner(planner::Planner *planner)
+{
+    planner::in_process().store(planner, std::memory_order_release);
+}
+
+} // namespace nnhaul
