@@ -53,16 +53,34 @@ cmake --preset nnhaul -DCMAKE_PREFIX_PATH="$TORCH_PREFIX"
 cmake --build --preset nnhaul -j
 ```
 
-Libnntile only:
+Libnntile only (the wheel needs the bridge, and where the machine has an
+installed `libtorch_nntile` the wheel at `AUTO` would stop the configure
+over the library built here, so the wheel is given `OFF` too):
 
 ```bash
-cmake -S . -B build -GNinja \
-  -DBUILD_LIBTORCH_NNTILE=OFF -DBUILD_TORCH_NNTILE=OFF
+cmake -S . -B build -GNinja -DBUILD_LIBTORCH_NNTILE=OFF -DBUILD_TORCH_NNTILE=OFF
 cmake --build build -j
 ```
 
-Core build, with no CUDA toolkit: `NNTILE_ENABLE_CUDA` (ON by default) is
-the CUDA switch, and the `core` preset turns it off.
+Every build option defaults to `AUTO`: a switch resolves to `ON` or `OFF`,
+a parameter to a value ([build options](docs/build/README.md#build-options)).
+`AUTO` builds what
+the option's needs allow and says why not otherwise; `ON` with a need
+missing stops the configure; `OFF` is honoured, and the options at `AUTO`
+that need it follow. Nothing is forced over a value given, and no
+environment variable is written into an option's cache entry. `AUTO` is
+the default of a plain configure: the `nnhaul` preset and the workflows
+pass `ON` for every option a product needs. A new option is declared
+with `nntile_option` of `cmake/NNTileOptions.cmake`, with what it needs,
+after the options it reads, and with its scenarios in
+`tools/test_cmake_options.sh` (the invariants job). The
+engine's own suites follow `BUILD_TESTING`: `NNHAUL_BUILD_TESTS` is not an
+option of this tree.
+
+Core build, with no CUDA toolkit: `NNTILE_ENABLE_CUDA` builds the CUDA
+device kind and kernels (`AUTO`: when a CUDA compiler is found, with a
+toolkit of 12.0 or newer and cuBLAS; a toolkit found but unfit stops the
+configure), and the `core` preset sets it to `OFF`.
 
 ```bash
 cmake --preset core
@@ -72,11 +90,13 @@ ctest --preset core   # the tier0 and tier1 suites, the ones that need no device
 
 Simulation wheel, against CPU-only torch. Like the local CUDA wheel, it
 is not self-contained: keep the build-tree libraries on `LD_LIBRARY_PATH`.
+Its version is the tree's where none is given: `2.0.0+sim` for a build
+without the device kind, `2.0.0` with it.
 
 ```bash
 TORCH_PREFIX=$(python3 -c 'import torch; print(torch.utils.cmake_prefix_path)')
 cmake -S . -B build-sim -GNinja -DNNTILE_ENABLE_CUDA=OFF \
-  -DCMAKE_PREFIX_PATH="$TORCH_PREFIX" -DTORCH_NNTILE_WHEEL_VERSION=2.0.0+sim
+  -DCMAKE_PREFIX_PATH="$TORCH_PREFIX"
 cmake --build build-sim -j --target torch_nntile_wheel
 ```
 
@@ -109,3 +129,32 @@ the nntile group.
   is the kind that executes today.
 - Stock `torch.nn` / HF on `device="nntile"` is out of scope for 2.0;
   use `torch_nntile.nn`.
+- A build option of the tree is one cache entry whose default is `AUTO`:
+  a switch (`BUILD_LIBNNTILE`, `NNTILE_ENABLE_CUDA`, ...) is `ON` or `OFF`,
+  a parameter (`NNHAUL_ROOT`, `TORCH_NNTILE_WHEEL_VERSION`, ...) is a value.
+  Both are declared with `nntile_option` of `cmake/NNTileOptions.cmake`: a
+  switch with what it needs, a parameter with the code that deduces its
+  value at `AUTO` and the code that examines a value given. `AUTO` deduces
+  from the options resolved before and from what the machine has. Never
+  force one over a value given: the value is honoured, or the configure
+  says why it cannot be. A preset or a workflow that builds a product
+  passes `ON` for each switch the product needs: a product build that
+  loses one stops, it is never built as something else.
+- A test plants device memory only through the helpers that join the
+  legacy stream (`nnhaul/tests/sync_plant.hh`; `wrap::plant_*` of
+  `nntile/tests/nnhaul/harness.hh`), under the device that owns the
+  memory. The kernel tests of `nntile/tests/kernel/` are outside the
+  rule: they launch on the legacy stream or on blocking streams, which
+  wait for it. A synchronous `cudaMemcpy` or `cudaMemset` can return
+  before the device holds the bytes, and the engine's non-blocking streams
+  do not wait for it: on a shared GPU a later copy reads the bytes from
+  before the plant. An asynchronous form on a default stream
+  (`cudaMemsetAsync(..., 0)`, or with its stream argument left out, which
+  C++ takes as the legacy stream) is such a plant too, joined by a wait of
+  the stream it names or of the device; a copy whose kind is
+  `cudaMemcpyDeviceToHost` is not, it returns once the copy completed
+  (`cudaMemcpyToSymbol` writes a symbol, so it is one whatever kind it
+  names).
+  `tools/check_sync_plants.py` (the invariants job) holds the tree to the
+  helper and the join; which device is current it does not see, nor a
+  stream argument that is a macro or a variable.

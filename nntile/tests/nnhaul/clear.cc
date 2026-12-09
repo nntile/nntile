@@ -38,8 +38,7 @@ void check(std::size_t nbytes)
     wrap::Stream stream;
     unsigned char *dev = nullptr;
     wrap::cuda_ok(cudaMalloc(&dev, nbytes));
-    wrap::cuda_ok(cudaMemcpy(
-        dev, init.data(), nbytes, cudaMemcpyHostToDevice));
+    wrap::plant_from_host(dev, init.data(), nbytes);
     std::cout << "Run cudaMemsetAsync\n";
     wrap::cuda_ok(cudaMemsetAsync(dev, 0, nbytes, stream.stream));
     auto gpu_out = wrap::from_device(dev, nbytes, stream.stream);

@@ -9,35 +9,15 @@
 #
 # Exports the `nnhaul` link target (in-tree subproject or NNHAUL_ROOT).
 
-# The parent's architecture list governs the subproject; set the default
-# before nnhaul enables CUDA so it is not detected per build.
-# @version 2.0.0
-if(NNTILE_ENABLE_CUDA AND NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-    set(CMAKE_CUDA_ARCHITECTURES "70;75;80;86;89;90" CACHE STRING
-        "Semicolon-separated CUDA SM versions for NVCC")
-endif()
+# The architecture list is an option resolved before the CUDA language is
+# enabled (cmake/NNTileOptions.cmake), so the subproject never has one
+# detected per build.
 
-# -D wins. Without -D the environment seeds the cache, and a later changed
-# environment value replaces an entry that still holds the previously seen
-# environment value (never a user's -D choice).
-if(DEFINED ENV{NNHAUL_ROOT})
-    set(_nnhaul_root_env "$ENV{NNHAUL_ROOT}")
-    if(NOT DEFINED NNHAUL_ROOT)
-        set(NNHAUL_ROOT "${_nnhaul_root_env}" CACHE PATH
-            "nnhaul build directory or prefix; empty = use the in-tree nnhaul/")
-    elseif(DEFINED NNHAUL_ROOT_ENV_SEEN
-            AND "${NNHAUL_ROOT}" STREQUAL "${NNHAUL_ROOT_ENV_SEEN}"
-            AND NOT "${_nnhaul_root_env}" STREQUAL "${NNHAUL_ROOT_ENV_SEEN}")
-        set(NNHAUL_ROOT "${_nnhaul_root_env}" CACHE PATH
-            "nnhaul build directory or prefix; empty = use the in-tree nnhaul/"
-            FORCE)
-    endif()
-    set(NNHAUL_ROOT_ENV_SEEN "${_nnhaul_root_env}" CACHE INTERNAL
-        "last NNHAUL_ROOT value seen in the environment")
-elseif(NOT DEFINED NNHAUL_ROOT)
-    set(NNHAUL_ROOT "" CACHE PATH
-        "nnhaul build directory or prefix; empty = use the in-tree nnhaul/")
-endif()
+# @version 2.0.0
+
+# Where the engine comes from is an option (cmake/NNTileOptions.cmake),
+# resolved in the option configure, first of the options: a build directory
+# or an install prefix of nnhaul, or empty for the in-tree nnhaul/.
 
 if(NNHAUL_ROOT STREQUAL "")
     if(NOT EXISTS "${PROJECT_SOURCE_DIR}/nnhaul/CMakeLists.txt")
@@ -45,53 +25,106 @@ if(NNHAUL_ROOT STREQUAL "")
             "Neither the in-tree nnhaul/ directory nor NNHAUL_ROOT is available.")
     endif()
     # A parent that installs nntile must install the nnhaul headers its
-    # public headers include, and a test build must build the nnhaul suites.
-    if(DEFINED NNHAUL_INSTALL AND NOT NNHAUL_INSTALL)
-        message(WARNING
-            "NNHAUL_INSTALL=OFF would break consumers of the installed "
-            "nntile package; forcing it ON.")
+    # public headers include: the installed package does
+    # find_dependency(nnhaul), so an nnhaul that is not installed with it
+    # would break every consumer. The value is read as the option rule
+    # reads one, given on the command line or by the enclosing project
+    # (cmake/NNTileOptions.cmake, nntile_value_given). AUTO is the default
+    # of the switch, which is ON here. The remedy names who gives the
+    # value: one the enclosing project gave, no -D on the command line
+    # changes, the enclosing project's being read first.
+    nntile_value_given(NNHAUL_INSTALL _engine_install _engine_install_how)
+    if(NOT _engine_install_how STREQUAL "")
+        if(_engine_install_how STREQUAL "cache")
+            set(_engine_install_where "")
+            string(CONCAT _engine_install_remedy
+                "Leave NNHAUL_INSTALL alone, or pass -DNNHAUL_INSTALL=ON "
+                "or -DNNHAUL_INSTALL=AUTO.")
+        else()
+            set(_engine_install_where " (given by the enclosing project)")
+            string(CONCAT _engine_install_remedy
+                "Leave NNHAUL_INSTALL alone, or have the enclosing project "
+                "give NNHAUL_INSTALL=ON or NNHAUL_INSTALL=AUTO.")
+        endif()
+        _nntile_value_kind("${_engine_install}" _engine_install_kind)
+        if(NOT _engine_install_kind STREQUAL "ON"
+                AND NOT _engine_install_kind STREQUAL "AUTO")
+            message(FATAL_ERROR
+                "NNHAUL_INSTALL=${_engine_install} cannot be honoured in "
+                "the NNTile tree${_engine_install_where}: the installed "
+                "nntile package does find_dependency(nnhaul), and an nnhaul "
+                "that is not installed with it breaks every consumer. "
+                "${_engine_install_remedy}")
+        endif()
     endif()
-    set(NNHAUL_INSTALL ON CACHE BOOL
-        "Install and export the nnhaul package" FORCE)
     # Embedded builds share ONE engine: libnntile links a shared
     # libnnhaul, so a consumer that also links nnhaul::nnhaul gets the
-    # same DSO. Standalone nnhaul stays static.
+    # same DSO. Standalone nnhaul stays static. Whatever is given but
+    # AUTO and SHARED is refused with the same words: the value is named
+    # in the refusal, be it STATIC, empty or misspelled.
     if(NOT TARGET nnhaul::nnhaul)
-        if(DEFINED NNHAUL_LIBRARY_TYPE
-                AND NOT NNHAUL_LIBRARY_TYPE STREQUAL "SHARED")
-            message(WARNING
-                "nnhaul: embedded build forces SHARED (was "
-                "${NNHAUL_LIBRARY_TYPE}); a static copy would give "
-                "consumers a second engine")
+        nntile_value_given(NNHAUL_LIBRARY_TYPE _library_type _library_type_how)
+        if(NOT _library_type_how STREQUAL ""
+                AND NOT _library_type MATCHES "^(AUTO|SHARED)$")
+            if(_library_type_how STREQUAL "cache")
+                set(_library_type_where "")
+                string(CONCAT _library_type_remedy
+                    "Leave it at AUTO, or pass -DNNHAUL_LIBRARY_TYPE=SHARED.")
+            else()
+                set(_library_type_where " (given by the enclosing project)")
+                string(CONCAT _library_type_remedy
+                    "Leave it at AUTO, or have the enclosing project give "
+                    "NNHAUL_LIBRARY_TYPE=SHARED.")
+            endif()
+            message(FATAL_ERROR
+                "NNHAUL_LIBRARY_TYPE=${_library_type} cannot be "
+                "honoured in the NNTile tree${_library_type_where}: the "
+                "embedded nntile builds its engine shared, one libnnhaul "
+                "that it and its consumers link (a static copy would give "
+                "them a second engine), and builds no other. "
+                "${_library_type_remedy}")
         endif()
-        set(NNHAUL_LIBRARY_TYPE SHARED CACHE STRING
-            "nnhaul library type" FORCE)
+        set(NNHAUL_LIBRARY_TYPE SHARED)
     endif()
+    nntile_set_option(NNHAUL_INSTALL ON)
     if(TARGET nnhaul::nnhaul)
         get_target_property(_nnhaul_existing_type nnhaul::nnhaul TYPE)
         if(_nnhaul_existing_type STREQUAL "STATIC_LIBRARY")
             message(FATAL_ERROR
-                "NNTile needs a shared nnhaul::nnhaul; the enclosing "
-                "project supplied a static archive, which would give "
-                "consumers a second engine.")
+                "NNTile needs a shared nnhaul::nnhaul; the one in scope "
+                "is a static archive, which would give consumers a second "
+                "engine.")
         endif()
         if(NOT TARGET nnhaul)
             add_library(nnhaul ALIAS nnhaul::nnhaul)
         endif()
-        message(STATUS
-            "nnhaul: using the nnhaul::nnhaul target from the enclosing project")
+        if(BUILD_LIBNNTILE)
+            message(STATUS
+                "nnhaul: using the nnhaul::nnhaul target from the enclosing project")
+        else()
+            # An installed libnntile is linked: its package config imported
+            # the engine it was built with.
+            message(STATUS
+                "nnhaul: using the nnhaul::nnhaul target of the installed libnntile")
+        endif()
     else()
-        # NNHaul is the only backend: it is always built. Its own
-        # test/example toggles follow NNTile's BUILD_TESTING instead of
-        # being independent cache switches; keep them INTERNAL so the
-        # configure surface has no way to look like a backend choice.
-        # The CUDA device kind follows the tree's one switch.
-        set(NNHAUL_BUILD_TESTS ${BUILD_TESTING} CACHE INTERNAL
-            "embedded nnhaul: follows BUILD_TESTING" FORCE)
-        set(NNHAUL_BUILD_EXAMPLES OFF CACHE INTERNAL
-            "embedded nnhaul: examples are not installed" FORCE)
-        set(NNHAUL_ENABLE_CUDA ${NNTILE_ENABLE_CUDA} CACHE INTERNAL
-            "embedded nnhaul: follows NNTILE_ENABLE_CUDA" FORCE)
+        # NNHaul is the only backend: it is always built. Its own test and
+        # example switches are not cache switches of this tree: the tree
+        # gives them their values before it adds the subdirectory (they
+        # follow BUILD_TESTING and NNTILE_ENABLE_CUDA), so the configure
+        # surface has no way to look like a backend choice. A cache entry
+        # of one of these names is not read, and the configure warns where
+        # it says otherwise. An older NNTile forced its own values into the
+        # cache as INTERNAL entries; those go.
+        foreach(_switch IN ITEMS NNHAUL_BUILD_TESTS NNHAUL_BUILD_EXAMPLES NNHAUL_ENABLE_CUDA)
+            get_property(_left CACHE ${_switch} PROPERTY TYPE)
+            if(_left STREQUAL "INTERNAL")
+                unset(${_switch} CACHE)
+            endif()
+        endforeach()
+        nntile_set_option(NNHAUL_BUILD_TESTS "${BUILD_TESTING}")
+        nntile_set_option(NNHAUL_BUILD_EXAMPLES OFF)
+        nntile_set_option(NNHAUL_ENABLE_CUDA "${NNTILE_ENABLE_CUDA}")
         add_subdirectory("${PROJECT_SOURCE_DIR}/nnhaul")
         message(STATUS "nnhaul: using the in-tree subproject")
     endif()

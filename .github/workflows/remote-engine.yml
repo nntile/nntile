@@ -120,11 +120,18 @@ jobs:
           set -eu
           TORCH_PREFIX=$(python3 -c "import torch; print(torch.utils.cmake_prefix_path)")
           NVRTC=$(ls /opt/venv/lib/python*/site-packages/nvidia/cuda_nvrtc/lib/libnvrtc.so.12)
+          # The product build: the device kind, libnntile, the bridge and
+          # the test trees are asked for, so the job is never built without
+          # the kind. The engine's own suites are BUILD_TESTING's. The wheel
+          # is not this job's: its Python suites install the extension from
+          # this build's objects.
           cmake -S . -B build -GNinja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DNNTILE_ENABLE_CUDA=ON \
+            -DBUILD_LIBNNTILE=ON \
             -DBUILD_LIBTORCH_NNTILE=ON \
             -DBUILD_TESTING=ON \
-            -DNNHAUL_BUILD_TESTS=ON \
+            -DBUILD_TORCH_NNTILE=OFF \
             -DCMAKE_PREFIX_PATH="/opt/deps;$TORCH_PREFIX" \
             -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc \
             -DCUDA_nvrtc_LIBRARY="$NVRTC" \

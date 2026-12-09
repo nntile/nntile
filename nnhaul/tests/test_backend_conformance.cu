@@ -84,6 +84,7 @@
 #include <cuda_runtime.h>
 
 #include "fault_canary.cuh"
+#include "sync_plant.hh"
 
 #include <sys/wait.h>
 #include <unistd.h>
@@ -535,11 +536,13 @@ struct ConfFx
                 "conformance fixture: the witness cells' setup");
         }
         std::vector<int> ones(witness_cells, 1);
-        if (cudaMemcpy(d_wit, ones.data(), witness_cells * sizeof(int),
-                cudaMemcpyHostToDevice) != cudaSuccess)
+        bool planted = false;
+        if (plant_device_from_host(d_wit, ones.data(),
+                witness_cells * sizeof(int), &planted) != cudaSuccess)
         {
-            throw std::runtime_error(
-                "conformance fixture: the witness cells' plant");
+            throw std::runtime_error(planted
+                ? "conformance fixture: the witness cells' plant join"
+                : "conformance fixture: the witness cells' plant");
         }
     }
 
@@ -693,24 +696,17 @@ struct ConfFx
         }
     }
 
+    // A whole device chunk set to ``byte``; landed when it returns
+    // (sync_plant.hh), so lane and channel work issued after it finds it.
     void plant_dev(void *dev_chunk, unsigned char byte)
     {
-        if (cudaMemset(dev_chunk, byte, chunk_class_bytes()) != cudaSuccess)
+        bool planted = false;
+        if (plant_device_bytes(dev_chunk, byte, chunk_class_bytes(),
+                               &planted) != cudaSuccess)
         {
-            throw std::runtime_error(
-                "conformance fixture: a device chunk's plant");
-        }
-        // A sync cudaMemset's host-block does not order against the
-        // channels' NON-BLOCKING streams under device contention: on
-        // a busy shared GPU the deferred memset can execute after a
-        // copy enqueued later on a non-blocking stream, past a clean
-        // stream sync (the CI flake of run 41464137985). Join the
-        // legacy stream the memset runs on before the caller
-        // enqueues channel work that must land after the plant.
-        if (cudaStreamSynchronize(0) != cudaSuccess)
-        {
-            throw std::runtime_error(
-                "conformance fixture: a device chunk's plant join");
+            throw std::runtime_error(planted
+                ? "conformance fixture: a device chunk's plant join"
+                : "conformance fixture: a device chunk's plant");
         }
     }
 
@@ -1010,15 +1006,34 @@ void conf_whole_chunk_copy_peer(std::uint8_t const *bits)
         unsigned const seed = 100u + static_cast<unsigned>(a);
         std::vector<unsigned char> pattern;
         fill_position_dependent(pattern, seed);
-        if (cudaMemcpy(src, pattern.data(), chunk_class_bytes(),
-                cudaMemcpyHostToDevice) != cudaSuccess ||
-            cudaMemset(dst, 0xDD, chunk_class_bytes()) != cudaSuccess ||
-            // the plants must land before the peer channel's
-            // non-blocking copy (plant_dev's comment): join them
-            cudaStreamSynchronize(0) != cudaSuccess)
+        // The plants land before the peer channel's non-blocking copy
+        // (sync_plant.hh), each under the device that owns its memory:
+        // the channel's constructor left the destination current, and a
+        // join is the current device's.
+        if (cudaSetDevice(a) != cudaSuccess)
         {
             throw std::runtime_error(
-                "conf_whole_chunk_copy peer: the plants");
+                "conf_whole_chunk_copy peer: cudaSetDevice(a), for the plant");
+        }
+        bool planted = false;
+        if (plant_device_from_host(src, pattern.data(),
+                chunk_class_bytes(), &planted) != cudaSuccess)
+        {
+            throw std::runtime_error(planted
+                ? "conf_whole_chunk_copy peer: the source plant join"
+                : "conf_whole_chunk_copy peer: the source plant");
+        }
+        if (cudaSetDevice(b) != cudaSuccess)
+        {
+            throw std::runtime_error(
+                "conf_whole_chunk_copy peer: cudaSetDevice(b), for the plant");
+        }
+        if (plant_device_bytes(dst, 0xDD, chunk_class_bytes(), &planted)
+                != cudaSuccess)
+        {
+            throw std::runtime_error(planted
+                ? "conf_whole_chunk_copy peer: the destination plant join"
+                : "conf_whole_chunk_copy peer: the destination plant");
         }
         chan.copy(src, dst, chunk_class_bytes()); // one cudaMemcpyPeerAsync, whole class
         chan.barrier();
@@ -1094,11 +1109,16 @@ void conf_whole_chunk_copy()
     for (unsigned seed = 3; seed <= 4; ++seed)
     {
         fill_position_dependent(pattern, seed);
-        if (cudaMemcpy(fx.gpu.addr(seed), pattern.data(),
-                chunk_class_bytes(), cudaMemcpyHostToDevice) != cudaSuccess)
+        // The plant lands before the channel's copy reads the chunk
+        // (sync_plant.hh): on a shared GPU an unjoined one was read
+        // as it was before the plant.
+        bool planted = false;
+        if (plant_device_from_host(fx.gpu.addr(seed), pattern.data(),
+                chunk_class_bytes(), &planted) != cudaSuccess)
         {
-            throw std::runtime_error(
-                "conf_whole_chunk_copy: the device plant");
+            throw std::runtime_error(planted
+                ? "conf_whole_chunk_copy: the device plant join"
+                : "conf_whole_chunk_copy: the device plant");
         }
         std::memset(fx.hpool.addr(seed), 0xEE, chunk_class_bytes());
         fx.d2h.copy(fx.gpu.addr(seed), fx.hpool.addr(seed), chunk_class_bytes());
@@ -1188,10 +1208,13 @@ void conf_lane_order_rmw()
         static_cast<unsigned char *>(fx.gpu.addr(12));
     {
         std::vector<unsigned char> zeros(chunk_class_bytes(), 0);
-        if (cudaMemcpy(cell_g, zeros.data(), chunk_class_bytes(),
-                cudaMemcpyHostToDevice) != cudaSuccess)
+        bool planted = false;
+        if (plant_device_from_host(cell_g, zeros.data(),
+                chunk_class_bytes(), &planted) != cudaSuccess)
         {
-            throw std::runtime_error("conf_lane_order_rmw: the cell plant");
+            throw std::runtime_error(planted
+                ? "conf_lane_order_rmw: the cell plant join"
+                : "conf_lane_order_rmw: the cell plant");
         }
     }
     std::vector<void *> cell_args{cell_g};
@@ -1394,10 +1417,13 @@ void conf_host_boundary_h2d()
     fx.plant_dev(dst, 0xDD);
     {
         std::vector<unsigned char> zeros(chunk_class_bytes(), 0);
-        if (cudaMemcpy(snap, zeros.data(), chunk_class_bytes(),
-                cudaMemcpyHostToDevice) != cudaSuccess)
+        bool planted = false;
+        if (plant_device_from_host(snap, zeros.data(),
+                chunk_class_bytes(), &planted) != cudaSuccess)
         {
-            throw std::runtime_error("conf_host_boundary_h2d: snap plant");
+            throw std::runtime_error(planted
+                ? "conf_host_boundary_h2d: snap plant join"
+                : "conf_host_boundary_h2d: snap plant");
         }
     }
 
@@ -1753,20 +1779,38 @@ void conf_mint_capture_across_devices(std::uint8_t const *bits)
             srcs.push_back(lane_a.addr(static_cast<ChunkId>(i)));
             dsts.push_back(lane_b.addr(static_cast<ChunkId>(i)));
         }
-        cudaSetDevice(a);
+        if (cudaSetDevice(a) != cudaSuccess)
+        {
+            throw std::runtime_error(
+                "conf_mint_capture across devices: cudaSetDevice(a), for the plants");
+        }
         for (void *p : srcs)
         {
-            cudaMemset(p, 0xDD, chunk_class_bytes());
+            bool planted = false;
+            if (plant_device_bytes(p, 0xDD, chunk_class_bytes(), &planted)
+                    != cudaSuccess)
+            {
+                throw std::runtime_error(planted
+                    ? "conf_mint_capture across devices: a source plant join"
+                    : "conf_mint_capture across devices: a source plant");
+            }
         }
-        // plant_dev's comment: the plants join before the storm's
-        // non-blocking work is issued.
-        cudaStreamSynchronize(0);
-        cudaSetDevice(b);
+        if (cudaSetDevice(b) != cudaSuccess)
+        {
+            throw std::runtime_error(
+                "conf_mint_capture across devices: cudaSetDevice(b), for the plants");
+        }
         for (void *p : dsts)
         {
-            cudaMemset(p, 0xEE, chunk_class_bytes());
+            bool planted = false;
+            if (plant_device_bytes(p, 0xEE, chunk_class_bytes(), &planted)
+                    != cudaSuccess)
+            {
+                throw std::runtime_error(planted
+                    ? "conf_mint_capture across devices: a destination plant join"
+                    : "conf_mint_capture across devices: a destination plant");
+            }
         }
-        cudaStreamSynchronize(0);
 
         // The storm: fill on A, the mint right after the work, the
         // channel (device B's lane) waits the mint and carries the
@@ -1867,10 +1911,13 @@ void conf_submission_latency()
         // a long head would add to the timed window.
         std::vector<unsigned char> zeros(chunk_class_bytes(), 0);
         void *const chunk = fx.gpu.addr(0);
-        if (cudaMemcpy(chunk, zeros.data(), chunk_class_bytes(),
-                cudaMemcpyHostToDevice) != cudaSuccess)
+        bool planted = false;
+        if (plant_device_from_host(chunk, zeros.data(),
+                chunk_class_bytes(), &planted) != cudaSuccess)
         {
-            throw std::runtime_error("conf_submission_latency: plant");
+            throw std::runtime_error(planted
+                ? "conf_submission_latency: the plant join"
+                : "conf_submission_latency: plant");
         }
         std::vector<void *> a{chunk};
         fx.launch_gpu(kGpuSpinShort, a); // the deep pending head

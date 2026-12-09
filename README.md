@@ -27,8 +27,15 @@ cost profile and needs no GPU.
 
 ## Install (Python product)
 
-Plain CMake defaults to building **libnntile**, **libtorch_nntile**, and the
-installable **torch_nntile** pip wheel (needs PyTorch on `CMAKE_PREFIX_PATH`).
+Plain CMake builds what its build options resolve to, each `AUTO` (the
+default) and deduced from the machine and the other options: `ON` or
+`OFF` for a switch, a value for a parameter
+([build options](docs/build/README.md#build-options)): **libnntile**
+(unless `BUILD_LIBNNTILE=OFF` is given or `NNTILE_PREFIX` is asked for),
+and with PyTorch on `CMAKE_PREFIX_PATH` **libtorch_nntile** and
+the installable **torch_nntile** pip wheel. Against a CPU-only PyTorch,
+on a machine without a CUDA toolkit, the wheel is the simulation wheel,
+`torch_nntile-2.0.0+sim`, which executes nothing.
 Build the wheel: [torch_nntile/README.md](torch_nntile/README.md).
 
 ```bash
@@ -41,9 +48,10 @@ pip install --force-reinstall build/wheelhouse/torch_nntile-*.whl
 export LD_LIBRARY_PATH="$PWD/build/torch_nntile:$PWD/build/nntile:$PWD/build/nnhaul:${LD_LIBRARY_PATH:-}"
 ```
 
-Local CMake leaves `TORCH_NNTILE_WHEEL_REPAIR=OFF`, so the wheel keeps a plain
-`linux_x86_64` tag and does not bundle `libtorch_nntile`, `libnntile` or
-`libnnhaul`; it is loadable only with the build-tree libraries on the loader
+`TORCH_NNTILE_WHEEL_REPAIR` is OFF unless asked for with `ON`, so the local
+wheel keeps a plain `linux_x86_64` tag and does not bundle
+`libtorch_nntile`, `libnntile` or `libnnhaul`; it is loadable only with the
+build-tree libraries on the loader
 path (or with the libraries installed system-wide). Pass
 `-DTORCH_NNTILE_WHEEL_REPAIR=ON` to bundle and patch them (needs
 `auditwheel`; the tag then depends on the host glibc). The wheel workflow

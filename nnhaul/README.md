@@ -195,7 +195,7 @@ ctest --test-dir build --output-on-failure
 ```
 
 The default arch is `sm_75`; pass `-DCMAKE_CUDA_ARCHITECTURES=...` to
-target another one. A container works
+target other ones. A container works
 too (any image with the toolkit, CMake and Ninja); NNTile supplies
 its own images for the parent build.
 
@@ -240,12 +240,39 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -GNinja \
     -DCUDAToolkit_ROOT=/usr/local/cuda \
 ```
 
-The GPU architecture defaults to `sm_75`; pass
-`-DCMAKE_CUDA_ARCHITECTURES=<list>` to target other devices. The chunk class is a RUNTIME value, read on first use from
+The GPU architecture defaults to `sm_75`: `CMAKE_CUDA_ARCHITECTURES` is
+`AUTO` (the default) and takes `75` where the directory enables the CUDA
+language; pass `-DCMAKE_CUDA_ARCHITECTURES=<list>` for other devices. The
+chunk class is a RUNTIME value, read on first use from
 `NNHAUL_CHUNK_SIZE_MB` (a power of two, default 4); the configure-time
-option `-DNNHAUL_DEFAULT_CHUNK_SIZE_MB=4` fixes only the default.
+option `-DNNHAUL_DEFAULT_CHUNK_SIZE_MB` fixes only the default. At `AUTO`
+it is 4, the engine's own; a value given must be a power of two, up to
+2^30 MiB.
 
-A standalone install delivers `libnnhaul.a`; the copy embedded in
+Every option of the directory is one cache entry whose default is `AUTO`
+(the options module is `cmake/NNTileOptions.cmake`, in the parent tree,
+and the directory takes it from there). Four are switches, `ON` or `OFF`:
+`NNHAUL_ENABLE_CUDA`, `NNHAUL_BUILD_TESTS`, `NNHAUL_INSTALL` and
+`NNHAUL_BUILD_EXAMPLES`. Configured on its own, `AUTO` builds the CUDA
+kind when a CUDA compiler is found, and the suites, their example
+planner and the install rules; the configure prints one line per option.
+`ON` with a need missing stops the configure and names it, and `OFF` is
+honoured: the build without a device kind, above, needs no other flag.
+The kind needs cuBLAS, and where none is found the configure stops: a
+toolkit without it, and none in the pip `nvidia-*` packages either. Those
+are linked from where their paths are set, by the parent tree's rule
+(`cmake/NNTilePreferPipCuda.cmake`): its options, the four `NVIDIA_*`
+paths and `NNTILE_CUDA_FROM_PIP` (the parent tree's
+`docs/build/README.md`), are the directory's only where it builds the
+kind, and only with CMake 3.24 and newer. No version of the toolkit is
+asked here (the NNTile tree asks 12.0 or newer).
+Three other parameters: `CMAKE_CUDA_ARCHITECTURES` and
+`NNHAUL_DEFAULT_CHUNK_SIZE_MB`, as above, and `NNHAUL_LIBRARY_TYPE`,
+below; the first is an option only where the directory enables the CUDA
+language.
+
+A standalone install delivers `libnnhaul.a`: `NNHAUL_LIBRARY_TYPE` is
+`AUTO` (a static archive), `STATIC` or `SHARED`. The copy embedded in
 NNTile is shared (`libnnhaul.so`) so both libraries carry one engine.
 It ships the headers under `include/nnhaul/` and a CMake package under
 `lib/cmake/nnhaul/`
@@ -267,18 +294,39 @@ paths.
 
 ### Building NNHaul as a subproject
 
-The same CMakeLists works through `add_subdirectory` / FetchContent
-(the test suites default **off** in that mode):
+The same CMakeLists works through `add_subdirectory` / FetchContent. It
+includes the options module from the tree it sits in
+(`../cmake/NNTileOptions.cmake`, as the directory is laid out in the
+NNTile tree): a parent adds the directory from there, not a copy of
+`nnhaul/` alone. At `AUTO`, the default of every switch, a subproject adds
+no test suite, no install rule and no example planner to the parent's
+build, and the CUDA device kind only where the parent enabled the CUDA
+language:
 
 ```cmake
-# Parent CMakeLists.txt (must enable CUDA, e.g. project(... CUDA CXX))
-add_subdirectory(nnhaul)                 # tests off by default
-# or, to skip install rules as well:
-# add_subdirectory(nnhaul EXCLUDE_FROM_ALL)
+# Parent CMakeLists.txt (enable CUDA for the device kind,
+# e.g. project(... LANGUAGES CUDA CXX))
+add_subdirectory(nnhaul)                 # the nnhaul::nnhaul target only
 target_link_libraries(myapp PRIVATE nnhaul::nnhaul)
 ```
 
-With a plain checkout outside a parent tree, configure it standalone:
+Any switch can be asked for on the command line
+(`-DNNHAUL_BUILD_TESTS=ON`, `-DNNHAUL_INSTALL=ON`,
+`-DNNHAUL_BUILD_EXAMPLES=ON`, which needs the suites;
+`-DNNHAUL_ENABLE_CUDA=ON`, and a CUDA compiler is looked for where the
+parent has not enabled the language)
+or given by the parent as a variable before `add_subdirectory`
+(`set(NNHAUL_BUILD_TESTS ON)`). The library is a static archive unless
+`-DNNHAUL_LIBRARY_TYPE=SHARED`.
+
+Given `ON` where the parent enabled no CUDA language, the directory
+enables it, with the architecture list of its own (`75`). CMake reads a
+language's settings from the directory that enabled it, so the parent's
+own CUDA sources do not compile there: a parent with CUDA sources of its
+own enables the language in its top-level directory.
+
+To configure the directory on its own, from the NNTile checkout
+(`nnhaul/` takes the options module from the `cmake/` beside it):
 
 ```bash
 cmake -S nnhaul -B build-nnhaul -GNinja
@@ -286,19 +334,21 @@ cmake --build build-nnhaul
 ```
 
 The build-tree alias is `nnhaul::nnhaul`; the plain target name
-`nnhaul` is also visible. Set `NNHAUL_BUILD_TESTS=ON` to build the
-test suites from inside the parent project.
+`nnhaul` is also visible.
 
 ### Using NNHaul from NNTile
 
 NNHaul is vendored in the NNTile repository as `nnhaul/` and is the
 default backend there: `cmake --preset nnhaul`. For a standalone NNTile
 build against a separate NNHaul tree, configure that NNHaul tree with
-`-DNNHAUL_LIBRARY_TYPE=SHARED` and pass
-`-DNNHAUL_ROOT=<nnhaul build dir or install prefix>`; a static
-`libnnhaul.a` is refused because it would give consumers a second engine. when the in-tree
-subproject is used, NNTile's `$<BUILD_INTERFACE:nnhaul>` link resolves
-to the subproject target directly.
+`-DNNHAUL_LIBRARY_TYPE=SHARED` and point `NNHAUL_ROOT` at its build
+directory or install prefix, on the command line
+(`-DNNHAUL_ROOT=<dir>`) or in the environment; at `AUTO` the option is
+the environment's where it is set, and nothing, the in-tree engine,
+elsewhere; a static `libnnhaul.a` is refused because it would give
+consumers a second engine. When the in-tree subproject is used, NNTile's
+`$<BUILD_INTERFACE:nnhaul>` link resolves to the subproject target
+directly.
 
 ## The plan and the pools
 

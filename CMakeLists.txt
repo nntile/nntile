@@ -16,6 +16,19 @@ message(STATUS "Using CMake ${CMAKE_VERSION}")
 
 project(NNTile VERSION 2.0.0 LANGUAGES CXX C)
 
+# NNHAUL_ROOT is a build option here, and CMake's own name for the root of
+# a search for the package nnhaul (its <PACKAGENAME>_ROOT, in the upper
+# case under CMP0144). With the policy unset, find_package(nnhaul) warns
+# while the option names a directory or the environment variable of the
+# name is set, and searches under neither. The option configure puts the
+# root on CMAKE_PREFIX_PATH itself, as a prefix asked for, so that the
+# installed nntile package's find_dependency(nnhaul) finds the engine
+# there whatever the policy. Set to NEW, CMake searches under the option's
+# value too, and says nothing.
+if(POLICY CMP0144)
+    cmake_policy(SET CMP0144 NEW)
+endif()
+
 # Installed shared libraries resolve their siblings (libnnhaul beside
 # libnntile) without LD_LIBRARY_PATH.
 if(UNIX AND NOT APPLE)
@@ -30,78 +43,36 @@ endif()
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 
-option(BUILD_SHARED_LIBS "Build shared libraries instead of static" ON)
-# libnntile's object libraries are exported only through the shared build;
-# a static archive would need them installed as objects. Fail clearly.
-if(NOT BUILD_SHARED_LIBS)
-    message(FATAL_ERROR
-        "Static libnntile is not supported: the object libraries that make "
-        "up nntile are not part of the install export. Build with "
-        "-DBUILD_SHARED_LIBS=ON.")
-endif()
-option(BUILD_LIBNNTILE "Build the core C++ libnntile library" ON)
 # NNTile 2.0 has exactly one runtime, NNHaul, and its codelets are
-# chunked-only. CUDA is its one device kind and it is opt-out: OFF keeps
+# chunked-only. CUDA is its one device kind. NNTILE_ENABLE_CUDA=OFF keeps
 # the vendor-free core (the planner, the checker, the simulator and the
-# test tree) and builds no device kind and no CUDA kernel, so such a
-# build plans and simulates but cannot execute a device codelet. There is
-# no automatic downgrade: ON without a CUDA compiler stops the configure.
-option(NNTILE_ENABLE_CUDA
-    "Build the CUDA device kind and the CUDA kernels (needs a CUDA toolkit)" ON)
-# Default ON: the user-facing product is the torch_nntile pip wheel (needs
-# LibTorch on CMAKE_PREFIX_PATH). Layered CI and Torch-less configures must
-# pass -DBUILD_LIBTORCH_NNTILE=OFF -DBUILD_TORCH_NNTILE=OFF.
-option(BUILD_LIBTORCH_NNTILE
-    "Build LibTorch bridge libtorch_nntile (requires LibTorch)" ON)
-option(BUILD_TORCH_NNTILE
-    "Build torch_nntile Python product (_C extension + pip wheel)" ON)
-option(BUILD_COVERAGE "Generate code coverage report" OFF)
-# NNTile 2.0 has one torch_nntile stack: classic nntile kernels and models.
-# There is no ATen-on-nntile dispatch family to select.
+# test tree) and builds no device kind and no CUDA kernel, so such a build
+# plans and simulates but cannot execute a device codelet. NNTile 2.0 has
+# one torch_nntile stack: classic nntile kernels and models. There is no
+# ATen-on-nntile dispatch family to select.
 
-# NNTILE_PREFIX / TORCH_NNTILE_PREFIX are the documented layered-install
-# knobs; fold them into CMAKE_PREFIX_PATH so config-mode find_package sees
-# <prefix>/lib/cmake/<package> without the caller repeating them.
-foreach(_nntile_prefix IN ITEMS "${NNTILE_PREFIX}" "${TORCH_NNTILE_PREFIX}")
-    if(NOT "${_nntile_prefix}" STREQUAL "")
-        list(APPEND CMAKE_PREFIX_PATH "${_nntile_prefix}")
-    endif()
-endforeach()
+# The build options, every one AUTO by default: cmake/NNTileOptions.cmake
+# says what each is, how AUTO deduces it and what a value given does. The
+# switches: BUILD_SHARED_LIBS, BUILD_LIBNNTILE, BUILD_TESTING,
+# BUILD_COVERAGE, NNTILE_ENABLE_CUDA, NNTILE_CUDA_FROM_PIP (where the CUDA
+# toolkit is found), BUILD_LIBTORCH_NNTILE, BUILD_TORCH_NNTILE,
+# TORCH_NNTILE_WHEEL_REPAIR, and the fetched nlohmann_json's install,
+# JSON_Install (where the library is fetched). The parameters:
+# CMAKE_CUDA_ARCHITECTURES (where the CUDA language is enabled), the
+# NVIDIA_* paths (where the toolkit is found), NNTILE_PREFIX and
+# TORCH_NNTILE_PREFIX, the wheel's version and directory (where the wheel
+# is built), NNHAUL_ROOT, the embedded nnhaul's, and the Catch2 tag
+# (where none is installed and the tree fetches it). The library's prefix
+# asked for is on CMAKE_PREFIX_PATH from the moment the installed library
+# is looked for, so that the package under it finds its dependencies
+# there too. The libraries are shared:
+# BUILD_SHARED_LIBS=OFF stops the configure. The configure enables the CUDA
+# language when the device kind is built, and includes CTest once
+# BUILD_TESTING is resolved. Tests are added only for the components that
+# are built.
+include(NNTileOptions)
+nntile_configure_options()
 
-# The disabled-family list and its test filter must exist before either
-# the product subdirectory or a tests-only test tree is added.
-
-# Standard CMake testing switch (default ON). Tests are added only for
-# enabled components: BUILD_LIBNNTILE, BUILD_LIBTORCH_NNTILE, and/or
-# BUILD_TORCH_NNTILE. Pass -DBUILD_TESTING=OFF to skip all tests.
-include(CTest)
-if(BUILD_COVERAGE)
-    set(BUILD_TESTING ON CACHE BOOL "Build the testing tree" FORCE)
-endif()
-
-# In-tree wheel needs libtorch_nntile. Against an install prefix, keep
-# BUILD_LIBTORCH_NNTILE=OFF and either put the prefix on CMAKE_PREFIX_PATH
-# or pass -DNNTILE_PREFIX=... (and -DTORCH_NNTILE_PREFIX=... for the bridge
-# package); the prefixes below are used as find_package hints.
-if(BUILD_TORCH_NNTILE AND NOT BUILD_LIBTORCH_NNTILE)
-    set(_wheel_has_prefix FALSE)
-    if(DEFINED NNTILE_PREFIX AND NOT NNTILE_PREFIX STREQUAL "")
-        set(_wheel_has_prefix TRUE)
-    elseif(DEFINED ENV{NNTILE_PREFIX} AND NOT "$ENV{NNTILE_PREFIX}" STREQUAL "")
-        set(_wheel_has_prefix TRUE)
-    endif()
-    if(NOT _wheel_has_prefix)
-        set(BUILD_LIBTORCH_NNTILE ON CACHE BOOL
-            "Build LibTorch bridge libtorch_nntile (requires LibTorch)"
-            FORCE)
-        message(STATUS
-            "BUILD_TORCH_NNTILE=ON -> enabling BUILD_LIBTORCH_NNTILE")
-    else()
-        message(STATUS
-            "BUILD_TORCH_NNTILE=ON with install prefix "
-            "(not building libtorch_nntile)")
-    endif()
-endif()
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED TRUE)
@@ -140,80 +111,20 @@ macro(nntile_apply_cuda target)
     endif()
 endmacro()
 
-# Install nlohmann_json with NNTile so find_dependency(nlohmann_json) works.
-if(DEFINED JSON_Install AND NOT JSON_Install)
-    message(WARNING
-        "JSON_Install=OFF is not supported: the installed nntile package "
-        "exports a find_dependency(nlohmann_json); forcing it ON.")
-endif()
-set(JSON_Install ON CACHE BOOL "Install nlohmann_json with NNTile" FORCE)
+# nlohmann_json, installed with NNTile so find_dependency(nlohmann_json)
+# works for the consumers of the package.
 add_subdirectory("external")
-
-# Tests-only layered build against an installed nntile: adopt the
-# installed product's CUDA choice before the switch is applied against
-# this machine. A CUDA-free install has no CUDA kernels to link the
-# kernel tests' CUDA sections against, so its test tree builds without
-# them even on a machine that has a toolkit.
-if(BUILD_TESTING AND NOT BUILD_LIBNNTILE AND NOT BUILD_LIBTORCH_NNTILE
-        AND NOT BUILD_TORCH_NNTILE)
-    find_package(nntile QUIET CONFIG HINTS "${NNTILE_PREFIX}")
-    if(DEFINED NNTILE_BUILT_WITH_CUDA AND NOT NNTILE_BUILT_WITH_CUDA
-            AND NNTILE_ENABLE_CUDA)
-        message(STATUS
-            "the installed nntile was built without CUDA; building its "
-            "tests without CUDA too")
-        set(NNTILE_ENABLE_CUDA OFF CACHE BOOL
-            "Build the CUDA device kind and the CUDA kernels (needs a CUDA toolkit)"
-            FORCE)
-    endif()
-endif()
 
 # NNTILE_USE_CUDA reaches the sources through nntile/defs.h; NNTILE_LINK_CUDA
 # puts cuBLAS on the link line of libnntile and its tests.
 set(NNTILE_USE_CUDA ${NNTILE_ENABLE_CUDA})
 set(NNTILE_LINK_CUDA ${NNTILE_ENABLE_CUDA})
-if(NNTILE_ENABLE_CUDA)
-    include(CheckLanguage)
-    check_language(CUDA)
-    if(CMAKE_CUDA_COMPILER)
-        if(CMAKE_CUDA_ARCHITECTURES)
-            set(CMAKE_CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}"
-                CACHE STRING "Semicolon-separated CUDA SM versions for NVCC"
-                FORCE)
-        else()
-            set(CMAKE_CUDA_ARCHITECTURES "70;75;80;86;89;90"
-                CACHE STRING "Semicolon-separated CUDA SM versions for NVCC"
-                FORCE)
-        endif()
-        enable_language(CUDA)
-        find_package(CUDAToolkit 12.0 REQUIRED)
-        # Prefer pip nvidia-*-cu12 for cublas/cudart when wheel CI (or a
-        # local build) exports NVIDIA_* paths / NNTILE_CUDA_FROM_PIP.
-        include("${PROJECT_SOURCE_DIR}/cmake/NNTilePreferPipCuda.cmake")
-    else()
-        message(FATAL_ERROR
-            "NNTILE_ENABLE_CUDA is ON but no CUDA compiler was found. "
-            "Build with the core preset (cmake --preset core) or pass "
-            "-DNNTILE_ENABLE_CUDA=OFF for a build without CUDA.")
-    endif()
-    # Shared cudart for every consumer of libnntile: the nnhaul branch
-    # already pulls CUDA::cudart (shared) via the imported nnhaul target,
-    # while the NNHaul-only path silently took nvcc's static default - two
-    # different cudart instances across wheels of the same library, and a
-    # baked-in launch path that no interposition or profiler can see. Set
-    # before the NNHaul targets are created: a target-free variable is
-    # captured at creation.
-    set(CMAKE_CUDA_RUNTIME_LIBRARY Shared)
-endif()
 
-# A layered build (BUILD_LIBNNTILE=OFF) must discover the installed
-# nntile/nnhaul targets before NNTileBackends.cmake decides to vendor the
-# in-tree engine; otherwise the imported nnhaul::nnhaul target collides with
-# the in-tree alias from add_subdirectory(nnhaul).
-if(NOT BUILD_LIBNNTILE)
-    find_package(nntile QUIET CONFIG HINTS "${NNTILE_PREFIX}")
-endif()
-
+# A layered build (BUILD_LIBNNTILE=OFF) has the installed nntile package
+# found by the option configure already, before NNTileBackends.cmake
+# decides to vendor the in-tree engine; otherwise the imported
+# nnhaul::nnhaul target collides with the in-tree alias from
+# add_subdirectory(nnhaul).
 include("${PROJECT_SOURCE_DIR}/cmake/NNTileBackends.cmake")
 
 # An external NNHAUL_ROOT is not copied into this install prefix, so the
@@ -234,7 +145,9 @@ if(BUILD_COVERAGE)
         GENHTML_ARGS --prefix ${PROJECT_SOURCE_DIR})
 endif()
 
-# LibTorch is required for libtorch_nntile.
+# LibTorch is required for libtorch_nntile (found by the option configure
+# when it could be built; REQUIRED here, so that a LibTorch that is
+# there at the configure and gone at this point is named).
 if(BUILD_LIBTORCH_NNTILE)
     find_package(Torch REQUIRED)
     message(STATUS "LibTorch found: ${TORCH_INSTALL_PREFIX}")

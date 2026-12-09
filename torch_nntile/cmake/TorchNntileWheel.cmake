@@ -12,39 +12,41 @@ endif()
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
-set(TORCH_NNTILE_WHEELHOUSE "${CMAKE_BINARY_DIR}/wheelhouse"
-    CACHE PATH "Output directory for torch_nntile wheels")
-set(TORCH_NNTILE_WHEEL_VERSION "2.0.0"
-    CACHE STRING "torch_nntile wheel version (TORCH_NNTILE_WHEEL_VERSION)")
-option(TORCH_NNTILE_WHEEL_REPAIR
-    "Run auditwheel/delocate after pip wheel (ON for manylinux CI; OFF for local)"
-    OFF)
-
-set(NNTILE_PREFIX "" CACHE PATH
-    "Install prefix containing libnntile (wheel / tests)")
-set(TORCH_NNTILE_PREFIX "" CACHE PATH
-    "Install prefix containing libtorch_nntile (defaults to NNTILE_PREFIX)")
+# The wheel's version and directory are options of the tree (cmake/
+# NNTileOptions.cmake): the version is TORCH_NNTILE_WHEEL_VERSION where it
+# is given, else the tree's, 2.0.0 with the CUDA device kind and 2.0.0+sim
+# without it, and a version that names the other build is warned of; the
+# directory is TORCH_NNTILE_WHEELHOUSE where given, else the build
+# directory's. setup.py refuses a wheel whose version and library disagree.
+nntile_configure_wheel_options()
+set(_torch_nntile_wheel_version "${TORCH_NNTILE_WHEEL_VERSION}")
+if(NNTILE_ENABLE_CUDA)
+    message(STATUS "torch_nntile wheel version: ${_torch_nntile_wheel_version}")
+else()
+    message(STATUS "torch_nntile wheel version: ${_torch_nntile_wheel_version} "
+        "(built without the CUDA device kind: the wheel executes nothing)")
+endif()
+# TORCH_NNTILE_WHEEL_REPAIR is one of the tree's build options (resolved by
+# cmake/NNTileOptions.cmake): AUTO leaves the wheel unrepaired.
 
 file(MAKE_DIRECTORY "${TORCH_NNTILE_WHEELHOUSE}")
 set(_torch_nntile_wheel_raw "${TORCH_NNTILE_WHEELHOUSE}/raw")
 file(MAKE_DIRECTORY "${_torch_nntile_wheel_raw}")
 
 # --- resolve libnntile -------------------------------------------------------
+# A library built in this tree is taken from the build; one installed,
+# from the prefix its option resolved to (NNTILE_PREFIX, TORCH_NNTILE_PREFIX
+# in cmake/NNTileOptions.cmake). The options' needs leave no other case.
 set(_wheel_nntile_build_dir "")
 set(_wheel_nntile_prefix "")
 if(TARGET nntile)
     set(_wheel_nntile_build_dir "${CMAKE_BINARY_DIR}")
-elseif(NOT NNTILE_PREFIX STREQUAL "")
+elseif(NOT "${NNTILE_PREFIX}" STREQUAL "")
     set(_wheel_nntile_prefix "${NNTILE_PREFIX}")
-elseif(DEFINED ENV{NNTILE_PREFIX} AND NOT "$ENV{NNTILE_PREFIX}" STREQUAL "")
-    set(_wheel_nntile_prefix "$ENV{NNTILE_PREFIX}")
-elseif(TARGET nntile::nntile AND DEFINED nntile_DIR)
-    get_filename_component(_wheel_nntile_prefix
-        "${nntile_DIR}/../../.." ABSOLUTE)
 else()
-    message(FATAL_ERROR
-        "BUILD_TORCH_NNTILE needs in-tree nntile or "
-        "-DNNTILE_PREFIX=... (install prefix with libnntile)")
+    message(FATAL_ERROR "BUILD_TORCH_NNTILE needs a libnntile: built in "
+        "this tree (BUILD_LIBNNTILE) or installed (NNTILE_PREFIX or "
+        "CMAKE_PREFIX_PATH)")
 endif()
 
 # --- resolve libtorch_nntile -------------------------------------------------
@@ -52,25 +54,17 @@ set(_wheel_torch_build_dir "")
 set(_wheel_torch_prefix "")
 if(TARGET torch_nntile)
     set(_wheel_torch_build_dir "${CMAKE_BINARY_DIR}")
-elseif(NOT TORCH_NNTILE_PREFIX STREQUAL "")
+elseif(NOT "${TORCH_NNTILE_PREFIX}" STREQUAL "")
     set(_wheel_torch_prefix "${TORCH_NNTILE_PREFIX}")
-elseif(NOT _wheel_nntile_prefix STREQUAL "")
-    set(_wheel_torch_prefix "${_wheel_nntile_prefix}")
-elseif(DEFINED ENV{TORCH_NNTILE_PREFIX}
-        AND NOT "$ENV{TORCH_NNTILE_PREFIX}" STREQUAL "")
-    set(_wheel_torch_prefix "$ENV{TORCH_NNTILE_PREFIX}")
-elseif(TARGET torch_nntile::torch_nntile AND DEFINED torch_nntile_DIR)
-    get_filename_component(_wheel_torch_prefix
-        "${torch_nntile_DIR}/../../.." ABSOLUTE)
 else()
-    message(FATAL_ERROR
-        "BUILD_TORCH_NNTILE needs in-tree torch_nntile or "
-        "-DTORCH_NNTILE_PREFIX=... / -DNNTILE_PREFIX=...")
+    message(FATAL_ERROR "BUILD_TORCH_NNTILE needs a libtorch_nntile: built "
+        "in this tree (BUILD_LIBTORCH_NNTILE) or installed "
+        "(TORCH_NNTILE_PREFIX, NNTILE_PREFIX or CMAKE_PREFIX_PATH)")
 endif()
 
 set(_wheel_env
     "TORCH_NNTILE_WHEEL=1"
-    "TORCH_NNTILE_WHEEL_VERSION=${TORCH_NNTILE_WHEEL_VERSION}"
+    "TORCH_NNTILE_WHEEL_VERSION=${_torch_nntile_wheel_version}"
     "NNTILE_SOURCE_DIR=${PROJECT_SOURCE_DIR}"
 )
 if(NOT TORCH_NNTILE_WHEEL_REPAIR)

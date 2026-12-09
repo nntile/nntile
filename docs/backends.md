@@ -40,8 +40,11 @@ cmake --build --preset nnhaul -j
 sh tools/run_chunked_suite.sh build-nnhaul
 ```
 
-`NNTILE_ENABLE_CUDA` (ON by default) builds the CUDA device kind and the
-CUDA kernels, and needs a toolkit. OFF builds without one: `libnnhaul` with
+`NNTILE_ENABLE_CUDA` builds the CUDA device kind and the CUDA kernels
+when a fit toolkit is found, 12.0 or newer and with cuBLAS (`AUTO`, the
+default; `ON` requires one); a toolkit that is found but unfit stops the
+configure. OFF
+builds without one: `libnnhaul` with
 no device kind linked and `libnntile`, which plan, check and simulate
 (the `core` presets). The torch products build over either: with the CUDA
 kind they are the CUDA wheel, without it the simulation wheel
@@ -61,10 +64,13 @@ nntile install still `find_dependency(nnhaul)`: keep that external prefix on
 for a self-contained prefix.
 
 When configuring the test tree against an installed prefix, put it on
-`CMAKE_PREFIX_PATH`. `NNTILE_PREFIX` (and `TORCH_NNTILE_PREFIX` for the
-bridge) also work: the top-level CMake appends both to `CMAKE_PREFIX_PATH`
-and uses them as `find_package` hints. The tests-only tree adopts the
-installed library's CUDA configuration.
+`CMAKE_PREFIX_PATH`, or name it: `NNTILE_PREFIX` (and
+`TORCH_NNTILE_PREFIX` for the bridge) is an option of the tree, given on
+the command line or in the environment, and one asked for is what the tree
+links instead of building the library; the top-level CMake puts it on
+`CMAKE_PREFIX_PATH` before it looks for the package under it alone, so that
+the package finds its own dependencies there. The tests-only tree adopts
+the installed library's CUDA configuration.
 
 ## Planner
 
